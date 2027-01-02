@@ -187,6 +187,17 @@ class WebhookDeliverySkipped extends Schema.TaggedError<WebhookDeliverySkipped>(
   { reason: Schema.String },
 ) {}
 
+class GatedThreadProjectChanged extends Schema.TaggedError<GatedThreadProjectChanged>()(
+  "GatedThreadProjectChanged",
+  {},
+) {}
+
+const isGatedThreadProjectChanged = Schema.is(GatedThreadProjectChanged);
+
+function gatedThreadProjectChanged(cause: Cause.Cause<unknown>): boolean {
+  return isGatedThreadProjectChanged(Cause.squash(cause));
+}
+
 interface RateWindow {
   readonly accepted: ReadonlyArray<{ readonly at: number }>;
   readonly rejectedLogged: boolean;
@@ -1537,7 +1548,8 @@ export const layer = Layer.effect(
         Effect.asVoid,
       );
 
-    // Passed: exit 0. Skipped: any other exit. A string: the command could not finish.
+    // Passed: exit 0 with the project whose folder was checked.
+    // Skipped: any other exit. A string: the command could not finish.
     const checkGate = Effect.fn("ScheduledTaskService.checkGate")(function* (
       task: ScheduledTask,
       script: string,
@@ -1553,9 +1565,10 @@ export const layer = Layer.effect(
       if (task.threadId !== null && thread === null) {
         return "Could not find the thread for the gate script.";
       }
+      const projectId = thread?.projectId ?? task.projectId;
       const [project] = yield* sql<{ readonly workspace_root: string }>`
         SELECT workspace_root FROM projection_projects
-        WHERE project_id = ${thread?.projectId ?? task.projectId} AND deleted_at IS NULL
+        WHERE project_id = ${projectId} AND deleted_at IS NULL
       `.pipe(
         NodeSqliteClient.readOnly,
         Effect.orElseSucceed(() => []),
@@ -1593,7 +1606,7 @@ export const layer = Layer.effect(
       );
       if (Result.isFailure(result)) return `Gate script could not run: ${result.failure.message}`;
       if (result.success.timedOut) return `Gate script timed out after ${GATE_TIMEOUT}.`;
-      return result.success.code === 0 ? "passed" : "skipped";
+      return result.success.code === 0 ? { status: "passed" as const, projectId } : "skipped";
     });
 
     const runTask = Effect.fn("ScheduledTaskService.runTask")(function* (
@@ -1794,9 +1807,10 @@ export const layer = Layer.effect(
           }
         }
         // Run now and webhook deliveries are explicit requests, so only timed runs check first.
+        let checkedProjectId: ProjectId | undefined;
         if (trigger === "scheduled" && active.gateScript !== undefined) {
           const gate = yield* checkGate(active, active.gateScript);
-          if (gate !== "passed") {
+          if (typeof gate === "string") {
             yield* rescheduleMissedRun(
               active,
               // A clock step back during the gate must not offer the skipped slot again.
@@ -1806,11 +1820,23 @@ export const layer = Layer.effect(
             );
             return { task: active, threadId: null, dispatchFailed: false };
           }
+          checkedProjectId = gate.projectId;
         }
         // A pause, edit or project move while the checks above awaited wins; the next poll reads the saved task.
-        if (checksQueuedRun || (trigger === "scheduled" && active.gateScript !== undefined)) {
+        if (checksQueuedRun || checkedProjectId !== undefined) {
           const latest = yield* findTask(active.id);
           if (latest?.updatedAt !== active.updatedAt || latest.projectId !== active.projectId) {
+            return { task: active, threadId: null, dispatchFailed: false };
+          }
+        }
+        const boundThreadId = active.threadId === null ? null : ThreadId.make(active.threadId);
+        // The thread move commits before moveThreadTasks updates the task row, so confirm the
+        // thread is still in the project whose folder the gate passed.
+        if (checkedProjectId !== undefined && boundThreadId !== null) {
+          const shell = yield* threadManagement
+            .getThreadShell(boundThreadId)
+            .pipe(Effect.orElseSucceed(() => null));
+          if (shell === null || shell.projectId !== checkedProjectId) {
             return { task: active, threadId: null, dispatchFailed: false };
           }
         }
@@ -1829,25 +1855,81 @@ export const layer = Layer.effect(
           if (reason !== null) return yield* new WebhookDeliverySkipped({ reason });
         }
 
+        const previousRunRow =
+          webhook === undefined && checkedProjectId !== undefined && boundThreadId !== null
+            ? yield* sql
+                .withTransaction(
+                  Effect.gen(function* () {
+                    const [row] = yield* sql<{
+                      readonly project_id: string;
+                      readonly updated_at: string;
+                      readonly last_run_at: string | null;
+                      readonly last_run_webhook_delivery_id: string | null;
+                      readonly last_run_status: string;
+                      readonly last_run_error: string | null;
+                      readonly last_run_queued: number;
+                      readonly pending_outcome_thread_id: string | null;
+                      readonly pending_outcome_message_id: string | null;
+                    }>`
+                      SELECT
+                        project_id,
+                        updated_at,
+                        last_run_at,
+                        last_run_webhook_delivery_id,
+                        last_run_status,
+                        last_run_error,
+                        last_run_queued,
+                        pending_outcome_thread_id,
+                        pending_outcome_message_id
+                      FROM scheduled_tasks
+                      WHERE task_id = ${active.id}
+                    `;
+                    if (
+                      row === undefined ||
+                      row.updated_at !== active.updatedAt ||
+                      row.project_id !== active.projectId
+                    ) {
+                      return null;
+                    }
+                    yield* markRunning(active.id, startedAtIso);
+                    return row;
+                  }),
+                )
+                .pipe(
+                  Effect.mapError((cause) =>
+                    isScheduledTaskError(cause)
+                      ? cause
+                      : taskError("Could not mark schedule task as running.", {
+                          taskId: active.id,
+                          cause,
+                        }),
+                  ),
+                )
+            : undefined;
+        if (previousRunRow === null) {
+          return { task: active, threadId: null, dispatchFailed: false };
+        }
         dispatchedTask = active;
-        if (webhook === undefined) yield* markRunning(active.id, startedAtIso);
-        else
-          yield* sql
-            .withTransaction(
-              Effect.gen(function* () {
-                yield* markRunning(active.id, startedAtIso, webhook.deliveryId);
-                // Recovery must distinguish this delivery from other windows waiting on the same task.
-                const pending =
-                  yield* sql`UPDATE scheduled_task_webhook_pending SET state = 'running'
-                  WHERE delivery_id = ${webhook.deliveryId} RETURNING delivery_id`;
-                persistedWebhook = pending.length > 0;
-              }),
-            )
-            .pipe(
-              Effect.mapError((cause) =>
-                taskError("Could not start webhook run.", { taskId: task.id, cause }),
-              ),
-            );
+        if (previousRunRow === undefined) {
+          if (webhook === undefined) yield* markRunning(active.id, startedAtIso);
+          else
+            yield* sql
+              .withTransaction(
+                Effect.gen(function* () {
+                  yield* markRunning(active.id, startedAtIso, webhook.deliveryId);
+                  // Recovery must distinguish this delivery from other windows waiting on the same task.
+                  const pending =
+                    yield* sql`UPDATE scheduled_task_webhook_pending SET state = 'running'
+                    WHERE delivery_id = ${webhook.deliveryId} RETURNING delivery_id`;
+                  persistedWebhook = pending.length > 0;
+                }),
+              )
+              .pipe(
+                Effect.mapError((cause) =>
+                  taskError("Could not start webhook run.", { taskId: task.id, cause }),
+                ),
+              );
+        }
 
         // A clock step can give two runs the same timestamp. The new run now owns the row.
         failedReleases.delete(releaseKey(active.id, startedAtIso));
@@ -1863,17 +1945,20 @@ export const layer = Layer.effect(
         const prompt = webhook?.prompt ?? active.prompt;
         const threadMode = scheduledTaskThreadMode(active);
 
-        const boundThreadId = active.threadId === null ? null : ThreadId.make(active.threadId);
         // The orchestrator queues a steer-or-start prompt that would not join the running turn as is.
         const boundMode = scheduledTaskEffectiveSendMode(active);
 
         // A bound thread can move to another project (No project to a project) while
         // this fires. Follow it; one move needs at most two retries. Same ids replay safely.
+        // A gated run stays bound to the project checked and defers on a destination change.
         const sendBound = (
           threadId: ThreadId,
           projectId: ProjectId,
           retries: number,
-        ): ReturnType<typeof threadManagement.sendToThread> =>
+        ): Effect.Effect<
+          Effect.Success<ReturnType<typeof threadManagement.sendToThread>>,
+          Effect.Error<ReturnType<typeof threadManagement.sendToThread>> | GatedThreadProjectChanged
+        > =>
           threadManagement
             .sendToThread({
               projectId,
@@ -1891,14 +1976,16 @@ export const layer = Layer.effect(
             .pipe(
               Effect.catchTags({
                 ThreadManagementThreadNotFoundError: (error) =>
-                  retries === 0
+                  retries === 0 && checkedProjectId === undefined
                     ? Effect.fail(error)
                     : threadManagement.getThreadShell(threadId).pipe(
                         Effect.orElseSucceed(() => null),
                         Effect.flatMap((shell) =>
                           shell === null || shell.projectId === projectId
                             ? Effect.fail(error)
-                            : sendBound(threadId, shell.projectId, retries - 1),
+                            : checkedProjectId !== undefined
+                              ? Effect.fail(new GatedThreadProjectChanged())
+                              : sendBound(threadId, shell.projectId, retries - 1),
                         ),
                       ),
               }),
@@ -1939,7 +2026,7 @@ export const layer = Layer.effect(
             : yield* Effect.exit(
                 // The stored selection only seeds fresh threads. A bound run
                 // follows the thread's current provider, so it passes none.
-                sendBound(boundThreadId, active.projectId, 2).pipe(
+                sendBound(boundThreadId, checkedProjectId ?? active.projectId, 2).pipe(
                   Effect.map((sent) => ({
                     threadId: boundThreadId,
                     queued: sent.delivery === "queued",
@@ -1960,6 +2047,33 @@ export const layer = Layer.effect(
           receipt === undefined
             ? dispatch
             : Exit.succeed({ threadId: receipt.aggregate_id, queued: false });
+        if (
+          previousRunRow !== undefined &&
+          result._tag === "Failure" &&
+          gatedThreadProjectChanged(result.cause)
+        ) {
+          const restored = yield* sql`
+            UPDATE scheduled_tasks
+            SET updated_at = CASE WHEN updated_at = ${startedAtIso} THEN ${previousRunRow.updated_at} ELSE updated_at END,
+                last_run_at = ${previousRunRow.last_run_at},
+                last_run_webhook_delivery_id = ${previousRunRow.last_run_webhook_delivery_id},
+                last_run_status = ${previousRunRow.last_run_status},
+                last_run_error = ${previousRunRow.last_run_error},
+                last_run_queued = ${previousRunRow.last_run_queued},
+                pending_outcome_thread_id = ${previousRunRow.pending_outcome_thread_id},
+                pending_outcome_message_id = ${previousRunRow.pending_outcome_message_id}
+            WHERE task_id = ${active.id}
+              AND last_run_status = 'running'
+              AND last_run_at = ${startedAtIso}
+            RETURNING task_id
+          `.pipe(
+            Effect.mapError((cause) =>
+              taskError("Could not defer schedule task run.", { taskId: active.id, cause }),
+            ),
+          );
+          if (restored.length > 0) yield* notifyChanged;
+          return { task: active, threadId: null, dispatchFailed: false };
+        }
         const runSucceeded = result._tag === "Success";
         if (webhook !== undefined && runSucceeded) yield* Ref.set(webhook.dispatched, true);
         const completedAt = yield* localNow;
