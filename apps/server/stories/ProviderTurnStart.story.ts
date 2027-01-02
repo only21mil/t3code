@@ -854,4 +854,103 @@ describe("Regressions: Provider turn startup", () => {
       );
     },
   );
+
+  it.effect.each(["/review", "/init", "/compact"] as const)(
+    "a slash command (%s) after switching providers preserves unanswered attachments for the next prompt",
+    (command) => {
+      const thread = Thread.ref(`slash-after-switch-${command.slice(1)}`);
+      const codexModel = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" };
+      const story = Story.make({
+        name: `slash-after-switch-${command.slice(1)}`,
+        defaultModel: { instanceId: ProviderInstanceId.make("claude"), model: "claude-sonnet-4-6" },
+        providers: {
+          claude: { driver: "claudeAgent" },
+          codex: { driver: "codex", injectsHistory: true },
+        },
+      });
+      const { claude, codex } = story.providers;
+      const isCompact = command === "/compact";
+      return story(
+        Story.runningTurn(thread, "Remember SECRET-SLASH-42"),
+        Story.emit(Provider.turnCompleted(thread)),
+        Story.when(Thread.send(thread, "Transcribe this", { attachments: [recording] })),
+        Story.call(claude.startTurn, { threadId: thread, attachments: ["recording.wav"] }),
+        Story.succeed(claude.startTurn),
+        Story.emit(Provider.turnRunning(thread)),
+        Story.emit(Provider.turnFailed(thread, { message: "429 Too Many Requests" })),
+        Story.when(Thread.switchProvider(thread, codexModel)),
+        Story.when(Thread.send(thread, command)),
+        Story.call(claude.unloadThread, { threadId: thread }),
+        Story.succeed(claude.unloadThread),
+        ...(isCompact
+          ? [
+              Story.projection(thread, ({ runs, turnItems }) => {
+                assert.equal(runs.at(-1)?.status, "failed");
+                assert.equal(
+                  turnItems.find(
+                    (item) => item.runId === runs.at(-1)?.id && item.type === "compaction",
+                  )?.title,
+                  "Nothing to compact yet",
+                );
+              }),
+            ]
+          : [
+              Story.call(codex.startTurn, { threadId: thread, text: command, attachments: [] }),
+              Story.succeed(codex.startTurn),
+              Story.emit(Provider.turnRunning(thread)),
+              Story.emit(Provider.turnCompleted(thread)),
+            ]),
+        Story.projection(thread, ({ contextHandoffs }) => {
+          assert.isUndefined(contextHandoffs.at(-1)?.delivery);
+        }),
+        Story.when(Thread.send(thread, "What was the secret?")),
+        Story.call(codex.startTurn, {
+          threadId: thread,
+          text: "What was the secret?",
+          attachments: ["recording.wav"],
+        }),
+        Story.succeed(codex.startTurn),
+        Story.emit(Provider.turnRunning(thread)),
+        Story.emit(Provider.turnCompleted(thread)),
+        Story.projection(thread, ({ contextHandoffs }) => {
+          assert.equal(contextHandoffs.at(-1)?.delivery?.status, "injected");
+        }),
+        Story.when(Thread.send(thread, "Thanks")),
+        Story.call(codex.startTurn, { threadId: thread, text: "Thanks", attachments: [] }),
+        Story.succeed(codex.startTurn),
+      );
+    },
+  );
+
+  it.effect(
+    "a /compact after switching providers with no unanswered attachments still injects history before compacting",
+    () => {
+      const thread = Thread.ref("compact-after-switch-no-attachments");
+      const codexModel = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" };
+      const story = Story.make({
+        name: "compact-after-switch-no-attachments",
+        defaultModel: { instanceId: ProviderInstanceId.make("claude"), model: "claude-sonnet-4-6" },
+        providers: {
+          claude: { driver: "claudeAgent" },
+          codex: { driver: "codex", injectsHistory: true },
+        },
+      });
+      const { claude, codex } = story.providers;
+      return story(
+        Story.runningTurn(thread, "Remember SECRET-COMPACT-42"),
+        Story.emit(Provider.turnCompleted(thread)),
+        Story.when(Thread.switchProvider(thread, codexModel)),
+        Story.when(Thread.send(thread, "/compact")),
+        Story.call(claude.unloadThread, { threadId: thread }),
+        Story.succeed(claude.unloadThread),
+        Story.call(codex.compactThread, { threadId: thread, text: "/compact" }),
+        Story.succeed(codex.compactThread),
+        Story.emit(Provider.turnRunning(thread)),
+        Story.emit(Provider.turnCompleted(thread)),
+        Story.projection(thread, ({ contextHandoffs }) => {
+          assert.equal(contextHandoffs.at(-1)?.delivery?.status, "injected");
+        }),
+      );
+    },
+  );
 });

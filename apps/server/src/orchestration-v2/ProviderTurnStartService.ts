@@ -2173,55 +2173,67 @@ export const layer: Layer.Layer<
       if (!(yield* isCurrentAttemptInStatus("starting"))) return;
       const canRewindNatively =
         session.providerSession.capabilities.checkpointing.providerCanRollbackConversation;
+      const isBareCompact =
+        providerMessage.attachments.length === 0 &&
+        providerMessage.text.trim().toLowerCase() === "/compact";
+      const hasPendingFullSummary = (
+        target: OrchestrationV2ProviderThread,
+        candidates: ReadonlyArray<OrchestrationV2ContextHandoff>,
+      ) =>
+        candidates.some(
+          (handoff) =>
+            handoff.strategy === "full_thread_summary" &&
+            (target.nativeThreadRef === null ||
+              handoff.delivery?.nativeThreadId !== target.nativeThreadRef.nativeId ||
+              handoff.delivery.status === "pending"),
+        );
+      const writeEmptyCompaction = Effect.fn("ProviderTurnStartService.writeEmptyCompaction")(
+        function* (target: OrchestrationV2ProviderThread) {
+          const now = yield* DateTime.now;
+          yield* writeBeforeStart({
+            run,
+            rootNode,
+            attempt,
+            turnItems: projection.turnItems,
+            signal: "empty-compaction",
+            status: "failed",
+            now,
+            startedAt: now,
+            providerInstanceId: run.providerInstanceId,
+            itemProviderThreadId: target.id,
+            item: {
+              type: "compaction",
+              title: "Nothing to compact yet",
+              driver: session.driver,
+              summary:
+                "This thread's earlier conversation reaches the agent with your next message. Send a message before compacting.",
+            },
+            providerThreadUpdate: {
+              ...target,
+              status:
+                target.status === "error"
+                  ? "error"
+                  : target.nativeThreadRef === null
+                    ? "not_loaded"
+                    : "idle",
+              updatedAt: now,
+            },
+          });
+        },
+      );
       // A compaction carries no inline history, so with a full summary still pending the native
       // session holds none of the conversation: compacting it would summarize nothing.
       if (
         session.injectHistory === undefined &&
-        providerMessage.attachments.length === 0 &&
-        providerMessage.text.trim().toLowerCase() === "/compact" &&
-        (handoffs.some(
-          (handoff) =>
-            handoff.strategy === "full_thread_summary" &&
-            (providerThread.nativeThreadRef === null ||
-              handoff.delivery?.nativeThreadId !== providerThread.nativeThreadRef.nativeId ||
-              handoff.delivery.status === "pending"),
-        ) ||
+        isBareCompact &&
+        (hasPendingFullSummary(providerThread, handoffs) ||
           (providerThread.nativeThreadRef === null &&
             nativeSessionMissesKeptTurns(projection, providerThread, run, {
               canRewindNatively,
               allowPendingFreshSession: true,
             })))
       ) {
-        const now = yield* DateTime.now;
-        yield* writeBeforeStart({
-          run,
-          rootNode,
-          attempt,
-          turnItems: projection.turnItems,
-          signal: "empty-compaction",
-          status: "failed",
-          now,
-          startedAt: now,
-          providerInstanceId: run.providerInstanceId,
-          itemProviderThreadId: providerThread.id,
-          item: {
-            type: "compaction",
-            title: "Nothing to compact yet",
-            driver: session.driver,
-            summary:
-              "This thread's earlier conversation reaches the agent with your next message. Send a message before compacting.",
-          },
-          providerThreadUpdate: {
-            ...providerThread,
-            status:
-              providerThread.status === "error"
-                ? "error"
-                : providerThread.nativeThreadRef === null
-                  ? "not_loaded"
-                  : "idle",
-            updatedAt: now,
-          },
-        });
+        yield* writeEmptyCompaction(providerThread);
         return;
       }
       const cutTurn = unsettledStoppedProviderTurn(
@@ -4011,6 +4023,33 @@ export const layer: Layer.Layer<
         sideChatHandoffForThread(loadedProviderThread) !== undefined ||
         turnContext !== "" ||
         noteContinuation;
+      // Injection is skipped while attachments wait for a normal prompt, so an unseeded session holds nothing to compact.
+      if (
+        isBareCompact &&
+        pendingAttachments(retryHandoff).length > 0 &&
+        (hasPendingFullSummary(loadedProviderThread, effectiveHandoffs) ||
+          (providerThread.nativeThreadRef === null &&
+            nativeSessionMissesKeptTurns(projection, providerThread, run, {
+              canRewindNatively,
+              allowPendingFreshSession: true,
+            })))
+      ) {
+        const { rollbackKeptBackgroundWork: _superseded, ...currentThread } = loadedProviderThread;
+        yield* writeEmptyCompaction({
+          ...currentThread,
+          id: providerThread.id,
+          driver: session.driver,
+          providerInstanceId: run.providerInstanceId,
+          providerSessionId,
+          appThreadId: projection.thread.id,
+          ownerNodeId: providerThread.ownerNodeId,
+          firstRunOrdinal: providerThread.firstRunOrdinal,
+          lastRunOrdinal: providerThread.lastRunOrdinal,
+          handoffIds: providerThread.handoffIds,
+          createdAt: providerThread.createdAt,
+        });
+        return;
+      }
       // Pending context turns the resume into a prompted turn, which needs no native resume.
       if (
         manualResume &&
@@ -4343,7 +4382,9 @@ export const layer: Layer.Layer<
             budget: deliveryTarget.budget,
             alreadyDeliveredItemIds: deliveryTarget.deliveredItemIds,
             // Injected history would settle the handoff without the files that wait for a prompt.
-            ...(session.injectHistory === undefined || (deferInline && !slashCommand)
+            ...(session.injectHistory === undefined ||
+            ((compact || deferInline) &&
+              (!slashCommand || pendingAttachments(retryHandoff).length > 0))
               ? {}
               : {
                   inject: (history: ProviderAdapter.ProviderAdapterHistoricalContext) =>
