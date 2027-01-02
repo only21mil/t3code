@@ -879,14 +879,33 @@ it.layer(layerTest)("ThreadSearch across scripts and without the index", (it) =>
           ],
         );
         const cyrillic = ThreadId.make("thread:cyrillic");
+        const yoLower = ThreadId.make("thread:yo-lower");
+        const yoUpper = ThreadId.make("thread:yo-upper");
+        const yeLower = ThreadId.make("thread:ye-lower");
+        const yoMid = ThreadId.make("thread:yo-mid");
+        const yeMid = ThreadId.make("thread:ye-mid");
         yield* Effect.forEach(
           [
             thread(cyrillic, project),
             message(cyrillic, "cyrillic", "user", "Обновить ПОИСК ΟΔΥΣΣΕΑΣ"),
+            thread(yoLower, project),
+            message(yoLower, "yo-lower", "user", "Release ёж"),
+            thread(yoUpper, project),
+            message(yoUpper, "yo-upper", "user", "Release ЁЖ"),
+            thread(yeLower, project),
+            message(yeLower, "ye-lower", "user", "Release еж"),
+            thread(yoMid, project),
+            message(yoMid, "yo-mid", "user", "Release мёж"),
+            thread(yeMid, project),
+            message(yeMid, "ye-mid", "user", "Release меж"),
           ],
           projections.apply,
           { discard: true },
         );
+        // Short Cyrillic words match across е, ё, and Ё, only at a word start.
+        for (const query of ["release еж", "release ёж", "release ЁЖ"]) {
+          assert.sameMembers(yield* threadIds(query), [yoLower, yoUpper, yeLower], query);
+        }
         // Without the indexes (an SQLite build without those FTS5 options) search scans instead.
         yield* sql`DROP TABLE orchestration_v2_message_search`;
         yield* sql`DROP TABLE orchestration_v2_message_cjk_search`;
@@ -895,6 +914,9 @@ it.layer(layerTest)("ThreadSearch across scripts and without the index", (it) =>
         // lower() folds only ASCII, so a scan still matches other scripts in any case.
         for (const query of ["обновить поиск", "οδυσσεας"]) {
           assert.deepEqual(yield* threadIds(query), [cyrillic], query);
+        }
+        for (const query of ["release еж", "release ёж", "release ЁЖ"]) {
+          assert.sameMembers(yield* threadIds(query), [yoLower, yoUpper, yeLower], query);
         }
       }),
   );

@@ -176,8 +176,12 @@ function shortTokenSpellings(token: string): ReadonlyArray<string> {
       return index > 0 && index === chars.length - 1 ? ["σ", "ς", "Σ"] : [char, "Σ"];
     }
     const plain = char.normalize("NFD").replace(/\p{M}/gu, "");
-    // A plain letter also matches its accented forms, as Turkish "İ" for "i".
-    const accented = /^[a-z]$/.test(char) ? (accentedForms.get(char) ?? []) : [];
+    // A plain letter also matches its accented forms, as Turkish "İ" for "i" and Cyrillic "ё"/"Ё" for "е".
+    const accented = /^[a-z]$/.test(char)
+      ? (accentedForms.get(char) ?? [])
+      : plain === "е"
+        ? ["ё", "Ё"]
+        : [];
     return [char, char.toUpperCase(), plain, plain.toUpperCase(), ...accented];
   };
   const spellings = chars.reduce<ReadonlyArray<string>>(
