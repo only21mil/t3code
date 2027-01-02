@@ -3099,7 +3099,8 @@ const make = Effect.gen(function* () {
       const { claimId } = task.remoteChild;
       if (claimId !== undefined && !holdsClaim(thread, claimId)) continue;
       if (task.result !== null) {
-        walk.finishedRemoteTasks.push({ ...input, taskId: task.id });
+        // A captain's Stop already owes every held claim one whole-thread stop.
+        if (claimId === undefined) walk.finishedRemoteTasks.push({ ...input, taskId: task.id });
         continue;
       }
       yield* (input.remoteDispatch ?? dispatch)({
@@ -3108,6 +3109,14 @@ const make = Effect.gen(function* () {
         parentThreadId: input.threadId,
         taskId: task.id,
         status: "interrupted",
+        ...(claimId === undefined
+          ? {}
+          : {
+              stoppedThere: "stopped" as const,
+              ...(task.remoteChild.stopCount === undefined
+                ? {}
+                : { stopCount: task.remoteChild.stopCount }),
+            }),
         result:
           input.reason === undefined
             ? "Stopped with its parent."

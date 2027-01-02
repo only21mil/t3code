@@ -3856,6 +3856,8 @@ export const OrchestrationV2Command = Schema.Union([
     stopDelegatedTasks: Schema.optional(Schema.Boolean),
     /** Refuses the Stop once this thread no longer runs the one to stop. */
     expectedParentThreadId: Schema.optional(ThreadId),
+    /** Refuses the Stop once this claim no longer runs the thread on behalf of a linked captain. */
+    expectedCaptainClaimId: Schema.optional(Schema.String),
   }),
   Schema.Struct({
     type: Schema.Literal("thread.create"),

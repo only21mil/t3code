@@ -19,6 +19,7 @@ import {
   MAX_DELEGATION_CLAIMS_RELEASED,
   OrchestratorMcpCapabilitiesInput,
   OrchestratorMcpCapabilitiesResult,
+  OrchestratorMcpClientRequestId,
   OrchestratorMcpDelegationClaimsInput,
   OrchestratorMcpDelegationClaimsResult,
   OrchestratorMcpFailure,
@@ -43,6 +44,7 @@ import * as Hex from "effect/encoding/Hex";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schedule from "effect/Schedule";
+import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as Tool from "effect/ai/Tool";
@@ -865,12 +867,18 @@ const make = Effect.gen(function* () {
       })
       .join(",");
 
-  /** Keeps remote stop request ids bounded and unambiguous over long thread or claim ids. */
-  const stopRequestId = (key: string, threadId: ThreadId) =>
-    digest.digest(Digest.sha256, new TextEncoder().encode(encodeTuple([key, threadId]))).pipe(
-      Effect.map((bytes) => `stop:${Hex.encode(bytes)}`),
-      Effect.orDie,
-    );
+  /** Keeps previously valid request ids on retries, hashing only overlong or invalid ones. */
+  const isValidRequestId = Schema.is(OrchestratorMcpClientRequestId);
+  const stopRequestId = (key: string, threadId: ThreadId) => {
+    const raw = `${key}:${threadId}`;
+    if (isValidRequestId(raw)) return Effect.succeed(raw);
+    return digest
+      .digest(Digest.sha256, new TextEncoder().encode(encodeTuple([key, threadId])))
+      .pipe(
+        Effect.map((bytes) => `stop-sha256:${Hex.encode(bytes)}`),
+        Effect.orDie,
+      );
+  };
 
   /**
    * Stops the task's own thread there as its Stop button does: its running turn, queued
