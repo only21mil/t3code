@@ -2466,6 +2466,40 @@ it.effect("honors the step deadline while a restarted agent turn is still runnin
   }),
 );
 
+it.effect("skips background-work waiting on the post-timeout fallback read", () =>
+  Effect.gen(function* () {
+    const startedAt = DateTime.toEpochMillis(yield* DateTime.now);
+    const calls: Array<Parameters<WorkflowAgents["Service"]["result"]>[1]> = [];
+    const agents = WorkflowAgents.of({
+      start: () => Effect.die("the agent already started"),
+      result: (_turn, options) => {
+        calls.push(options);
+        return options?.waitForBackgroundWork === false
+          ? Effect.succeed({ ending: "completed", detail: "", reply: "Waiting." })
+          : Effect.never;
+      },
+      interrupt: () => Effect.succeed("ended"),
+    });
+    const settling = yield* settleTurn({
+      agent: {
+        step: "write",
+        turn: { threadId: "thread-1", turnId: "original" },
+        startedAt,
+        timeoutMs: 60_000,
+        owesOutput: true,
+        onFailure: "return",
+      },
+    }).pipe(Effect.provideService(WorkflowAgents, agents), Effect.forkChild);
+    yield* TestClock.adjust("2 minutes");
+    const end = Option.getOrUndefined(yield* Fiber.join(settling).pipe(Effect.option));
+    expect(calls.map((options) => options?.waitForBackgroundWork)).toEqual([undefined, false]);
+    expect(end && "result" in end ? end.result.ending : undefined).toBe("stopped");
+    expect(end && "result" in end ? end.result.detail : "").toContain(
+      "its turn ended without its result",
+    );
+  }),
+);
+
 it.effect("two agents run side by side, and one past its time limit is stopped", () =>
   Effect.gen(function* () {
     const { boot, agents } = yield* harness();

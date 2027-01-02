@@ -64,6 +64,7 @@ import type { ServerProvider } from "@t3tools/contracts/server";
 import * as Effect from "effect/Effect";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -72,6 +73,7 @@ import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
+import type * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -6487,6 +6489,505 @@ it.layer(layerSharedApplicationDataPlaneTest)("workflow agent steps", (it) => {
         ),
       );
     }),
+  );
+
+  it.effect(
+    "waits for awaited background work before returning or nudging a workflow agent step",
+    () =>
+      Effect.gen(function* () {
+        const projects = yield* ProjectService.ProjectService;
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const eventSink = yield* EventSink.EventSinkV2;
+        const agents = yield* WorkflowAgents;
+        const now = yield* DateTime.now;
+        const projectId = ProjectId.make("workflow-bg-wait");
+        yield* projects.create({
+          commandId: CommandId.make(`${projectId}:project`),
+          projectId,
+          title: "Workflow background wait",
+          workspaceRoot: "/tmp/workflow-bg-wait",
+        });
+
+        const seedTurn1 = Effect.fnUntraced(function* (input: {
+          readonly key: string;
+          readonly outputSchema?: Record<string, Schema.Json>;
+          readonly output?: Schema.Json;
+          readonly reply: string;
+          readonly awaited: boolean;
+        }) {
+          const threadId = ThreadId.make(`workflow-bg-${input.key}`);
+          const providerThreadId = ProviderThreadId.make(`${threadId}:pt`);
+          const run1 = RunId.make(`${threadId}:run:1`);
+          const attempt1 = RunAttemptId.make(`${run1}:attempt`);
+          const node1 = NodeId.make(`${run1}:node`);
+          const msg1 = MessageId.make(`${run1}:assistant`);
+          yield* orchestrator.dispatch({
+            type: "thread.create",
+            createdBy: "user",
+            creationSource: "web",
+            commandId: CommandId.make(`${threadId}:thread`),
+            threadId,
+            projectId,
+            title: input.key,
+            modelSelection,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: null,
+          });
+          const run: OrchestrationV2Run = {
+            id: run1,
+            threadId,
+            ordinal: 1,
+            providerInstanceId: modelSelection.instanceId,
+            modelSelection,
+            providerThreadId,
+            userMessageId: MessageId.make(`${run1}:user`),
+            rootNodeId: node1,
+            activeAttemptId: attempt1,
+            status: "completed",
+            requestedAt: now,
+            startedAt: now,
+            completedAt: now,
+            checkpointId: null,
+            contextHandoffId: null,
+            ...(input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema }),
+            ...(input.output === undefined
+              ? {}
+              : { output: { value: input.output, submittedAt: DateTime.formatIso(now) } }),
+          };
+          const providerThread = makeProviderThread(threadId, providerThreadId, now, {
+            pendingBackgroundTasks: input.awaited
+              ? [
+                  {
+                    taskId: "cmd-1",
+                    kind: "command",
+                    awaited: true,
+                    description: "long check",
+                    runId: run1,
+                  },
+                ]
+              : [],
+          });
+          yield* eventSink.write({
+            events: [
+              {
+                id: EventId.make(`${run1}:pt`),
+                type: "provider-thread.updated",
+                threadId,
+                runId: run1,
+                occurredAt: now,
+                payload: providerThread,
+              },
+              {
+                id: EventId.make(`${run1}:run`),
+                type: "run.updated",
+                threadId,
+                runId: run1,
+                occurredAt: now,
+                payload: run,
+              },
+              {
+                id: EventId.make(`${run1}:msg`),
+                type: "message.updated",
+                threadId,
+                runId: run1,
+                occurredAt: now,
+                payload: {
+                  id: msg1,
+                  threadId,
+                  runId: run1,
+                  nodeId: node1,
+                  role: "assistant",
+                  text: input.reply,
+                  attachments: [],
+                  streaming: false,
+                  createdBy: "agent",
+                  creationSource: "provider",
+                  createdAt: now,
+                  updatedAt: now,
+                },
+              },
+              {
+                id: EventId.make(`${run1}:item`),
+                type: "turn-item.updated",
+                threadId,
+                runId: run1,
+                occurredAt: now,
+                payload: {
+                  id: TurnItemId.make(`${run1}:item`),
+                  threadId,
+                  runId: run1,
+                  nodeId: node1,
+                  providerThreadId,
+                  providerTurnId: null,
+                  nativeItemRef: null,
+                  parentItemId: null,
+                  ordinal: 1,
+                  status: "completed",
+                  title: null,
+                  startedAt: now,
+                  completedAt: now,
+                  updatedAt: now,
+                  type: "assistant_message",
+                  messageId: msg1,
+                  text: input.reply,
+                  streaming: false,
+                },
+              },
+            ],
+          });
+          return { threadId, providerThreadId, run1, run, providerThread };
+        });
+
+        const settleWithWakeTurn = Effect.fnUntraced(function* (
+          seeded: Effect.Success<ReturnType<typeof seedTurn1>>,
+          wake: {
+            readonly status: "completed" | "failed";
+            readonly reply?: string;
+            readonly error?: string;
+            readonly output?: Schema.Json;
+          },
+        ) {
+          const run2 = RunId.make(`${seeded.threadId}:run:2`);
+          const attempt2 = RunAttemptId.make(`${run2}:attempt`);
+          const node2 = NodeId.make(`${run2}:node`);
+          const wakeMsgId = MessageId.make(`${run2}:wake`);
+          const wakeRun: OrchestrationV2Run = {
+            id: run2,
+            threadId: seeded.threadId,
+            ordinal: 2,
+            providerInstanceId: modelSelection.instanceId,
+            modelSelection,
+            providerThreadId: seeded.providerThreadId,
+            userMessageId: wakeMsgId,
+            rootNodeId: node2,
+            activeAttemptId: attempt2,
+            status: wake.status,
+            requestedAt: now,
+            startedAt: now,
+            completedAt: now,
+            checkpointId: null,
+            contextHandoffId: null,
+          };
+          yield* eventSink.write({
+            events: [
+              {
+                id: EventId.make(`${run2}:clear-bg`),
+                type: "provider-thread.updated",
+                threadId: seeded.threadId,
+                runId: seeded.run1,
+                occurredAt: now,
+                payload: { ...seeded.providerThread, pendingBackgroundTasks: [] },
+              },
+              {
+                id: EventId.make(`${run2}:wake-user`),
+                type: "message.updated",
+                threadId: seeded.threadId,
+                runId: run2,
+                occurredAt: now,
+                payload: {
+                  id: wakeMsgId,
+                  threadId: seeded.threadId,
+                  runId: run2,
+                  nodeId: node2,
+                  role: "user",
+                  text: "Command finished.",
+                  attachments: [],
+                  streaming: false,
+                  createdBy: "system",
+                  creationSource: "server",
+                  notification: {
+                    source: { kind: "background_task" },
+                    sourceRunId: seeded.run1,
+                    outcome: wake.status === "failed" ? "failed" : "completed",
+                    summary: "Command finished.",
+                  },
+                  createdAt: now,
+                  updatedAt: now,
+                },
+              },
+              ...(wake.output === undefined
+                ? []
+                : [
+                    {
+                      id: EventId.make(`${run2}:output`),
+                      type: "run.output-submitted" as const,
+                      threadId: seeded.threadId,
+                      runId: seeded.run1,
+                      occurredAt: now,
+                      payload: {
+                        runId: seeded.run1,
+                        output: { value: wake.output, submittedAt: DateTime.formatIso(now) },
+                      },
+                    },
+                    {
+                      id: EventId.make(`${run2}:run1-output`),
+                      type: "run.updated" as const,
+                      threadId: seeded.threadId,
+                      runId: seeded.run1,
+                      occurredAt: now,
+                      payload: {
+                        ...seeded.run,
+                        output: { value: wake.output, submittedAt: DateTime.formatIso(now) },
+                      },
+                    },
+                  ]),
+              {
+                id: EventId.make(`${run2}:run`),
+                type: "run.updated",
+                threadId: seeded.threadId,
+                runId: run2,
+                occurredAt: now,
+                payload: wakeRun,
+              },
+              ...(wake.reply === undefined
+                ? []
+                : [
+                    {
+                      id: EventId.make(`${run2}:assistant`),
+                      type: "message.updated" as const,
+                      threadId: seeded.threadId,
+                      runId: run2,
+                      occurredAt: now,
+                      payload: {
+                        id: MessageId.make(`${run2}:assistant`),
+                        threadId: seeded.threadId,
+                        runId: run2,
+                        nodeId: node2,
+                        role: "assistant" as const,
+                        text: wake.reply,
+                        attachments: [],
+                        streaming: false,
+                        createdBy: "agent" as const,
+                        creationSource: "provider" as const,
+                        createdAt: now,
+                        updatedAt: now,
+                      },
+                    },
+                    {
+                      id: EventId.make(`${run2}:assistant-item`),
+                      type: "turn-item.updated" as const,
+                      threadId: seeded.threadId,
+                      runId: run2,
+                      occurredAt: now,
+                      payload: {
+                        id: TurnItemId.make(`${run2}:assistant-item`),
+                        threadId: seeded.threadId,
+                        runId: run2,
+                        nodeId: node2,
+                        providerThreadId: seeded.providerThreadId,
+                        providerTurnId: null,
+                        nativeItemRef: null,
+                        parentItemId: null,
+                        ordinal: 2,
+                        status: "completed" as const,
+                        title: null,
+                        startedAt: now,
+                        completedAt: now,
+                        updatedAt: now,
+                        type: "assistant_message" as const,
+                        messageId: MessageId.make(`${run2}:assistant`),
+                        text: wake.reply,
+                        streaming: false,
+                      },
+                    },
+                  ]),
+              ...(wake.error === undefined
+                ? []
+                : [
+                    {
+                      id: EventId.make(`${run2}:error`),
+                      type: "turn-item.updated" as const,
+                      threadId: seeded.threadId,
+                      runId: run2,
+                      occurredAt: now,
+                      payload: {
+                        id: TurnItemId.make(`${run2}:error`),
+                        threadId: seeded.threadId,
+                        runId: run2,
+                        nodeId: node2,
+                        providerThreadId: seeded.providerThreadId,
+                        providerTurnId: null,
+                        nativeItemRef: null,
+                        parentItemId: null,
+                        ordinal: 2,
+                        status: "failed" as const,
+                        title: null,
+                        startedAt: now,
+                        completedAt: now,
+                        updatedAt: now,
+                        type: "error" as const,
+                        failure: {
+                          class: "provider_error" as const,
+                          message: wake.error,
+                          code: "provider_failed",
+                          retryable: null,
+                        },
+                      },
+                    },
+                  ]),
+            ],
+          });
+        });
+
+        // 1. Structured output step waits for awaited command and wake turn output + reply.
+        const structured = yield* seedTurn1({
+          key: "structured",
+          outputSchema: { type: "object" },
+          reply: "Waiting for long check.",
+          awaited: true,
+        });
+        const structuredFiber = yield* Effect.forkChild(
+          agents.result({ threadId: structured.threadId, turnId: structured.run1 }),
+        );
+        yield* Effect.yieldNow;
+        assert.isUndefined(structuredFiber.pollUnsafe());
+        yield* settleWithWakeTurn(structured, {
+          status: "completed",
+          output: { ok: true },
+          reply: "Final summary.",
+        });
+        assert.deepEqual(yield* Fiber.join(structuredFiber), {
+          ending: "completed",
+          detail: "",
+          reply: "Final summary.",
+          output: { ok: true },
+        });
+
+        // 2. Text-only step waits for awaited command and returns wake turn's final reply.
+        const textOnly = yield* seedTurn1({
+          key: "text-only",
+          reply: "Waiting for command.",
+          awaited: true,
+        });
+        const textFiber = yield* Effect.forkChild(
+          agents.result({ threadId: textOnly.threadId, turnId: textOnly.run1 }),
+        );
+        yield* Effect.yieldNow;
+        assert.isUndefined(textFiber.pollUnsafe());
+        yield* settleWithWakeTurn(textOnly, {
+          status: "completed",
+          reply: "Command finished cleanly.",
+        });
+        assert.deepEqual(yield* Fiber.join(textFiber), {
+          ending: "completed",
+          detail: "",
+          reply: "Command finished cleanly.",
+        });
+
+        // 3. Turn 1 already submitted output: does not stall on leftover awaited background work.
+        const alreadySubmitted = yield* seedTurn1({
+          key: "already-submitted",
+          outputSchema: { type: "object" },
+          output: { ok: true },
+          reply: "Already done.",
+          awaited: true,
+        });
+        assert.deepEqual(
+          yield* agents.result({
+            threadId: alreadySubmitted.threadId,
+            turnId: alreadySubmitted.run1,
+          }),
+          { ending: "completed", detail: "", reply: "Already done.", output: { ok: true } },
+        );
+
+        // 4. Failed wake turn without output surfaces wake turn's failure.
+        const wakeFailed = yield* seedTurn1({
+          key: "wake-failed",
+          outputSchema: { type: "object" },
+          reply: "Waiting.",
+          awaited: true,
+        });
+        const failedFiber = yield* Effect.forkChild(
+          agents.result({ threadId: wakeFailed.threadId, turnId: wakeFailed.run1 }),
+        );
+        yield* Effect.yieldNow;
+        assert.isUndefined(failedFiber.pollUnsafe());
+        yield* settleWithWakeTurn(wakeFailed, {
+          status: "failed",
+          error: "command crashed",
+        });
+        assert.deepEqual(yield* Fiber.join(failedFiber), {
+          ending: "failed",
+          detail: "failed: command crashed",
+          reply: "",
+        });
+
+        // 5. Output attached on turn 1 wins if the wake turn fails afterward.
+        const outputThenFail = yield* seedTurn1({
+          key: "output-then-fail",
+          outputSchema: { type: "object" },
+          reply: "Turn 1 reply.",
+          awaited: true,
+        });
+        const outputThenFailFiber = yield* Effect.forkChild(
+          agents.result({ threadId: outputThenFail.threadId, turnId: outputThenFail.run1 }),
+        );
+        yield* Effect.yieldNow;
+        assert.isUndefined(outputThenFailFiber.pollUnsafe());
+        yield* settleWithWakeTurn(outputThenFail, {
+          status: "failed",
+          output: { ok: true },
+          error: "post-submit failure",
+        });
+        assert.deepEqual(yield* Fiber.join(outputThenFailFiber), {
+          ending: "completed",
+          detail: "",
+          reply: "Turn 1 reply.",
+          output: { ok: true },
+        });
+
+        // 6. Quiet countdown does not start until awaited background work settles.
+        const quietAfterBg = yield* seedTurn1({
+          key: "quiet-after-bg",
+          outputSchema: { type: "object" },
+          reply: "Waiting.",
+          awaited: true,
+        });
+        const quietFiber = yield* Effect.forkChild(
+          agents.result(
+            { threadId: quietAfterBg.threadId, turnId: quietAfterBg.run1 },
+            { quiet: Duration.seconds(10) },
+          ),
+        );
+        yield* TestClock.adjust(0);
+        yield* TestClock.adjust("30 seconds");
+        assert.isUndefined(quietFiber.pollUnsafe());
+        yield* settleWithWakeTurn(quietAfterBg, {
+          status: "completed",
+          reply: "No output yet.",
+        });
+        yield* TestClock.adjust(0);
+        yield* TestClock.adjust("5 seconds");
+        assert.isUndefined(quietFiber.pollUnsafe());
+        yield* TestClock.adjust("6 seconds");
+        assert.deepEqual(
+          yield* Fiber.join(quietFiber).pipe(
+            Effect.raceFirst(Effect.forever(TestClock.adjust("1 second"))),
+          ),
+          {
+            ending: "completed",
+            detail: "",
+            reply: "No output yet.",
+          },
+        );
+
+        // 7. Fallback reads with waitForBackgroundWork: false return turn 1 immediately.
+        const noWait = yield* seedTurn1({
+          key: "no-wait",
+          outputSchema: { type: "object" },
+          reply: "Waiting.",
+          awaited: true,
+        });
+        assert.deepEqual(
+          yield* agents.result(
+            { threadId: noWait.threadId, turnId: noWait.run1 },
+            { waitForBackgroundWork: false },
+          ),
+          { ending: "completed", detail: "", reply: "Waiting." },
+        );
+      }).pipe(Effect.provide(layerWorkflowAgentThreads)),
   );
 });
 

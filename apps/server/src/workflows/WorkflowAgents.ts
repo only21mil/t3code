@@ -113,14 +113,15 @@ export class WorkflowAgents extends Context.Service<
       readonly launch?: AgentLaunch | undefined;
     }) => Effect.Effect<AgentTurn, WorkflowAgentError>;
     /**
-     * Wait for the turn to end and return what it produced. With `quiet`, a turn that ended
-     * without the output it owes is waited past: its agent may be waiting to be woken, and
-     * submits from a later turn. Only once the thread has done nothing for `quiet` is the turn
-     * returned without output.
+     * Wait for the turn and its awaited background work unless `waitForBackgroundWork` is `false`.
+     * With `quiet`, a turn still owing output waits until the thread stays idle for `quiet`.
      */
     readonly result: (
       turn: AgentTurn,
-      options?: { readonly quiet?: Duration.Duration | undefined },
+      options?: {
+        readonly quiet?: Duration.Duration | undefined;
+        readonly waitForBackgroundWork?: boolean | undefined;
+      },
     ) => Effect.Effect<AgentResult, WorkflowAgentError>;
     /**
      * Stop whatever the thread is doing, for `reason`, which its thread shows, or because its run

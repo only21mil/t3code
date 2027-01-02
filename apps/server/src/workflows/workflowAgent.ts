@@ -136,31 +136,36 @@ export const settleTurn = Effect.fn("workflow.agent.settle")(function* ({
   const outOfReach = (error: WorkflowAgentError) =>
     turn.environment !== undefined && error.final !== true;
   let lostReads = 0;
-  const resultOf = (quiet: number | undefined) =>
-    agents.result(turn, { quiet: quiet === undefined ? undefined : Duration.millis(quiet) }).pipe(
-      watch.onFailure === "pause"
-        ? Function.identity
-        : Function.flow(
-            Effect.retry({
-              while: (error) => {
-                if (!outOfReach(error)) return false;
-                lostReads = error.reached === true ? 1 : lostReads + 1;
-                return lostReads < LOST_READS;
-              },
-            }),
-            Effect.catch((error) =>
-              Effect.succeed<AgentResult>(
-                outOfReach(error)
-                  ? {
-                      ending: "unreadable",
-                      detail: `${text(error)}; its turn may still be running`,
-                      reply: "",
-                    }
-                  : { ending: "failed", detail: text(error), reply: "" },
+  const resultOf = (quiet: number | undefined, waitForBackgroundWork?: boolean) =>
+    agents
+      .result(turn, {
+        quiet: quiet === undefined ? undefined : Duration.millis(quiet),
+        ...(waitForBackgroundWork === undefined ? {} : { waitForBackgroundWork }),
+      })
+      .pipe(
+        watch.onFailure === "pause"
+          ? Function.identity
+          : Function.flow(
+              Effect.retry({
+                while: (error) => {
+                  if (!outOfReach(error)) return false;
+                  lostReads = error.reached === true ? 1 : lostReads + 1;
+                  return lostReads < LOST_READS;
+                },
+              }),
+              Effect.catch((error) =>
+                Effect.succeed<AgentResult>(
+                  outOfReach(error)
+                    ? {
+                        ending: "unreadable",
+                        detail: `${text(error)}; its turn may still be running`,
+                        reply: "",
+                      }
+                    : { ending: "failed", detail: text(error), reply: "" },
+                ),
               ),
             ),
-          ),
-    );
+      );
   const settled = Effect.gen(function* () {
     if (watch.timeoutMs === undefined || startedAt === undefined) {
       return yield* resultOf(watch.quietMs);
@@ -189,7 +194,7 @@ export const settleTurn = Effect.fn("workflow.agent.settle")(function* ({
       // The turn ended before it could be stopped, maybe long ago, as a run that resumes late
       // finds it. What it left is the answer when it is one, read in bounded time: the read can
       // follow a restart continuation that is still running.
-      const read = yield* resultOf(undefined).pipe(Effect.timeoutOption("5 seconds"));
+      const read = yield* resultOf(undefined, false).pipe(Effect.timeoutOption("5 seconds"));
       if (Option.isSome(read)) {
         const ended = read.value;
         if (ended.ending !== "completed" || !watch.owesOutput || ended.output !== undefined) {

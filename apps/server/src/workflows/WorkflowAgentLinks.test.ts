@@ -509,15 +509,22 @@ it.effect("a turn that ended without its result is waited past until a later tur
       t3_thread_wait: [
         // The turn ended. The agent is waiting to be woken, and has submitted nothing.
         { ...waited, timedOut: false },
+        // Known awaited background work is settled before the quiet countdown starts.
+        { ...waited, timedOut: false, resultRun: { runId: "turn-1", status: "completed" } },
         // Quiet for five minutes, in 45 s pieces. A turn that woke in between is under way...
         ...Array.from({ length: 7 }, () => ({ ...waited, timedOut: true })),
-        // ...so the wait starts over, and that turn submits.
-        { ...waited, timedOut: false, output: { head: "abc" } },
+        // ...so its background work settles first, and that turn submits.
+        {
+          ...waited,
+          timedOut: false,
+          resultRun: { runId: "turn-2", status: "completed" },
+          output: { head: "abc" },
+        },
       ],
       t3_thread_read: [
         run("completed"),
         readPage({ recentRuns: [threadRun("turn-2", "running", 2)] }),
-        readPage({}),
+        readPage({ items: [assistant(2, "turn-2", "Final answer.")] }),
       ],
     });
     const result = yield* Effect.provide(
@@ -528,9 +535,17 @@ it.effect("a turn that ended without its result is waited past until a later tur
       ),
       there.layer,
     ).pipe(Effect.raceFirst(Effect.forever(TestClock.adjust("1 second"))));
-    assert.deepStrictEqual(result.output, { head: "abc" });
+    assert.deepStrictEqual(result, {
+      ending: "completed",
+      detail: "",
+      reply: "Final answer.",
+      output: { head: "abc" },
+    });
     const waits = there.calls.filter((call) => call.tool === "t3_thread_wait");
-    assert.isTrue(waits.slice(1).every((call) => call.arguments.untilOutput === true));
+    assert.isUndefined(waits[0]?.arguments.untilDelegatedWorkSettled);
+    assert.strictEqual(waits[1]?.arguments.untilDelegatedWorkSettled, true);
+    assert.isTrue(waits.slice(2, 9).every((call) => call.arguments.untilOutput === true));
+    assert.strictEqual(waits[9]?.arguments.untilDelegatedWorkSettled, true);
     assert.isTrue(waits.every((call) => Number(call.arguments.timeoutMs) <= 45_000));
   }),
 );
@@ -540,6 +555,7 @@ it.effect("a thread that stays quiet gives the turn back without a result", () =
     const there = peer({
       t3_thread_wait: [
         { ...waited, timedOut: false },
+        { ...waited, timedOut: false, resultRun: { runId: "turn-1", status: "completed" } },
         ...Array.from({ length: 7 }, () => ({ ...waited, timedOut: true })),
       ],
       t3_thread_read: [
@@ -559,6 +575,173 @@ it.effect("a thread that stays quiet gives the turn back without a result", () =
     ).pipe(Effect.raceFirst(Effect.forever(TestClock.adjust("1 second"))));
     assert.deepStrictEqual(result, { ending: "completed", detail: "", reply: "" });
   }),
+);
+
+it.effect(
+  "waits for awaited background work on linked turns and reads reply or failure from resultRun",
+  () =>
+    Effect.gen(function* () {
+      // 1. Structured output attached on turn 1 while reply lives on resultRun (turn 2).
+      const structured = peer({
+        t3_thread_wait: [
+          { ...waited, timedOut: false },
+          { ...waited, timedOut: true },
+          {
+            ...waited,
+            timedOut: false,
+            output: { ok: true },
+            resultRun: { runId: "turn-2", status: "completed" },
+          },
+        ],
+        t3_thread_read: [
+          run("completed"),
+          readPage({ items: [assistant(2, "turn-2", "Done after wake.")] }),
+        ],
+      });
+      const structuredResult = yield* Effect.provide(
+        Effect.flatMap(WorkflowAgentLinks.make, (links) =>
+          links.result({ threadId: "thread-1", turnId: "turn-1" }, "env-b"),
+        ),
+        structured.layer,
+      );
+      assert.deepStrictEqual(structuredResult, {
+        ending: "completed",
+        detail: "",
+        reply: "Done after wake.",
+        output: { ok: true },
+      });
+      const structuredWaits = structured.calls.filter((call) => call.tool === "t3_thread_wait");
+      assert.isUndefined(structuredWaits[0]?.arguments.untilDelegatedWorkSettled);
+      assert.strictEqual(structuredWaits[1]?.arguments.untilDelegatedWorkSettled, true);
+      assert.strictEqual(structuredWaits[2]?.arguments.untilDelegatedWorkSettled, true);
+
+      // 2. Text-only turn receives wake turn's final reply.
+      const textOnly = peer({
+        t3_thread_wait: [
+          { ...waited, timedOut: false },
+          { ...waited, timedOut: false, resultRun: { runId: "turn-2", status: "completed" } },
+        ],
+        t3_thread_read: [
+          run("completed"),
+          readPage({
+            items: [
+              assistant(1, "turn-1", "Waiting."),
+              assistant(2, "turn-2", "Final wake reply."),
+            ],
+          }),
+        ],
+      });
+      assert.deepStrictEqual(
+        yield* Effect.provide(
+          Effect.flatMap(WorkflowAgentLinks.make, (links) =>
+            links.result({ threadId: "thread-1", turnId: "turn-1" }, "env-b"),
+          ),
+          textOnly.layer,
+        ),
+        { ending: "completed", detail: "", reply: "Final wake reply." },
+      );
+
+      // 3. Output already submitted on turn 1 skips untilDelegatedWorkSettled.
+      const alreadySubmitted = peer({
+        t3_thread_wait: [{ ...waited, timedOut: false, output: { ok: true } }],
+        t3_thread_read: [run("completed"), readPage({ items: [assistant(1, "turn-1", "Done.")] })],
+      });
+      assert.deepStrictEqual(
+        yield* Effect.provide(
+          Effect.flatMap(WorkflowAgentLinks.make, (links) =>
+            links.result({ threadId: "thread-1", turnId: "turn-1" }, "env-b"),
+          ),
+          alreadySubmitted.layer,
+        ),
+        { ending: "completed", detail: "", reply: "Done.", output: { ok: true } },
+      );
+      assert.lengthOf(
+        alreadySubmitted.calls.filter((call) => call.tool === "t3_thread_wait"),
+        1,
+      );
+
+      // 4. Failed wake turn without output returns the wake turn's error.
+      const wakeError = {
+        ...assistant(2, "turn-2", "wake crashed"),
+        itemId: "item-err",
+        creationSource: "server",
+        type: "error",
+        status: "failed",
+      };
+      const wakeFailed = peer({
+        t3_thread_wait: [
+          { ...waited, timedOut: false },
+          { ...waited, timedOut: false, resultRun: { runId: "turn-2", status: "failed" } },
+        ],
+        t3_thread_read: [
+          run("completed"),
+          readPage({
+            recentRuns: [threadRun("turn-2", "failed", 2), threadRun("turn-1", "completed", 1)],
+            items: [wakeError],
+          }),
+        ],
+      });
+      assert.deepStrictEqual(
+        yield* Effect.provide(
+          Effect.flatMap(WorkflowAgentLinks.make, (links) =>
+            links.result({ threadId: "thread-1", turnId: "turn-1" }, "env-b"),
+          ),
+          wakeFailed.layer,
+        ),
+        { ending: "failed", detail: "failed: wake crashed", reply: "" },
+      );
+
+      // 5. waitForBackgroundWork: false skips untilDelegatedWorkSettled.
+      const noWait = peer({
+        t3_thread_wait: [{ ...waited, timedOut: false }],
+        t3_thread_read: [
+          run("completed"),
+          readPage({ items: [assistant(1, "turn-1", "Waiting.")] }),
+        ],
+      });
+      assert.deepStrictEqual(
+        yield* Effect.provide(
+          Effect.flatMap(WorkflowAgentLinks.make, (links) =>
+            links.result({ threadId: "thread-1", turnId: "turn-1" }, "env-b", {
+              waitForBackgroundWork: false,
+            }),
+          ),
+          noWait.layer,
+        ),
+        { ending: "completed", detail: "", reply: "Waiting." },
+      );
+      assert.lengthOf(
+        noWait.calls.filter((call) => call.tool === "t3_thread_wait"),
+        1,
+      );
+
+      // 6. Quiet countdown does not double after a wake turn settles without output.
+      const quietOnce = peer({
+        t3_thread_wait: [
+          { ...waited, timedOut: false },
+          { ...waited, timedOut: false, resultRun: { runId: "turn-2", status: "completed" } },
+          ...Array.from({ length: 7 }, () => ({ ...waited, timedOut: true })),
+        ],
+        t3_thread_read: [
+          run("completed"),
+          readPage({
+            recentRuns: [threadRun("turn-2", "completed", 2), threadRun("turn-1", "completed", 1)],
+          }),
+          readPage({ items: [assistant(2, "turn-2", "Still working.")] }),
+        ],
+      });
+      assert.deepStrictEqual(
+        yield* Effect.provide(
+          Effect.flatMap(WorkflowAgentLinks.make, (links) =>
+            links.result({ threadId: "thread-1", turnId: "turn-1" }, "env-b", {
+              quiet: Duration.minutes(5),
+            }),
+          ),
+          quietOnce.layer,
+        ).pipe(Effect.raceFirst(Effect.forever(TestClock.adjust("1 second")))),
+        { ending: "completed", detail: "", reply: "Still working." },
+      );
+    }),
 );
 
 it.effect("a cancellation stop asks once and distinguishes missing turns from link failures", () =>

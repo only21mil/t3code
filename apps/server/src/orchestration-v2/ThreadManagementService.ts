@@ -2019,14 +2019,24 @@ const make = Effect.gen(function* () {
       const current = yield* outcome(runs);
       const work =
         current.settled && untilDelegatedWorkSettled ? yield* readDelegatedWork(input) : undefined;
+      // `readDelegatedWork` yields and reads later than `runs`, so a wake turn's submitted output
+      // can commit in between; carry it onto `run` alongside the fresh `resultRun`.
+      const freshOutput =
+        current.run.output === undefined
+          ? work?.runs.find((candidate) => candidate.id === current.run.id)?.output
+          : undefined;
+      const resolved =
+        freshOutput === undefined
+          ? current
+          : { ...current, run: { ...current.run, output: freshOutput } };
       // Only the runs whose work holds this wait open can ask its caller a question.
       const delegated =
-        work === undefined ? undefined : yield* delegatedWorkResult(current.run, work);
-      if (input.questionCursor !== undefined && !current.held) {
+        work === undefined ? undefined : yield* delegatedWorkResult(resolved.run, work);
+      if (input.questionCursor !== undefined && !resolved.held) {
         // A question answered after the result was read still counts as open. Otherwise no task
         // would follow the run its answer started.
         const requests =
-          current.run.status === "queued"
+          resolved.run.status === "queued"
             ? []
             : (
                 work ??
@@ -2034,16 +2044,16 @@ const make = Effect.gen(function* () {
                   runtimeRequestStatuses: ["pending"],
                 }))
               ).runtimeRequests;
-        const asking = delegated?.runs ?? [current.run];
+        const asking = delegated?.runs ?? [resolved.run];
         const pendingQuestionRequestIds = yield* openQuestions(asking, requests);
         const resultRun = delegated?.resultRun;
         if (canonicalJsonDigest(pendingQuestionRequestIds) !== input.questionCursor) {
-          return { ...current, settled: true, resultRun, pendingQuestionRequestIds };
+          return { ...resolved, settled: true, resultRun, pendingQuestionRequestIds };
         }
       }
-      if (!delegated) return { ...current, resultRun: undefined };
+      if (!delegated) return { ...resolved, resultRun: undefined };
       return {
-        ...current,
+        ...resolved,
         settled: delegated.resultRun !== undefined,
         resultRun: delegated.resultRun,
       };

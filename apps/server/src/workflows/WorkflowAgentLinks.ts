@@ -256,42 +256,13 @@ export const make = Effect.gen(function* () {
   const result = Effect.fn("WorkflowAgentLinks.result")(function* (
     turn: AgentTurn,
     environment: string,
-    options?: { readonly quiet?: Duration.Duration | undefined },
+    options?: {
+      readonly quiet?: Duration.Duration | undefined;
+      readonly waitForBackgroundWork?: boolean | undefined;
+    },
   ): Effect.fn.Return<AgentResult, WorkflowAgentError> {
     const ended = new Set(["completed", "failed", "interrupted", "cancelled", "rolled_back"]);
-    /** The result a later turn submits, or nothing once the thread has been quiet. */
-    const owed = Effect.fn("WorkflowAgentLinks.owed")(function* (
-      turnId: string,
-      quiet: Duration.Duration,
-    ) {
-      let left = Duration.toMillis(quiet);
-      // The newest turn already seen to end without the result, so quiet is not restarted by it.
-      let counted = turnId;
-      while (true) {
-        const piece = Math.min(left, Duration.toMillis(WAIT_PIECE));
-        const waited = yield* call(environment, "t3_thread_wait", OrchestratorMcpThreadWaitResult, {
-          threadId: turn.threadId,
-          runId: turnId,
-          untilOutput: true,
-          timeoutMs: piece,
-        });
-        if (waited.output !== undefined) return Option.some(waited.output);
-        // An environment that does not know `untilOutput` answers at once: nothing to wait on.
-        if (!waited.timedOut) return Option.none<Schema.Json>();
-        left -= piece;
-        if (left > 0) continue;
-        const read = yield* call(environment, "t3_thread_read", OrchestratorMcpThreadReadResult, {
-          threadId: turn.threadId,
-          limit: 1,
-          runLimit: 1,
-        });
-        const latest = read.recentRuns[0];
-        if (latest === undefined || latest.runId === counted) return Option.none<Schema.Json>();
-        // Quiet is counted from the thread's last turn: one under way, or one not yet counted.
-        if (ended.has(latest.status)) counted = latest.runId;
-        left = Duration.toMillis(quiet);
-      }
-    });
+    const waitForBackgroundWork = options?.waitForBackgroundWork !== false;
     // Seeing the turn at work breaks a streak of lost reads, even if the next drop is
     // while collecting the finished turn's activity, output or reply.
     let reached = false;
@@ -300,6 +271,109 @@ export const make = Effect.gen(function* () {
         ? new WorkflowAgentError({ reason: error.reason, reached })
         : error,
     );
+    const settleBackgroundWork = Effect.fn("WorkflowAgentLinks.settleBackgroundWork")(function* (
+      turnId: string,
+    ) {
+      while (true) {
+        const settled = yield* call(
+          environment,
+          "t3_thread_wait",
+          OrchestratorMcpThreadWaitResult,
+          {
+            threadId: turn.threadId,
+            runId: turnId,
+            untilDelegatedWorkSettled: true,
+            timeoutMs: Duration.toMillis(WAIT_PIECE),
+          },
+        );
+        if (!settled.timedOut) return settled;
+        reached = true;
+      }
+    });
+    const failedResult = Effect.fn("WorkflowAgentLinks.failedResult")(function* (
+      turnId: string,
+      status: string,
+      knownRead?: OrchestratorMcpThreadReadResult,
+    ) {
+      const read =
+        knownRead ??
+        (yield* call(environment, "t3_thread_read", OrchestratorMcpThreadReadResult, {
+          threadId: turn.threadId,
+          view: "activity",
+          limit: 10,
+          runLimit: 50,
+        }));
+      const error = read.items.findLast(
+        (item) => item.type === "error" && item.runId === turnId,
+      )?.text;
+      return {
+        ending: status === "failed" ? ("failed" as const) : ("stopped" as const),
+        detail: error ? `${status}: ${error}` : status,
+        reply: "",
+        // The thread's code is its latest run's, which may be a later turn than this one.
+        ...(status === "failed" &&
+        read.thread.latestRunId === turnId &&
+        read.thread.lastErrorCode === "refusal"
+          ? { refused: true }
+          : {}),
+      };
+    });
+    /** The result a later turn submits, or nothing once the thread has been quiet. */
+    const owed = Effect.fn("WorkflowAgentLinks.owed")(function* (
+      turnId: string,
+      quiet: Duration.Duration,
+      settledTurnId: string,
+    ) {
+      let left = Duration.toMillis(quiet);
+      // The newest turn already seen to end without the result, so quiet is not restarted by it.
+      let counted = settledTurnId;
+      let resultTurnId = settledTurnId;
+      let resultStatus: string | undefined = undefined;
+      while (true) {
+        const piece = Math.min(left, Duration.toMillis(WAIT_PIECE));
+        const waited = yield* call(environment, "t3_thread_wait", OrchestratorMcpThreadWaitResult, {
+          threadId: turn.threadId,
+          runId: turnId,
+          untilOutput: true,
+          timeoutMs: piece,
+        });
+        if (waited.output !== undefined) {
+          return { output: Option.some(waited.output), resultTurnId, resultStatus };
+        }
+        // An environment that does not know `untilOutput` answers at once: nothing to wait on.
+        if (!waited.timedOut) {
+          return { output: Option.none<Schema.Json>(), resultTurnId, resultStatus };
+        }
+        left -= piece;
+        if (left > 0) continue;
+        const read = yield* call(environment, "t3_thread_read", OrchestratorMcpThreadReadResult, {
+          threadId: turn.threadId,
+          limit: 1,
+          runLimit: 1,
+        });
+        const latest = read.recentRuns[0];
+        if (latest === undefined || latest.runId === counted) {
+          return { output: Option.none<Schema.Json>(), resultTurnId, resultStatus };
+        }
+        // Quiet is counted from the thread's last turn: one under way, or one not yet counted.
+        if (ended.has(latest.status)) counted = latest.runId;
+        if (waitForBackgroundWork) {
+          const settled = yield* settleBackgroundWork(turnId);
+          if (settled.resultRun !== undefined) {
+            resultTurnId = settled.resultRun.runId;
+            resultStatus = settled.resultRun.status;
+            if (ended.has(resultStatus)) counted = resultTurnId;
+          }
+          if (settled.output !== undefined) {
+            return { output: Option.some(settled.output), resultTurnId, resultStatus };
+          }
+          if (resultStatus !== undefined && resultStatus !== "completed") {
+            return { output: Option.none<Schema.Json>(), resultTurnId, resultStatus };
+          }
+        }
+        left = Duration.toMillis(quiet);
+      }
+    });
     while (true) {
       const waited = yield* call(environment, "t3_thread_wait", OrchestratorMcpThreadWaitResult, {
         threadId: turn.threadId,
@@ -322,14 +396,45 @@ export const make = Effect.gen(function* () {
       // The read lists only the newest runs; an older turn's status is the one the wait gave.
       const status = read.recentRuns.find((run) => run.runId === turnId)?.status ?? waited.status;
       if (status === "completed") {
-        const output =
-          waited.output !== undefined || options?.quiet === undefined
-            ? Option.fromUndefinedOr(waited.output)
-            : yield* owed(turnId, options.quiet).pipe(withProgress);
+        let output = Option.fromUndefinedOr(waited.output);
+        let resultTurnId = turnId;
+        let resultStatus: string = status;
+        // Skip once accepted output is already on `waited` so leftover background work cannot stall.
+        if (waitForBackgroundWork && Option.isNone(output)) {
+          const settled = yield* settleBackgroundWork(turnId).pipe(withProgress);
+          output =
+            settled.output !== undefined ? Option.some(settled.output) : Option.none<Schema.Json>();
+          if (settled.resultRun !== undefined) {
+            resultTurnId = settled.resultRun.runId;
+            resultStatus = settled.resultRun.status;
+          } else if (settled.runId !== null) {
+            resultTurnId = settled.runId;
+          }
+        }
+        if (Option.isNone(output) && options?.quiet !== undefined && resultStatus === "completed") {
+          const waitedOutput = yield* owed(turnId, options.quiet, resultTurnId).pipe(withProgress);
+          output = waitedOutput.output;
+          resultTurnId = waitedOutput.resultTurnId;
+          resultStatus = waitedOutput.resultStatus ?? resultStatus;
+        }
+        if (
+          Option.isNone(output) &&
+          (resultStatus === "failed" ||
+            resultStatus === "interrupted" ||
+            resultStatus === "cancelled" ||
+            resultStatus === "rolled_back")
+        ) {
+          return yield* failedResult(
+            resultTurnId,
+            resultStatus,
+            resultTurnId === turnId ? read : undefined,
+          ).pipe(withProgress);
+        }
+        const replyTurnId = resultStatus === "completed" ? resultTurnId : turnId;
         return {
           ending: "completed",
           detail: "",
-          reply: yield* reply({ ...turn, turnId }, environment).pipe(withProgress),
+          reply: yield* reply({ ...turn, turnId: replyTurnId }, environment).pipe(withProgress),
           ...(Option.isNone(output) ? {} : { output: output.value }),
         };
       }
@@ -339,20 +444,7 @@ export const make = Effect.gen(function* () {
         status === "cancelled" ||
         status === "rolled_back"
       ) {
-        const error = read.items.findLast(
-          (item) => item.type === "error" && item.runId === turnId,
-        )?.text;
-        return {
-          ending: status === "failed" ? "failed" : "stopped",
-          detail: error ? `${status}: ${error}` : status,
-          reply: "",
-          // The thread's code is its latest run's, which may be a later turn than this one.
-          ...(status === "failed" &&
-          read.thread.latestRunId === turnId &&
-          read.thread.lastErrorCode === "refusal"
-            ? { refused: true }
-            : {}),
-        };
+        return yield* failedResult(turnId, status, read);
       }
       // The wait answered for a turn that has not ended. Asking again at once would spin.
       yield* Effect.sleep("5 seconds");

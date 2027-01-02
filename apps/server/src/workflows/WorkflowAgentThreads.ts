@@ -308,6 +308,7 @@ const make = Effect.gen(function* () {
         threadId,
         runId: turn.turnId as RunId,
       });
+      const waitForBackgroundWork = options?.waitForBackgroundWork !== false;
       // The newest turn already seen to end without the result, so quiet is not restarted by it.
       let quietSince = -1;
       while (true) {
@@ -321,13 +322,41 @@ const make = Effect.gen(function* () {
           .pipe(Effect.mapError(failed("Could not wait for the turn")));
         let run = waited.run;
         if (waited.timedOut || run === null) continue;
+        // The run whose final reply and ending status represent this step; advances to the wake
+        // turn once awaited background work settles, while submitted output stays on `run`.
+        let replyRun = run;
+        const settleBackgroundWork = Effect.fnUntraced(function* (initialRunId: RunId) {
+          let runId = initialRunId;
+          while (true) {
+            const settled = yield* threads
+              .waitForThread({
+                projectId: shell.projectId,
+                threadId,
+                runId,
+                untilDelegatedWorkSettled: true,
+                timeoutMs: Duration.toMillis(WAIT_SLICE),
+              })
+              .pipe(Effect.mapError(failed("Could not wait for the turn's background work")));
+            if (settled.run === null) return false;
+            run = settled.run;
+            runId = settled.run.id;
+            if (settled.timedOut) continue;
+            replyRun = settled.resultRun ?? settled.run;
+            quietSince = Math.max(quietSince, replyRun.ordinal);
+            return true;
+          }
+        });
+        // Skip once accepted output is already on `run` so leftover background work cannot stall.
+        if (waitForBackgroundWork && run.status === "completed" && run.output === undefined) {
+          yield* settleBackgroundWork(run.id);
+        }
         // The agent may have ended its turn to wait for something that will wake it.
         const quiet = options?.quiet;
         const owes = (candidate: NonNullable<typeof waited.run>) =>
           candidate.status === "completed" &&
           candidate.outputSchema !== undefined &&
           candidate.output === undefined;
-        while (owes(run)) {
+        while (owes(run) && replyRun.status === "completed") {
           if (quiet === undefined) break;
           const owed: ThreadManagement.ThreadManagementWaitResult = yield* threads
             .waitForThread({
@@ -349,51 +378,61 @@ const make = Effect.gen(function* () {
               timeoutMs: Duration.toMillis(WAIT_SLICE),
             })
             .pipe(Effect.mapError(failed("Could not wait for the thread")));
-          if (latest.run === null || latest.run.id === run.id) break;
+          if (latest.run === null || latest.run.id === run.id || latest.run.id === replyRun.id) {
+            break;
+          }
           if (!latest.timedOut && latest.run.ordinal <= quietSince) break;
           quietSince = latest.timedOut ? quietSince : latest.run.ordinal;
+          if (waitForBackgroundWork && run.status === "completed" && run.output === undefined) {
+            yield* settleBackgroundWork(run.id);
+          }
         }
         yield* noteLinked(threadId, turn.startedAt);
-        if (run.status !== "completed") {
+        // Output already attached on `run` wins over a wake turn that failed or stopped afterward.
+        const endingRun =
+          run.status !== "completed" ? run : run.output === undefined ? replyRun : run;
+        if (endingRun.status !== "completed") {
           // Interrupted or cancelled is someone stopping it; the rest is the turn dying.
-          const ending = run.status === "failed" ? ("failed" as const) : ("stopped" as const);
+          const ending = endingRun.status === "failed" ? ("failed" as const) : ("stopped" as const);
           const records = yield* threads
             .getThreadRecords(threadId, ["turnItems"], {
-              turnItemRunId: run.id,
+              turnItemRunId: endingRun.id,
               turnItemTypes: ["error"],
             })
             .pipe(Effect.mapError(failed("Could not read the turn's failure")), Effect.result);
           if (Result.isFailure(records)) {
             // A stopped turn only needs the detail for display. A failed turn needs it to decide
             // whether to start another turn.
-            if (ending === "stopped") return { ending, detail: run.status, reply: "" };
+            if (ending === "stopped") return { ending, detail: endingRun.status, reply: "" };
             return { ending: "unreadable" as const, detail: records.failure.reason, reply: "" };
           }
           const items = records.success.turnItems;
           const error = items.findLast((item) => item.type === "error")?.failure.message;
-          const failure = latestRootProviderFailure(run, items);
+          const failure = latestRootProviderFailure(endingRun, items);
           return {
             ending,
-            detail: error ? `${run.status}: ${error}` : run.status,
+            detail: error ? `${endingRun.status}: ${error}` : endingRun.status,
             reply: "",
             ...(failure?.class === "usage_limit" ? { usageLimited: true } : {}),
             // ACP's stop reason, which the Claude adapter reports under the same code.
             ...(failure?.code === "refusal" ? { refused: true } : {}),
           };
         }
+        const finalRun = replyRun.status === "completed" ? replyRun : run;
         const records = yield* threads
           .getThreadRecords(threadId, ["messages", "turnItems", "providerTurns"], {
             messageRoles: ["assistant"],
-            messageRunIds: [run.id],
-            turnItemRunId: run.id,
+            messageRunIds: [finalRun.id],
+            turnItemRunId: finalRun.id,
             turnItemTypes: SUBAGENT_RESULT_TURN_ITEM_TYPES,
-            providerTurnAttemptIds: run.activeAttemptId === null ? [] : [run.activeAttemptId],
+            providerTurnAttemptIds:
+              finalRun.activeAttemptId === null ? [] : [finalRun.activeAttemptId],
           })
           .pipe(Effect.mapError(failed("Could not read the turn's reply")));
         return {
           ending: "completed" as const,
           detail: "",
-          reply: subagentResultForRun(records, run).text,
+          reply: subagentResultForRun(records, finalRun).text,
           ...(run.output === undefined ? {} : { output: run.output.value }),
         };
       }
