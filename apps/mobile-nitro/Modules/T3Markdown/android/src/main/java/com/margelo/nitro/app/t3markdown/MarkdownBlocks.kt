@@ -315,6 +315,11 @@ internal class TableSegment(
 
   override fun sameContent(other: MarkdownSegment): Boolean =
     other is TableSegment && source == other.source
+
+  // A streaming table grows by row (or shrinks when an unfinished row ending in `|` is withheld again).
+  fun continues(previous: TableSegment): Boolean =
+    quoteDepth == previous.quoteDepth &&
+      (source.startsWith(previous.source) || previous.source.startsWith(source + "\n"))
 }
 
 // The enriched-markdown renderer's column limits, which iOS and the React Native app share.
@@ -826,6 +831,7 @@ internal class TableView(context: Context) : ViewGroup(context) {
   private val gridView = TableGridView(context)
   private val scrollView = BlockScrollView(context)
   private var segment: TableSegment? = null
+  private var scrollKey = ""
 
   init {
     scrollView.addView(gridView, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
@@ -834,8 +840,11 @@ internal class TableView(context: Context) : ViewGroup(context) {
 
   fun bind(next: TableSegment, style: MarkdownStyle, callbacks: MarkdownCallbacks) {
     gridView.callbacks = callbacks
-    if (segment === next && gridView.tableStyle === style) return
-    val sameTable = segment?.sameContent(next) == true
+    val key = callbacks.mathScrollKey
+    if (segment === next && gridView.tableStyle === style && scrollKey == key) return
+    val sameMessage = scrollKey.isEmpty() || key.isEmpty() || scrollKey == key
+    val sameTable = sameMessage && segment?.let(next::continues) == true
+    scrollKey = key
     segment = next
     gridView.tableStyle = style
     gridView.grid = next.grid
@@ -847,6 +856,7 @@ internal class TableView(context: Context) : ViewGroup(context) {
 
   fun unbind() {
     segment = null
+    scrollKey = ""
     gridView.grid = null
     gridView.callbacks = null
   }
