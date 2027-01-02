@@ -1,4 +1,5 @@
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { captainRowLeadKind } from "@t3tools/client-runtime/state/captain";
 import { resolveProviderInstanceDisplayName } from "@t3tools/client-runtime/state/provider-instance-display";
 import { resolveSubagentMetadata } from "@t3tools/client-runtime/state/subagent-display";
 import { formatSubagentEffort } from "@t3tools/client-runtime/state/thread-execution";
@@ -320,8 +321,31 @@ function ResolvedSubagentMetadataSegments(props: {
   );
   const branchLabel = messages(msg({ context: "field label" })`Branch`);
   const effort = formatSubagentEffort({ modelSlug, modelSelection: selection, provider });
+  const leadKind = parent?.captain
+    ? captainRowLeadKind({ childShell: child ?? null, subagent })
+    : null;
+  const leadLabel =
+    leadKind === "pinned"
+      ? messages(msg`Pinned`)
+      : leadKind === "takenOver"
+        ? messages(msg`Moved to captain`)
+        : null;
   return (
     <>
+      {leadKind !== null && !props.modelNamedOnce ? (
+        <View
+          collapsable={false}
+          accessibilityLabel={leadLabel ?? undefined}
+          className="shrink-0 flex-row items-center gap-1.5"
+        >
+          <SymbolView
+            name={leadKind === "pinned" ? "pin" : "person.crop.circle"}
+            size={11}
+            tintColorClassName="accent-icon-muted"
+          />
+          <Text className="text-xs text-foreground-muted">·</Text>
+        </View>
+      ) : null}
       {props.modelNamedOnce ? (
         effort ? (
           <>
@@ -337,6 +361,20 @@ function ResolvedSubagentMetadataSegments(props: {
           labels={[modelLabel, ...(effort ? [effort] : [])]}
         />
       )}
+      {leadKind !== null && props.modelNamedOnce ? (
+        <View
+          collapsable={false}
+          accessibilityLabel={leadLabel ?? undefined}
+          className="shrink-0 flex-row items-center gap-1.5"
+        >
+          <Text className="text-xs text-foreground-muted">·</Text>
+          <SymbolView
+            name={leadKind === "pinned" ? "pin" : "person.crop.circle"}
+            size={11}
+            tintColorClassName="accent-icon-muted"
+          />
+        </View>
+      ) : null}
       {workspace.map(({ label, value }) => (
         // Preserve the label against flattening without making it a separate accessibility stop.
         <View
