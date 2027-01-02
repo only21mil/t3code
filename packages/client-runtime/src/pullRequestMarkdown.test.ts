@@ -192,6 +192,46 @@ describe("pull request body segmentation", () => {
     ]);
   });
 
+  it("keeps escaped and multiline-code video tags in the caption while extracting live clips", () => {
+    const a = '<video src="https://example.com/a.mp4"></video>';
+    const b = '<video src="https://example.com/b.mp4"></video>';
+    const example = '<video src="https://example.com/example.mp4"></video>';
+
+    // Escaped tag stays in the caption; even backslashes leave the live clip extractable.
+    const escapedBody = `${a} \\${example} ${b}`;
+    expect(split(escapedBody)).toEqual([
+      { id: "attachment:0", kind: "attachment", url: "https://example.com/a.mp4", media: "video" },
+      { id: "markdown:1", kind: "markdown", text: ` \\${example}`, sourceOffset: a.length },
+      { id: "attachment:2", kind: "attachment", url: "https://example.com/b.mp4", media: "video" },
+    ]);
+    const doubleSlashBody = `${a} \\\\${b}`;
+    expect(split(doubleSlashBody)).toEqual([
+      { id: "attachment:0", kind: "attachment", url: "https://example.com/a.mp4", media: "video" },
+      { id: "markdown:1", kind: "markdown", text: " \\\\", sourceOffset: a.length },
+      { id: "attachment:2", kind: "attachment", url: "https://example.com/b.mp4", media: "video" },
+    ]);
+
+    // Multiline inline code span closing on a following line stays intact as Markdown.
+    const multilineCode = `${a} \`${example}\ncontinued\``;
+    expect(split(multilineCode)).toEqual([
+      { id: "attachment:0", kind: "attachment", url: "https://example.com/a.mp4", media: "video" },
+      {
+        id: "markdown:1",
+        kind: "markdown",
+        text: ` \`${example}\ncontinued\``,
+        sourceOffset: a.length,
+      },
+    ]);
+
+    // Same-line code span still masks the example without hiding a later live clip.
+    const sameLineCode = `${a} \`${example}\` ${b}`;
+    expect(split(sameLineCode)).toEqual([
+      { id: "attachment:0", kind: "attachment", url: "https://example.com/a.mp4", media: "video" },
+      { id: "markdown:1", kind: "markdown", text: ` \`${example}\``, sourceOffset: a.length },
+      { id: "attachment:2", kind: "attachment", url: "https://example.com/b.mp4", media: "video" },
+    ]);
+  });
+
   it("skips commented-out sources inside a video tag", () => {
     const hidden = '<source src="https://example.org/before.mp4">';
     const url = "https://example.org/after.mp4";
