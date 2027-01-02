@@ -109,6 +109,24 @@ describe("cloneUrlForProtocol", () => {
     expect(cloneUrlForProtocol("git@ssh.bitbucket.org:workspace/repo.git", "https")).toBe(
       "https://bitbucket.org/workspace/repo.git",
     );
+    expect(
+      cloneUrlForProtocol("ssh://git@altssh.bitbucket.org:443/workspace/repo.git", "https"),
+    ).toBe("https://bitbucket.org/workspace/repo.git");
+    expect(
+      cloneUrlForProtocol("ssh://git@ALTSSH.BITBUCKET.ORG:443/workspace/repo.git", "https"),
+    ).toBe("https://bitbucket.org/workspace/repo.git");
+    expect(
+      cloneUrlForProtocol("ssh://git@altssh.bitbucket.org:443/workspace/repo.git", "ssh"),
+    ).toBe("ssh://git@altssh.bitbucket.org:443/workspace/repo.git");
+    expect(
+      cloneUrlForProtocol("ssh://git@altssh.bitbucket.org:2222/workspace/repo.git", "https"),
+    ).toBeNull();
+    expect(
+      cloneUrlForProtocol("ssh://git@altssh.bitbucket.org:22/workspace/repo.git", "https"),
+    ).toBeNull();
+    expect(
+      cloneUrlForProtocol("ssh://git@ssh.bitbucket.org:443/workspace/repo.git", "https"),
+    ).toBeNull();
   });
 
   it("switches between scp-style SSH and HTTPS", () => {

@@ -18,25 +18,31 @@ function parseCloneUrl(url: string): {
   protocol: CloneProtocol;
   host: string;
   path: string;
-  customPort: boolean;
+  port: string | undefined;
   scp: boolean;
 } | null {
   const trimmed = decodeGitRemotePathSeparators(url.trim());
   if (isWindowsDrivePath(trimmed)) return null;
   const ssh = SSH_URL.exec(trimmed);
   if (ssh)
-    return { protocol: "ssh", host: ssh[1]!, path: ssh[3]!, customPort: !!ssh[2], scp: false };
+    return {
+      protocol: "ssh",
+      host: ssh[1]!,
+      path: ssh[3]!,
+      port: ssh[2]?.slice(1),
+      scp: false,
+    };
   const https = HTTPS_URL.exec(trimmed);
   if (https)
     return {
       protocol: "https",
       host: https[1]!,
       path: https[3]!,
-      customPort: !!https[2],
+      port: https[2]?.slice(1),
       scp: false,
     };
   const scp = SCP_LIKE_URL.exec(trimmed);
-  if (scp) return { protocol: "ssh", host: scp[1]!, path: scp[2]!, customPort: false, scp: true };
+  if (scp) return { protocol: "ssh", host: scp[1]!, path: scp[2]!, port: undefined, scp: true };
   return null;
 }
 
@@ -82,7 +88,15 @@ export function cloneUrlForProtocol(url: string, protocol: CloneProtocol): strin
   const parsed = parseCloneUrl(url);
   if (!parsed) return null;
   if (parsed.protocol === protocol) return url.trim();
-  if (parsed.customPort || (parsed.scp && parsed.path.startsWith("/"))) return null;
+  const isBitbucketAltSshPort =
+    parsed.protocol === "ssh" &&
+    parsed.host.toLowerCase() === "altssh.bitbucket.org" &&
+    parsed.port === "443";
+  if (
+    (parsed.port !== undefined && !isBitbucketAltSshPort) ||
+    (parsed.scp && parsed.path.startsWith("/"))
+  )
+    return null;
   // SCP paths start in the login's home, so HTTPS would resolve `..` to another repository.
   if (parsed.scp && /(^|\/)\.\.?(\/|$)/.test(parsed.path)) return null;
   // `~/repo` and `~user/repo.git` are in a home folder on the SSH host. SourceHut and Launchpad
