@@ -3,7 +3,7 @@ import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import { useFormattingLocale } from "../../i18n/formattingLocale";
 import { LegendList } from "@legendapp/list/react-native";
 import {
-  captainLinkedPinnedKeys,
+  captainLinkedPinStates,
   captainRemoteThreadRefs,
   captainRequestsByThread,
   captainRequestText,
@@ -353,7 +353,7 @@ export function ThreadAgentsSheet(props: ThreadAgentsSheetProps) {
   const remotePinnedKeys = useAtomValue(
     captainRemotePinnedKeysAtom(
       captain ? captainRemoteThreadRefs(overview.rows) : [],
-      captain ? captainLinkedPinnedKeys(subagentsSource?.thread.linkedThreads) : undefined,
+      captain ? captainLinkedPinStates(subagentsSource?.thread.linkedThreads) : undefined,
     ),
   );
   const reachSubagents = [
@@ -782,6 +782,7 @@ function AgentRowBody(props: {
               childShell: row.childShell,
               projectsById: tree.projectsById,
               modelNamedOnce: tree.modelNamedOnce,
+              isCaptainList: Boolean(tree.parentShell?.captain),
               remotePinnedKeys: tree.remotePinnedKeys,
             }}
           />

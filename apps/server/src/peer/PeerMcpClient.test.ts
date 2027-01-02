@@ -11,6 +11,7 @@ import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 import * as Tool from "effect/ai/Tool";
 import * as Toolkit from "effect/ai/Toolkit";
 import * as TestClock from "effect/testing/TestClock";
@@ -81,6 +82,7 @@ const layerFixedPeerLink = (
         }),
       recordOutcome: () => Effect.void,
       recordExpiry: () => Effect.void,
+      subscribeLinkChanges: Effect.succeed(Stream.empty),
       ...overrides,
     }),
   );

@@ -106,6 +106,12 @@ const PIN_WATCH_MAX_TIMEOUT_MS = 5 * 60_000;
 const PIN_WATCH_RETRY_INITIAL_MS = 2_000;
 const PIN_WATCH_RETRY_MAX_MS = 5 * 60_000;
 
+/** Delay before rechecking a peer without `captainClaimPins` or a usable link; tests override it. */
+export const PinWatchLongRetryDelay = Context.Reference<Duration.Duration>(
+  "t3/peer/CaptainClaims/PinWatchLongRetryDelay",
+  { defaultValue: () => Duration.minutes(5) },
+);
+
 interface TrackedClaimEntry {
   readonly captainThreadId: ThreadId;
   readonly claim: OrchestrationV2LinkedThreadClaim;
@@ -142,6 +148,7 @@ const make = Effect.gen(function* () {
   const threads = yield* ThreadManagement.ThreadManagementService;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const random = yield* SecureRandom.SecureRandom;
+  const longRetryDelay = yield* PinWatchLongRetryDelay;
   const hereId = yield* ServerEnvironment.ServerEnvironment.pipe(
     Effect.flatMap((environment) => environment.getEnvironmentId),
   );
@@ -527,14 +534,17 @@ const make = Effect.gen(function* () {
                   reason === "pairing_rejected" ||
                   reason === "disabled"
                 ) {
-                  watchKeys.delete(environmentId);
-                  return;
+                  yield* Effect.sleep(longRetryDelay);
+                  continue;
                 }
                 yield* Effect.sleep(Duration.millis(backoffMs));
                 backoffMs = Math.min(backoffMs * 2, PIN_WATCH_RETRY_MAX_MS);
                 continue;
               }
-              if (resolved.success.capabilities.captainClaimPins !== true) return;
+              if (resolved.success.capabilities.captainClaimPins !== true) {
+                yield* Effect.sleep(longRetryDelay);
+                continue;
+              }
 
               const claims = [...byClaim.values()].map(([first]) => {
                 const pinned = currentPins.get(first!.claim.claimId);
@@ -557,19 +567,23 @@ const make = Effect.gen(function* () {
                   answer.failure.code === "capability_denied" ||
                   answer.failure.code === "invalid_request"
                 ) {
-                  return;
+                  yield* Effect.sleep(longRetryDelay);
+                  continue;
                 }
                 yield* Effect.sleep(Duration.millis(backoffMs));
                 backoffMs = Math.min(backoffMs * 2, PIN_WATCH_RETRY_MAX_MS);
                 continue;
               }
-              backoffMs = PIN_WATCH_RETRY_INITIAL_MS;
-              if (answer.success.updates.length === 0) continue;
+              if (answer.success.updates.length === 0) {
+                backoffMs = PIN_WATCH_RETRY_INITIAL_MS;
+                continue;
+              }
 
-              yield* Effect.uninterruptible(
+              const persistedAll = yield* Effect.uninterruptible(
                 Effect.gen(function* () {
                   const beforeKey = claimWatchKey(allEntries, currentPins);
                   let anyApplied = false;
+                  let allUpdatesApplied = true;
                   for (const update of answer.success.updates) {
                     const targets = byClaim.get(update.claimId) ?? [];
                     let appliedAll = targets.length > 0;
@@ -590,13 +604,22 @@ const make = Effect.gen(function* () {
                     }
                     if (appliedAll) {
                       currentPins.set(update.claimId, update.pinned);
+                    } else {
+                      allUpdatesApplied = false;
                     }
                   }
                   if (anyApplied && watchKeys.get(environmentId) === beforeKey) {
                     watchKeys.set(environmentId, claimWatchKey(allEntries, currentPins));
                   }
+                  return allUpdatesApplied;
                 }),
               );
+              if (persistedAll) {
+                backoffMs = PIN_WATCH_RETRY_INITIAL_MS;
+              } else {
+                yield* Effect.sleep(Duration.millis(backoffMs));
+                backoffMs = Math.min(backoffMs * 2, PIN_WATCH_RETRY_MAX_MS);
+              }
             }
           });
 
@@ -675,6 +698,7 @@ const make = Effect.gen(function* () {
           const readyTags = yield* Deferred.make<void>();
           const readyOverrides = yield* Deferred.make<void>();
           const readyMetadata = yield* Deferred.make<void>();
+          const readyDeleted = yield* Deferred.make<void>();
           const events = Stream.mergeAll(
             [
               threads.streamStoredEventsFrom({
@@ -689,6 +713,10 @@ const make = Effect.gen(function* () {
                 eventType: "thread.metadata-updated",
                 liveOnly: Deferred.succeed(readyMetadata, undefined).pipe(Effect.asVoid),
               }),
+              threads.streamStoredEventsFrom({
+                eventType: "thread.deleted",
+                liveOnly: Deferred.succeed(readyDeleted, undefined).pipe(Effect.asVoid),
+              }),
             ],
             { concurrency: "unbounded" },
           );
@@ -700,16 +728,27 @@ const make = Effect.gen(function* () {
               ) {
                 return handleThread(event.threadId, event.payload, true);
               }
-              if (event.type === "thread.tags-updated") {
+              if (event.type === "thread.tags-updated" || event.type === "thread.deleted") {
                 return handleThread(event.threadId, event.payload, false);
               }
               return Effect.void;
             }).pipe(Effect.ignoreCause({ log: true })),
           );
+          const linkChanges = yield* links.subscribeLinkChanges;
+          yield* Effect.forkScoped(
+            Stream.runForEach(linkChanges, (environmentId) =>
+              Effect.suspend(() => {
+                if (entriesFor(environmentId).length === 0) return Effect.void;
+                watchKeys.delete(environmentId);
+                return syncEnvironment(environmentId);
+              }),
+            ).pipe(Effect.ignoreCause({ log: true })),
+          );
 
           yield* Deferred.await(readyTags);
           yield* Deferred.await(readyOverrides);
           yield* Deferred.await(readyMetadata);
+          yield* Deferred.await(readyDeleted);
 
           const initial = yield* projections.listCaptainsWithLinkedThreads.pipe(
             Effect.orElseSucceed(() => []),

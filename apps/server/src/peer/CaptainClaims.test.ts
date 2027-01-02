@@ -17,12 +17,16 @@ import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/provi
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import { assert, it } from "@effect/vitest";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
 import type * as Scope from "effect/Scope";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -77,11 +81,27 @@ const makeMachine = Effect.fn(function* (
     readonly database: Context.Context<SqlClient.SqlClient>;
     readonly linking: Context.Context<Layer.Success<ReturnType<typeof layerLinkingEnvironment>>>;
   },
+  options?: {
+    readonly longRetryDelay?: Duration.Duration;
+    readonly wrapLinks?: (links: PeerLinks.PeerLinks["Service"]) => PeerLinks.PeerLinks["Service"];
+    readonly wrapThreads?: (
+      threads: ThreadManagement.ThreadManagementService["Service"],
+    ) => ThreadManagement.ThreadManagementService["Service"];
+  },
 ) {
   const database = kept?.database ?? (yield* SqlitePersistence.layerMemory.pipe(Layer.build));
-  const linking = kept?.linking ?? (yield* layerLinkingEnvironment(descriptor).pipe(Layer.build));
+  const rawLinking =
+    kept?.linking ?? (yield* layerLinkingEnvironment(descriptor).pipe(Layer.build));
+  const linking =
+    options?.wrapLinks === undefined
+      ? rawLinking
+      : Context.add(
+          rawLinking,
+          PeerLinks.PeerLinks,
+          options.wrapLinks(Context.get(rawLinking, PeerLinks.PeerLinks)),
+        );
   const layerDatabase = Layer.succeedContext(database);
-  const layerThreads = ThreadManagement.layer.pipe(
+  const baseLayerThreads = ThreadManagement.layer.pipe(
     Layer.provideMerge(CommandReceiptStore.layer.pipe(Layer.provide(layerDatabase))),
     Layer.provideMerge(
       Layer.mergeAll(
@@ -104,11 +124,29 @@ const makeMachine = Effect.fn(function* (
       ),
     ),
   );
+  const layerThreads =
+    options?.wrapThreads === undefined
+      ? baseLayerThreads
+      : Layer.effectContext(
+          Effect.gen(function* () {
+            const built = yield* Layer.build(baseLayerThreads);
+            return Context.add(
+              built,
+              ThreadManagement.ThreadManagementService,
+              options.wrapThreads!(Context.get(built, ThreadManagement.ThreadManagementService)),
+            );
+          }),
+        );
   const context = yield* McpToolkitSupport.layerMcpToolkitSupport.pipe(
     Layer.provideMerge(DocumentText.layer),
     Layer.provideMerge(FetchHttpClient.layer),
     Layer.provideMerge(Layer.succeedContext(linking)),
     Layer.provideMerge(layerThreads),
+    Layer.provideMerge(
+      options?.longRetryDelay === undefined
+        ? Layer.empty
+        : Layer.succeed(CaptainClaims.PinWatchLongRetryDelay, options.longRetryDelay),
+    ),
     Layer.provideMerge(
       ServerConfig.layerTest(process.cwd(), { prefix: "t3-captain-claims-" }).pipe(
         Layer.provide(NodeServices.layer),
@@ -203,7 +241,7 @@ const makeMachine = Effect.fn(function* (
   });
   return {
     context,
-    kept: { database, linking },
+    kept: { database, linking: rawLinking },
     threads,
     read,
     addThread,
@@ -476,6 +514,234 @@ live(
         Effect.provideService(ThreadManagement.ThreadManagementService, there.threads),
       );
     assert.deepEqual(result, { updates: [], timedOut: true });
+  }),
+);
+
+live(
+  "pin watcher retries and refreshes once a peer gains captainClaimPins after starting",
+  Effect.gen(function* () {
+    const supportsPins = yield* Ref.make(false);
+    const observedWithoutCapability = yield* Deferred.make<void>();
+    const here = yield* makeMachine(laptop, undefined, {
+      longRetryDelay: Duration.millis(25),
+      wrapLinks: (links) => ({
+        ...links,
+        resolve: (environmentId) =>
+          links.resolve(environmentId).pipe(
+            Effect.flatMap((resolved) =>
+              Ref.get(supportsPins).pipe(
+                Effect.flatMap((enabled) => {
+                  if (enabled) return Effect.succeed(resolved);
+                  return Deferred.succeed(observedWithoutCapability, undefined).pipe(
+                    Effect.as({
+                      ...resolved,
+                      capabilities: { ...resolved.capabilities, captainClaimPins: false },
+                    }),
+                  );
+                }),
+              ),
+            ),
+          ),
+      }),
+    });
+    const there = yield* makeMachine(box);
+    const served = yield* servePeer(
+      box,
+      Layer.mergeAll(McpHttpServer.layerOrchestratorToolkit, McpHttpServer.layerThreadToolkit).pipe(
+        Layer.provide(Layer.succeedContext(there.context)),
+      ),
+    );
+    yield* linkTo(here.links, served, "full-access");
+    yield* here.addThread(captainId, true);
+    yield* there.addThread(loginId);
+
+    yield* here.claims.start();
+    assert.deepEqual(yield* move(here, "take"), { settled: true });
+    yield* Deferred.await(observedWithoutCapability);
+
+    yield* Ref.set(supportsPins, true);
+    yield* there.threads.dispatch({
+      type: "thread.pin",
+      commandId: CommandId.make("command:pin:after-capability-upgrade"),
+      threadId: loginId,
+      orderKey: "gm",
+    });
+    const updated = yield* until(
+      here,
+      captainId,
+      here.read(captainId),
+      (captain) => captain.linkedThreads?.[0]?.pinned === true,
+    );
+    assert.include(updated.linkedThreads![0], { threadId: loginId, pinned: true });
+  }),
+);
+
+live(
+  "pin watcher wakes immediately on relink after unlink and refreshes the captain claim",
+  Effect.gen(function* () {
+    const observedMissing = yield* Deferred.make<void>();
+    const here = yield* makeMachine(laptop, undefined, {
+      wrapLinks: (links) => ({
+        ...links,
+        resolve: (environmentId) =>
+          links
+            .resolve(environmentId)
+            .pipe(
+              Effect.tapError((error) =>
+                error.reason === "unknown_link"
+                  ? Deferred.succeed(observedMissing, undefined).pipe(Effect.asVoid)
+                  : Effect.void,
+              ),
+            ),
+      }),
+    });
+    const there = yield* makeMachine(box);
+    const served = yield* servePeer(
+      box,
+      Layer.mergeAll(McpHttpServer.layerOrchestratorToolkit, McpHttpServer.layerThreadToolkit).pipe(
+        Layer.provide(Layer.succeedContext(there.context)),
+      ),
+    );
+    yield* linkTo(here.links, served, "full-access");
+    yield* here.addThread(captainId, true);
+    yield* there.addThread(loginId);
+
+    yield* here.claims.start();
+    assert.deepEqual(yield* move(here, "take"), { settled: true });
+    yield* here.links.unlink(box.environmentId);
+    yield* Deferred.await(observedMissing);
+
+    yield* there.threads.dispatch({
+      type: "thread.pin",
+      commandId: CommandId.make("command:pin:while-unlinked"),
+      threadId: loginId,
+      orderKey: "gm",
+    });
+    yield* linkTo(here.links, served, "full-access");
+    const updated = yield* until(
+      here,
+      captainId,
+      here.read(captainId),
+      (captain) => captain.linkedThreads?.[0]?.pinned === true,
+    );
+    assert.include(updated.linkedThreads![0], { threadId: loginId, pinned: true });
+  }),
+);
+
+live(
+  "deleting a captain stops its active pin watch request immediately",
+  Effect.gen(function* () {
+    const watchStarted = yield* Deferred.make<void>();
+    const watchEnded = yield* Deferred.make<void>();
+    const here = yield* makeMachine(laptop);
+    const there = yield* makeMachine(box, undefined, {
+      wrapThreads: (threads) => ({
+        ...threads,
+        streamStoredEventsFrom: (input) => {
+          const stream = threads.streamStoredEventsFrom(input);
+          if (input?.eventType !== "thread.pinned") return stream;
+          return Stream.fromEffect(Deferred.succeed(watchStarted, undefined)).pipe(
+            Stream.flatMap(() => stream),
+            Stream.ensuring(Deferred.succeed(watchEnded, undefined)),
+          );
+        },
+      }),
+    });
+    const served = yield* servePeer(
+      box,
+      Layer.mergeAll(McpHttpServer.layerOrchestratorToolkit, McpHttpServer.layerThreadToolkit).pipe(
+        Layer.provide(Layer.succeedContext(there.context)),
+      ),
+    );
+    yield* linkTo(here.links, served, "full-access");
+    yield* here.addThread(captainId, true);
+    yield* there.addThread(loginId);
+
+    yield* here.claims.start();
+    assert.deepEqual(yield* move(here, "take"), { settled: true });
+    yield* Deferred.await(watchStarted);
+
+    yield* here.threads.dispatch({
+      type: "thread.delete",
+      commandId: CommandId.make("command:delete:captain-with-claim"),
+      threadId: captainId,
+    });
+    yield* Deferred.await(watchEnded).pipe(
+      Effect.timeoutOrElse({
+        duration: "5 seconds",
+        orElse: () => Effect.die("watchEnded timed out"),
+      }),
+    );
+  }),
+);
+
+live(
+  "pin watcher backs off instead of spinning when persisting a pin update fails",
+  Effect.gen(function* () {
+    const failedOnce = yield* Ref.make(false);
+    const firstRetryRecorded = yield* Deferred.make<number>();
+    let lastPinDispatchAt: number | null = null;
+    const here = yield* makeMachine(laptop, undefined, {
+      wrapThreads: (threads) => ({
+        ...threads,
+        dispatch: (command) => {
+          if (command.type === "thread.linked-thread.set" && command.change.type === "pin") {
+            return Clock.currentTimeMillis.pipe(
+              Effect.flatMap((now) =>
+                Ref.getAndSet(failedOnce, true).pipe(
+                  Effect.flatMap((alreadyFailed) => {
+                    if (!alreadyFailed) {
+                      lastPinDispatchAt = now;
+                      return Effect.fail(
+                        new Orchestrator.OrchestratorDispatchError({
+                          commandId: command.commandId,
+                          commandType: command.type,
+                          cause: "transient write failure",
+                        }),
+                      );
+                    }
+                    const elapsed = lastPinDispatchAt === null ? 0 : now - lastPinDispatchAt;
+                    return Deferred.succeed(firstRetryRecorded, elapsed).pipe(
+                      Effect.andThen(threads.dispatch(command)),
+                    );
+                  }),
+                ),
+              ),
+            );
+          }
+          return threads.dispatch(command);
+        },
+      }),
+    });
+    const there = yield* makeMachine(box);
+    const served = yield* servePeer(
+      box,
+      Layer.mergeAll(McpHttpServer.layerOrchestratorToolkit, McpHttpServer.layerThreadToolkit).pipe(
+        Layer.provide(Layer.succeedContext(there.context)),
+      ),
+    );
+    yield* linkTo(here.links, served, "full-access");
+    yield* here.addThread(captainId, true);
+    yield* there.addThread(loginId);
+
+    yield* here.claims.start();
+    assert.deepEqual(yield* move(here, "take"), { settled: true });
+    yield* there.threads.dispatch({
+      type: "thread.pin",
+      commandId: CommandId.make("command:pin:transient-record-failure"),
+      threadId: loginId,
+      orderKey: "gm",
+    });
+
+    const elapsed = yield* Deferred.await(firstRetryRecorded);
+    assert.isAtLeast(elapsed, 1_500);
+    const updated = yield* until(
+      here,
+      captainId,
+      here.read(captainId),
+      (captain) => captain.linkedThreads?.[0]?.pinned === true,
+    );
+    assert.include(updated.linkedThreads![0], { threadId: loginId, pinned: true });
   }),
 );
 

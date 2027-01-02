@@ -18,6 +18,7 @@ import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { msg, part, plural, type M } from "gt-i18n";
 
 import { deadlineStore } from "../clock.ts";
+import type { EnvironmentConnectionPhase } from "../connection/presentation.ts";
 import { errorDisplayMessage } from "../errors/translatable.ts";
 import type { LinkRequestItem } from "../linkRequest.ts";
 import type { SecretRequestItem } from "../secretRequest.ts";
@@ -1041,6 +1042,7 @@ type CaptainLeadRow = {
 };
 
 const EMPTY_PINNED_KEYS: ReadonlySet<string> = new Set();
+const EMPTY_PIN_STATES: ReadonlyMap<string, boolean> = new Map();
 
 const remoteLeadThreadKey = (row: CaptainLeadRow): string | null => {
   if (row.childShell !== null) return null;
@@ -1084,29 +1086,63 @@ export function captainLinkedPinnedKeys(
   return pinned.size === 0 ? EMPTY_PINNED_KEYS : pinned;
 }
 
+/** Known pin states (`true` or `false`) of remote threads in a captain's link claim records. */
+export function captainLinkedPinStates(
+  linkedThreads:
+    | ReadonlyArray<Pick<OrchestrationV2LinkedThreadClaim, "environmentId" | "threadId" | "pinned">>
+    | undefined,
+): ReadonlyMap<string, boolean> {
+  if (linkedThreads === undefined || linkedThreads.length === 0) return EMPTY_PIN_STATES;
+  const pins = new Map<string, boolean>();
+  for (const claim of linkedThreads) {
+    if (claim.pinned !== undefined) {
+      pins.set(
+        threadKey({ environmentId: claim.environmentId, threadId: claim.threadId }),
+        claim.pinned,
+      );
+    }
+  }
+  return pins.size === 0 ? EMPTY_PIN_STATES : pins;
+}
+
 /**
  * Creates an atom resolving which of the given remote thread keys are pinned on their own machines.
- * A direct thread shell takes precedence; when absent, falls back to the captain's link claim.
+ * A connected direct thread shell takes precedence; otherwise a known claim pin state wins over
+ * a disconnected cached shell.
  */
 export function createCaptainRemotePinnedKeysAtom(
   quietThreadShellAtom: (ref: ScopedThreadRef) => Atom.Atom<EnvironmentThreadShell | null>,
+  connectionPhaseAtom?: (
+    environmentId: EnvironmentId,
+  ) => Atom.Atom<EnvironmentConnectionPhase | undefined>,
 ): (
   refs: ReadonlyArray<ScopedThreadRef>,
-  fallbackPinnedKeys?: ReadonlySet<string>,
+  fallbackPinnedKeys?: ReadonlySet<string> | ReadonlyMap<string, boolean>,
 ) => Atom.Atom<ReadonlySet<string>> {
   const emptyAtom = Atom.make<ReadonlySet<string>>(EMPTY_PINNED_KEYS).pipe(
     Atom.withLabel("captain-remote-pinned-keys:empty"),
   );
   const family = Atom.family((serialized: string) => {
     let previous: ReadonlySet<string> = EMPTY_PINNED_KEYS;
-    const targets = (JSON.parse(serialized) as ReadonlyArray<readonly [string, boolean]>).map(
-      ([key, fallbackPinned]) => ({ key, ref: parseThreadKey(key), fallbackPinned }),
-    );
+    const targets = (
+      JSON.parse(serialized) as ReadonlyArray<readonly [string, boolean | null]>
+    ).map(([key, claimPinned]) => ({ key, ref: parseThreadKey(key), claimPinned }));
     return Atom.make((get) => {
       const next = new Set<string>();
-      for (const { key, ref, fallbackPinned } of targets) {
+      for (const { key, ref, claimPinned } of targets) {
         const shell = get(quietThreadShellAtom(ref));
-        if (shell !== null ? shell.pinnedAt != null : fallbackPinned) {
+        const connected =
+          connectionPhaseAtom === undefined ||
+          get(connectionPhaseAtom(ref.environmentId)) === "connected";
+        const isPinned =
+          shell !== null && connected
+            ? shell.pinnedAt != null
+            : claimPinned !== null
+              ? claimPinned
+              : shell !== null
+                ? shell.pinnedAt != null
+                : false;
+        if (isPinned) {
           next.add(key);
         }
       }
@@ -1123,10 +1159,18 @@ export function createCaptainRemotePinnedKeysAtom(
   });
   return (refs, fallbackPinnedKeys) => {
     if (refs.length === 0) return emptyAtom;
-    const unique = new Map<string, boolean>();
+    const unique = new Map<string, boolean | null>();
     for (const ref of refs) {
       const key = threadKey(ref);
-      if (!unique.has(key)) unique.set(key, fallbackPinnedKeys?.has(key) === true);
+      if (!unique.has(key)) {
+        const claimPinned =
+          fallbackPinnedKeys === undefined
+            ? null
+            : "get" in fallbackPinnedKeys
+              ? (fallbackPinnedKeys.get(key) ?? null)
+              : fallbackPinnedKeys.has(key);
+        unique.set(key, claimPinned);
+      }
     }
     const entries = [...unique.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
     return family(JSON.stringify(entries));

@@ -30,9 +30,12 @@ import * as Hex from "effect/encoding/Hex";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
+import * as PubSub from "effect/PubSub";
 import * as Redacted from "effect/Redacted";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
+import type * as Scope from "effect/Scope";
+import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpClient from "effect/http/HttpClient";
@@ -147,6 +150,8 @@ export class PeerLinks extends Context.Service<
       environmentId: EnvironmentId,
       expiresAt: DateTime.Utc,
     ) => Effect.Effect<void>;
+    /** Emits an environment ID whenever its stored link is created, renewed, or removed. */
+    readonly subscribeLinkChanges: Effect.Effect<Stream.Stream<EnvironmentId>, never, Scope.Scope>;
   }
 >()("t3/peer/PeerLinks") {}
 
@@ -309,6 +314,7 @@ const make = Effect.gen(function* () {
   const digest = yield* Digest.Digest;
   const httpClient = yield* HttpClient.HttpClient;
   const environment = yield* ServerEnvironment.ServerEnvironment;
+  const linkChanges = yield* PubSub.unbounded<EnvironmentId>();
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const isOwnLoopback = yield* LoopbackHost;
   const disabled = managedCapabilityDenial(serverSettings.managedPolicy, "linkedEnvironments");
@@ -762,6 +768,7 @@ const make = Effect.gen(function* () {
         );
       }
     }
+    yield* PubSub.publish(linkChanges, linked.environmentId);
     return { link: linked, alreadyLinked: false };
   });
 
@@ -893,6 +900,9 @@ const make = Effect.gen(function* () {
           );
         }
       }
+      if (deleted.length > 0) {
+        yield* PubSub.publish(linkChanges, environmentId);
+      }
       return { removed: deleted.length > 0, endedThere };
     },
   );
@@ -1010,6 +1020,7 @@ const make = Effect.gen(function* () {
     resolve,
     recordOutcome,
     recordExpiry,
+    subscribeLinkChanges: PubSub.subscribe(linkChanges).pipe(Effect.map(Stream.fromSubscription)),
   });
 });
 

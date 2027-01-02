@@ -4,8 +4,10 @@ import * as Atom from "effect/reactivity/Atom";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { describe, expect, it } from "vite-plus/test";
 
+import type { EnvironmentConnectionPhase } from "../connection/presentation.ts";
 import {
   captainLinkedPinnedKeys,
+  captainLinkedPinStates,
   captainRemoteThreadRefs,
   captainRowLeadKind,
   createCaptainRemotePinnedKeysAtom,
@@ -353,6 +355,79 @@ describe("captainRowLeadKind", () => {
     expect([...liveKeys]).toEqual([threadKey(claimedUnpinnedRef)]);
     expect(captainRowLeadKind(claimedPinnedRow, liveKeys)).toBe("takenOver");
     expect(captainRowLeadKind(claimedUnpinnedRow, liveKeys)).toBe("pinned");
+    registry.dispose();
+  });
+
+  it("lets known claim pin states override a disconnected cached shell while connected shells win", () => {
+    const refA = { environmentId: remoteEnvId, threadId: ThreadId.make("r-disc-unpinned") };
+    const refB = { environmentId: remoteEnvId, threadId: ThreadId.make("r-disc-pinned") };
+    const refC = { environmentId: remoteEnvId, threadId: ThreadId.make("r-disc-unknown") };
+    const shells = new Map<ThreadId, ReturnType<typeof Atom.make<EnvironmentThreadShell | null>>>([
+      [
+        refA.threadId,
+        Atom.make<EnvironmentThreadShell | null>({
+          pinnedAt: "2026-06-01T12:00:00.000Z",
+        } as EnvironmentThreadShell),
+      ],
+      [
+        refB.threadId,
+        Atom.make<EnvironmentThreadShell | null>({ pinnedAt: null } as EnvironmentThreadShell),
+      ],
+      [
+        refC.threadId,
+        Atom.make<EnvironmentThreadShell | null>({
+          pinnedAt: "2026-06-01T12:00:00.000Z",
+        } as EnvironmentThreadShell),
+      ],
+    ]);
+    const phaseAtom = Atom.make<EnvironmentConnectionPhase | undefined>("connected");
+    const remotePinnedKeysAtom = createCaptainRemotePinnedKeysAtom(
+      (ref) => shells.get(ref.threadId)!,
+      () => phaseAtom,
+    );
+    const rowA = row("r-disc-unpinned", 0, "completed", {
+      childShell: null,
+      childThreadId: null,
+      subagent: remoteSubagent("r-disc-unpinned", "claim-a"),
+    });
+    const rowB = row("r-disc-pinned", 0, "completed", {
+      childShell: null,
+      childThreadId: null,
+      subagent: remoteSubagent("r-disc-pinned", "claim-b"),
+    });
+    const rowC = row("r-disc-unknown", 0, "completed", {
+      childShell: null,
+      childThreadId: null,
+      subagent: remoteSubagent("r-disc-unknown", "claim-c"),
+    });
+    const refs = captainRemoteThreadRefs([rowA, rowB, rowC]);
+    const claimStates = captainLinkedPinStates([
+      { ...refA, pinned: false },
+      { ...refB, pinned: true },
+      { ...refC },
+    ]);
+    const atom = remotePinnedKeysAtom(refs, claimStates);
+    const registry = AtomRegistry.make();
+
+    // While connected, direct shells win over claims.
+    const connectedKeys = registry.get(atom);
+    expect([...connectedKeys].toSorted()).toEqual([threadKey(refA), threadKey(refC)].toSorted());
+    expect(captainRowLeadKind(rowA, connectedKeys)).toBe("pinned");
+    expect(captainRowLeadKind(rowB, connectedKeys)).toBe("takenOver");
+
+    // Once disconnected, known claims override cached shells; unknown claims keep the cached shell.
+    registry.set(phaseAtom, "offline");
+    const offlineKeys = registry.get(atom);
+    expect([...offlineKeys].toSorted()).toEqual([threadKey(refB), threadKey(refC)].toSorted());
+    expect(captainRowLeadKind(rowA, offlineKeys)).toBe("takenOver");
+    expect(captainRowLeadKind(rowB, offlineKeys)).toBe("pinned");
+    expect(captainRowLeadKind(rowC, offlineKeys)).toBe("pinned");
+
+    // Reconnecting restores priority to the live direct shells.
+    registry.set(phaseAtom, "connected");
+    expect([...registry.get(atom)].toSorted()).toEqual(
+      [threadKey(refA), threadKey(refC)].toSorted(),
+    );
     registry.dispose();
   });
 });
