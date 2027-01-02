@@ -164,6 +164,8 @@ describe("Bitbucket Data Center driver", () => {
         for (const remote of [
           "https://acme.test/bitbucket/scm/web/shop.git",
           "ssh://git@ssh.acme.test:7999/web/shop.git",
+          "git+ssh://git@ssh.acme.test:7999/web/shop.git",
+          "ssh+git://git@ssh.acme.test:7999/web/shop.git",
           "git@ssh.acme.test:web/shop.git",
           "ssh://git@acme.test:7999/web/shop.git",
         ]) {
@@ -177,6 +179,8 @@ describe("Bitbucket Data Center driver", () => {
         for (const remote of [
           "https://acme.test/scm/web/shop.git",
           "ssh://git@ssh.acme.test:22/web/shop.git",
+          "git+ssh://git@ssh.acme.test:22/web/shop.git",
+          "ssh+git://git@acme.test:2222/web/shop.git",
           "ssh://git@acme.test:2222/web/shop.git",
           "git@git.other.test:web/shop.git",
         ]) {

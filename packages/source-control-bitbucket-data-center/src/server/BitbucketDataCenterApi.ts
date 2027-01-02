@@ -9,7 +9,7 @@ import {
   readSourceControlHostSettings,
 } from "@t3tools/source-control-core/shared/definition";
 import { decodeGitRemotePathSeparators } from "@t3tools/shared/git";
-import { isSshRemoteUrl } from "@t3tools/shared/sourceControl";
+import { hasSshUrlScheme, isSshRemoteUrl } from "@t3tools/shared/sourceControl";
 import * as Cache from "effect/Cache";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -164,7 +164,7 @@ function sshEndpoint(
 ): { hostname: string; port: string | null; path: string } | null {
   const hostname = parseGitRemoteHost(remoteUrl)?.hostname;
   if (hostname === undefined) return null;
-  const url = /^ssh:\/\//iu.test(remoteUrl)
+  const url = hasSshUrlScheme(remoteUrl)
     ? URL.parse(decodeGitRemotePathSeparators(remoteUrl))
     : null;
   return url === null

@@ -9,14 +9,22 @@ export function userlessScpRemoteHost(remoteUrl: string): string | null {
   return USERLESS_SCP_SSH_REMOTE_PATTERN.exec(remoteUrl.trim())?.[1] ?? null;
 }
 
+const SSH_URL_SCHEME_PATTERN = /^(?:ssh|git\+ssh|ssh\+git):\/\//iu;
+
+export function hasSshUrlScheme(remoteUrl: string): boolean {
+  return SSH_URL_SCHEME_PATTERN.test(remoteUrl);
+}
+
+export function isSshUrlProtocol(protocol: string): boolean {
+  const normalized = protocol.toLowerCase().replace(/:$/u, "");
+  return normalized === "ssh" || normalized === "git+ssh" || normalized === "ssh+git";
+}
+
 export function isSshRemoteUrl(remoteUrl: string): boolean {
   const trimmed = remoteUrl.trim();
-  const lower = trimmed.toLowerCase();
   return (
     SCP_SSH_REMOTE_PATTERN.test(trimmed) ||
-    lower.startsWith("ssh://") ||
-    lower.startsWith("git+ssh://") ||
-    lower.startsWith("ssh+git://") ||
+    hasSshUrlScheme(trimmed) ||
     userlessScpRemoteHost(trimmed) !== null
   );
 }
