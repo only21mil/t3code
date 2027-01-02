@@ -215,8 +215,12 @@ function repositoryPathOf(canonicalKey: string, remoteUrl: string): string {
   );
 }
 
+// Git invokes ssh for these exact lowercase schemes (`get_protocol` in connect.c);
+// `isSshRemoteUrl` only matches `ssh://` and SCP-style remotes.
+const SSH_ALIAS_SCHEME = /^(?:git\+ssh|ssh\+git):\/\//u;
 // A leading `-` on the user or host would be read by ssh as an option.
-const SSH_REMOTE = /^((?:ssh:\/\/)?)((?:[^-@/:][^@/:]*@)?)([A-Za-z0-9][A-Za-z0-9._-]*)([:/].*)$/su;
+const SSH_REMOTE =
+  /^((?:(?:ssh|git\+ssh|ssh\+git):\/\/)?)((?:[^-@/:][^@/:]*@)?)([A-Za-z0-9][A-Za-z0-9._-]*)([:/].*)$/su;
 const SSH_HOST_NAME = /^[a-z0-9][a-z0-9.-]*$/u;
 const IPV4 = /^[\d.]+$/u;
 
@@ -225,7 +229,9 @@ const IPV4 = /^[\d.]+$/u;
 // replaces it. `ssh -G` prints the configuration it would use and opens no connection.
 const sshResolvedRemoteUrl = Effect.fn("RepositoryIdentityResolver.sshResolvedRemoteUrl")(
   function* (remoteUrl: string) {
-    const match = isSshRemoteUrl(remoteUrl) ? SSH_REMOTE.exec(remoteUrl.trim()) : null;
+    const trimmed = remoteUrl.trim();
+    const match =
+      isSshRemoteUrl(trimmed) || SSH_ALIAS_SCHEME.test(trimmed) ? SSH_REMOTE.exec(trimmed) : null;
     if (!match) return remoteUrl;
     const [, scheme = "", user = "", host = "", rest = ""] = match;
     if (sourceControlDefinitions.findByPublicHost(host)) return remoteUrl;

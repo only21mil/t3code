@@ -98,6 +98,77 @@ it.layer(NodeServices.layer)("RepositoryIdentityResolverLive", (it) => {
     }).pipe(Effect.provide(ProcessRunner.layer)),
   );
 
+  it.effect.each(["git+ssh://", "ssh+git://"] as const)(
+    "keys a %s remote behind an SSH host alias by the host ssh config resolves it to",
+    (scheme) =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const aliasDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "t3-repository-identity-ssh-scheme-alias-test-",
+        });
+        const plainDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "t3-repository-identity-ssh-scheme-plain-test-",
+        });
+        const uppercaseDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "t3-repository-identity-ssh-scheme-upper-test-",
+        });
+        const optionLikeDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "t3-repository-identity-ssh-scheme-dash-test-",
+        });
+
+        const aliasUrl = `${scheme}git@github.com-personal/owner/repo.git`;
+        const plainUrl = `${scheme}git@github.com/owner/repo.git`;
+        const uppercaseUrl = `${scheme.toUpperCase()}git@github.com-personal/owner/repo.git`;
+        const optionLikeUrl = `${scheme}-oProxyCommand=x@github.com-personal/owner/repo.git`;
+        yield* git(aliasDir, ["init"]);
+        yield* git(aliasDir, ["remote", "add", "origin", aliasUrl]);
+        yield* git(plainDir, ["init"]);
+        yield* git(plainDir, ["remote", "add", "origin", plainUrl]);
+        yield* git(uppercaseDir, ["init"]);
+        yield* git(uppercaseDir, ["remote", "add", "origin", uppercaseUrl]);
+        yield* git(optionLikeDir, ["init"]);
+        yield* git(optionLikeDir, ["remote", "add", "origin", optionLikeUrl]);
+
+        const runner = yield* ProcessRunner.ProcessRunner;
+        const sshCalls: Array<ReadonlyArray<string>> = [];
+        const resolver = yield* RepositoryIdentityResolver.make().pipe(
+          Effect.provideService(ProcessRunner.ProcessRunner, {
+            run: (input) =>
+              input.command === "ssh" && input.args.includes("-G")
+                ? Effect.suspend(() => {
+                    sshCalls.push(input.args);
+                    return Effect.succeed({
+                      stdout: input.args.some((arg) => arg.includes("github.com-personal"))
+                        ? "user git\nhostname github.com\nport 22\n"
+                        : `hostname ${input.args.at(-1) ?? ""}\nport 22\n`,
+                      stderr: "",
+                      code: ChildProcessSpawner.ExitCode(0),
+                      timedOut: false,
+                      stdoutTruncated: false,
+                      stderrTruncated: false,
+                      stdoutInvalidUtf8: false,
+                      stderrInvalidUtf8: false,
+                    });
+                  })
+                : runner.run(input),
+          }),
+        );
+
+        const aliasIdentity = yield* resolver.resolve(aliasDir);
+        const plainIdentity = yield* resolver.resolve(plainDir);
+        const uppercaseIdentity = yield* resolver.resolve(uppercaseDir);
+        const optionLikeIdentity = yield* resolver.resolve(optionLikeDir);
+
+        expect(sshCalls).toEqual([["-G", "git@github.com-personal"]]);
+        expect(aliasIdentity?.canonicalKey).toBe(plainIdentity?.canonicalKey);
+        expect(aliasIdentity?.locator.remoteUrl).toBe(aliasUrl);
+        expect(uppercaseIdentity?.locator.remoteUrl).toBe(
+          `${scheme.toUpperCase()}github.com-personal/owner/repo.git`,
+        );
+        expect(optionLikeIdentity?.locator.remoteUrl).toBe(optionLikeUrl);
+      }).pipe(Effect.provide(ProcessRunner.layer)),
+  );
+
   it.effect("keeps a login embedded in a remote URL out of the identity", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
