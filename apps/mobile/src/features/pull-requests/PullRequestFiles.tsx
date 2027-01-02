@@ -121,8 +121,11 @@ function describeFiles(
   resolve: MessageResolver,
 ) {
   const count = parsed.fileCount;
+  const hasHidden = filter.hiddenCount > 0 || filter.hiddenViewedCount > 0;
+  const filtered = filter.hideTestFiles || filter.hideViewedFiles || hasHidden;
+  const hasMore = diff.nextCursor !== null;
   const countParts =
-    filter.hiddenCount || filter.hiddenViewedCount
+    !hasMore && hasHidden
       ? [
           resolve(
             msg`${plural(
@@ -134,7 +137,7 @@ function describeFiles(
             )}`,
           ),
         ]
-      : changedFilesCountParts(count, pr?.changedFiles, diff.nextCursor !== null, resolve);
+      : changedFilesCountParts(count, filtered ? undefined : pr?.changedFiles, hasMore, resolve);
   return [
     ...countParts,
     !viewed.supported
