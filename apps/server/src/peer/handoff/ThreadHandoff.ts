@@ -13,6 +13,7 @@ import {
   linkOriginIsFenced,
   ORCHESTRATION_V2_HANDOFF_BLOCKING_RUN_STATUSES,
   type OrchestrationV2AppThread,
+  type OrchestrationV2ProjectedTurnItem,
   type OrchestrationV2ThreadHandoff,
   type OrchestrationV2TurnItem,
 } from "@t3tools/contracts/orchestrationV2";
@@ -50,6 +51,7 @@ import type * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import { AttachmentToolkit } from "../../mcp/toolkits/attachment/tools.ts";
 import { type ProjectListRow, ProjectToolkit } from "../../mcp/toolkits/project/tools.ts";
 import * as CommandReceiptStore from "../../orchestration-v2/CommandReceiptStore.ts";
+import { contextBoundaryOrdinal } from "../../orchestration-v2/contextBoundary.ts";
 import { importableContext } from "../../orchestration-v2/importedHistory.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import { importedThreadId } from "../../orchestration-v2/ThreadImportService.ts";
@@ -581,6 +583,34 @@ const make = Effect.gen(function* () {
     return sender;
   });
 
+  /** Whether a timeline item marks an active, non-scheduled fresh-session boundary. */
+  const isFreshSessionBoundary = Effect.fnUntraced(function* (
+    entry: Pick<OrchestrationV2ProjectedTurnItem, "sourceThreadId" | "visibility" | "item">,
+  ) {
+    const { item } = entry;
+    if (
+      item.type !== "user_message" ||
+      item.freshContext !== true ||
+      item.scheduledTaskId !== undefined ||
+      item.runId === null
+    ) {
+      return false;
+    }
+    const { runs } = yield* threads.getThreadRecords(entry.sourceThreadId, ["runs"], {
+      runIds: [item.runId],
+    });
+    const run = runs[0];
+    if (run === undefined) return false;
+    const normalizedRun =
+      entry.visibility === "inherited" && run.status === "rolled_back"
+        ? {
+            ...run,
+            status: run.startedAt === null ? ("cancelled" as const) : ("completed" as const),
+          }
+        : run;
+    return contextBoundaryOrdinal({ runs: [normalizedRun], turnItems: [item] }) > 0;
+  });
+
   /** The conversation the thread shows: with what a fork inherits, without what was rewound. */
   const shownMessages = Effect.fn("ThreadHandoff.shownMessages")(function* (
     { id: threadId, captain, captainEndedAt }: OrchestrationV2AppThread,
@@ -592,18 +622,23 @@ const make = Effect.gen(function* () {
     let firstInstruction: OrchestratorMcpImportedMessage | undefined;
     let lastInstruction: OrchestratorMcpImportedMessage | undefined;
     let hasAutomation = false;
+    let pastBoundary = false;
     let beforePosition = Number.POSITIVE_INFINITY;
-    while (newestFirst.length < MAX_MOVED_MESSAGES || hasAutomation) {
+    while (newestFirst.length < MAX_MOVED_MESSAGES || (hasAutomation && !pastBoundary)) {
       const page = yield* threads.getTimelinePage(threadId, {
         // What a captain told the user sits in its tool calls.
         view: captain == null && captainEndedAt == null ? "messages" : "activity",
         beforePosition,
         limit: MAX_MOVED_MESSAGES,
       });
-      for (const { item } of page.items.toReversed()) {
+      for (const entry of page.items.toReversed()) {
         // Once the recent window is full, only the user's first and last instructions can fit.
         const full = newestFirst.length === MAX_MOVED_MESSAGES;
+        if (full && pastBoundary) break;
+        const { item } = entry;
         if (full && item.type !== "user_message") continue;
+        const atBoundary = !pastBoundary && (yield* isFreshSessionBoundary(entry));
+        if (atBoundary) pastBoundary = true;
         const startedAt = item.startedAt ?? item.updatedAt;
         if (item.type === "dynamic_tool" && item.status === "completed") {
           const text = sentMessageFromToolItem(item);
@@ -630,7 +665,8 @@ const make = Effect.gen(function* () {
         const automated =
           item.type === "user_message" &&
           (item.createdBy !== "user" || item.scheduledTaskId !== undefined);
-        hasAutomation ||= automated;
+        const inSession = !pastBoundary || atBoundary;
+        if (inSession) hasAutomation ||= automated;
         if (full && automated) continue;
         const context = item.type === "user_message" ? importableContext(item.context) : undefined;
         const sender = automated ? yield* senderFor(item, destination, titles) : undefined;
@@ -642,7 +678,12 @@ const make = Effect.gen(function* () {
           ...(sender ? { sender } : {}),
         };
         if (!full) newestFirst.push(message);
-        if (message.role === "user" && !automated && !isCompactionCommandMessage(message)) {
+        if (
+          inSession &&
+          message.role === "user" &&
+          !automated &&
+          !isCompactionCommandMessage(message)
+        ) {
           lastInstruction ??= message;
           firstInstruction = message;
         }

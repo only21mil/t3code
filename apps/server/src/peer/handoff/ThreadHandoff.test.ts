@@ -11,6 +11,7 @@ import {
   MessageId,
   PlanId,
   ProjectId,
+  RunId,
   ScheduledTaskId,
   ThreadId,
   TurnItemId,
@@ -1108,6 +1109,179 @@ it.live.each([
       );
     }),
   ).pipe(Effect.provide(layerTestHost)),
+);
+
+it.live(
+  "a moved thread respects the active non-scheduled /clear boundary when keeping user instructions",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const path = yield* Path.Path;
+        const { root, laptopRepo, boxRepo } = yield* makeRepos;
+        const boxTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+        const laptopTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+        const b = yield* serveBox(boxRepo, path.join(root, "box-state"), boxTurns);
+        const a = yield* makeLaptop(laptopRepo, laptopTurns);
+        yield* linkTo(a.links, b, "full-access");
+        yield* createThread(a, laptopRepo);
+
+        const send = Effect.fnUntraced(function* (
+          id: ThreadId,
+          text: string,
+          extra?: {
+            readonly freshContext?: boolean;
+            readonly scheduledTaskId?: ScheduledTaskId;
+          },
+        ) {
+          yield* a.orchestrator.dispatch({
+            type: "message.dispatch",
+            createdBy: "user",
+            creationSource: "web",
+            commandId: CommandId.make(`command:${id}:${text}`),
+            threadId: id,
+            messageId: MessageId.make(`message:${id}:${text}`),
+            text,
+            attachments: [],
+            dispatchMode: { type: "start_immediately" },
+            ...extra,
+          });
+          return yield* idle(a.orchestrator, id);
+        });
+
+        const scheduledTaskId = ScheduledTaskId.make("scheduled-task:nightly");
+        yield* send(threadId, "Use production");
+        yield* send(threadId, "Use staging only", { freshContext: true });
+        yield* send(threadId, "Check the logs");
+        // A scheduled fresh-context run starts a side conversation and must not clear user instructions.
+        const projected = yield* send(threadId, "SCHEDULED_FRESH", {
+          freshContext: true,
+          scheduledTaskId,
+        });
+        const asked = projected.turnItems.find(
+          (item) => item.type === "user_message" && item.scheduledTaskId === undefined,
+        )!;
+        const replied = projected.turnItems.find((item) => item.type === "assistant_message")!;
+        const lastOrdinal = Math.max(...projected.turnItems.map((item) => item.ordinal));
+        const now = yield* DateTime.now;
+        // 997 prompt+reply pairs plus "Use staging only", "Check the logs", "SCHEDULED_FRESH" and
+        // their 3 replies fill the newest 2,000 messages right up to "Use staging only".
+        yield* a.sink.write({
+          events: Array.from({ length: 997 }, (_, index) => [
+            {
+              type: "turn-item.updated" as const,
+              id: EventId.make(`event:clear-sched-user:${index}`),
+              threadId,
+              occurredAt: now,
+              payload: {
+                ...asked,
+                id: TurnItemId.make(`turn-item:clear-sched-user:${index}`),
+                messageId: MessageId.make(`message:clear-sched-user:${index}`),
+                ordinal: lastOrdinal + index * 2 + 1,
+                text: `SCHEDULED_${index}`,
+                scheduledTaskId,
+              },
+            },
+            {
+              type: "turn-item.updated" as const,
+              id: EventId.make(`event:clear-sched-reply:${index}`),
+              threadId,
+              occurredAt: now,
+              payload: {
+                ...replied,
+                id: TurnItemId.make(`turn-item:clear-sched-reply:${index}`),
+                messageId: MessageId.make(`message:clear-sched-reply:${index}`),
+                ordinal: lastOrdinal + index * 2 + 2,
+                text: "ok",
+              },
+            },
+          ]).flat(),
+        });
+
+        const moved = yield* a.handoff.start({ threadId, environmentId: box.environmentId });
+        if (moved.state !== "departed") return yield* Effect.die("the thread did not move");
+        const landed = yield* idle(b.orchestrator, moved.threadId);
+        const importedTexts = landed.messages
+          .filter((message) => message.runId === null)
+          .map((message) => message.text);
+        expect(importedTexts).toContain("Use staging only");
+        expect(importedTexts).toContain("Check the logs");
+        expect(importedTexts).not.toContain("Use production");
+        const [firstTurn] = yield* Ref.get(boxTurns);
+        expect(firstTurn?.text).toContain("Use staging only");
+        expect(firstTurn?.text).toContain("Check the logs");
+        expect(firstTurn?.text).not.toContain("Use production");
+
+        // A /clear run cancelled before starting does not establish a context boundary.
+        const secondId = ThreadId.make("thread:laptop-cancelled-clear");
+        yield* createThread(a, laptopRepo, secondId);
+        const secondProjected = yield* send(secondId, "KEEP_BEFORE_CANCELLED_CLEAR");
+        const baseRun = secondProjected.runs.at(-1)!;
+        const baseUser = secondProjected.turnItems.find((item) => item.type === "user_message")!;
+        const secondOrdinal = Math.max(...secondProjected.turnItems.map((item) => item.ordinal));
+        const cancelledRunId = RunId.make("run:cancelled-clear");
+        yield* a.sink.write({
+          events: [
+            {
+              type: "run.created" as const,
+              id: EventId.make("event:cancelled-clear-run"),
+              threadId: secondId,
+              runId: cancelledRunId,
+              occurredAt: now,
+              payload: {
+                ...baseRun,
+                id: cancelledRunId,
+                ordinal: baseRun.ordinal + 1,
+                userMessageId: MessageId.make("message:cancelled-clear"),
+                status: "cancelled",
+                startedAt: null,
+                completedAt: now,
+                freshContext: true,
+              },
+            },
+            {
+              type: "turn-item.updated" as const,
+              id: EventId.make("event:cancelled-clear-item"),
+              threadId: secondId,
+              runId: cancelledRunId,
+              occurredAt: now,
+              payload: {
+                ...baseUser,
+                id: TurnItemId.make("turn-item:cancelled-clear"),
+                runId: cancelledRunId,
+                messageId: MessageId.make("message:cancelled-clear"),
+                ordinal: secondOrdinal + 1,
+                createdBy: "agent" as const,
+                text: "CANCELLED_CLEAR",
+                freshContext: true,
+              },
+            },
+            ...Array.from({ length: 2_000 }, (_, index) => ({
+              type: "turn-item.updated" as const,
+              id: EventId.make(`event:cancelled-clear-auto:${index}`),
+              threadId: secondId,
+              occurredAt: now,
+              payload: {
+                ...baseUser,
+                id: TurnItemId.make(`turn-item:cancelled-clear-auto:${index}`),
+                messageId: MessageId.make(`message:cancelled-clear-auto:${index}`),
+                ordinal: secondOrdinal + index + 2,
+                text: `AUTO_${index}`,
+                scheduledTaskId,
+              },
+            })),
+          ],
+        });
+
+        const secondMoved = yield* a.handoff.start({
+          threadId: secondId,
+          environmentId: box.environmentId,
+        });
+        if (secondMoved.state !== "departed") return yield* Effect.die("the thread did not move");
+        yield* idle(b.orchestrator, secondMoved.threadId);
+        const turns = yield* Ref.get(boxTurns);
+        expect(turns.at(-1)?.text).toContain("KEEP_BEFORE_CANCELLED_CLEAR");
+      }),
+    ).pipe(Effect.provide(layerTestHost)),
 );
 
 it.live("a user move checks for unfinished work without reading finished runs", () =>
