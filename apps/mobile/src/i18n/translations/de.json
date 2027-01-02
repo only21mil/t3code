@@ -8818,5 +8818,6 @@
   "8df2dbefb38f01e9": "Einstellung nicht gespeichert",
   "80d6f348b2263cd0": "Einstellung in einigen Umgebungen gespeichert",
   "1c87438d92076772": ["Speichern auf ", ["label"], " fehlgeschlagen: ", ["message"]],
-  "e75521c17d51ef09": ["Gespeichert auf ", ["environments"], "."]
+  "e75521c17d51ef09": ["Gespeichert auf ", ["environments"], "."],
+  "5d951bbad16901a1": "Angeheftet"
 }

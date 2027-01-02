@@ -4,6 +4,7 @@ import {
   CAPTAIN_THREAD_GROUPS,
   captainRequestsByThread,
   captainRequestText,
+  captainRowLeadKind,
   captainRowThreadKey,
   captainThreadModel,
   captainRowRemoval,
@@ -38,8 +39,10 @@ import {
   CircleSlashIcon,
   EyeIcon,
   EyeOffIcon,
+  PinIcon,
   SearchIcon,
   SquareIcon,
+  UserRoundIcon,
 } from "lucide-react";
 import { useState, type ComponentType, type ReactNode } from "react";
 
@@ -488,6 +491,7 @@ export function CaptainThreadsPanel({ threadRef }: { readonly threadRef: ScopedT
                     group === "needsYou"
                       ? requestByThread.get(captainRowThreadKey(row, environmentId) ?? "")
                       : undefined;
+                  const leadKind = captainRowLeadKind(row);
                   const detail =
                     request !== undefined
                       ? captainRequestText(request, m)
@@ -506,14 +510,29 @@ export function CaptainThreadsPanel({ threadRef }: { readonly threadRef: ScopedT
                       >
                         <Icon aria-hidden className={cn("size-4 shrink-0", className)} />
                         <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                          <span
-                            dir={textDirection(title)}
-                            className={cn(
-                              "truncate",
-                              isOver ? "text-muted-foreground" : "font-medium text-foreground/90",
-                            )}
-                          >
-                            {title}
+                          <span className="flex min-w-0 items-center gap-1.5">
+                            <span
+                              dir={textDirection(title)}
+                              className={cn(
+                                "min-w-0 truncate",
+                                isOver ? "text-muted-foreground" : "font-medium text-foreground/90",
+                              )}
+                            >
+                              {title}
+                            </span>
+                            {leadKind === "pinned" ? (
+                              <PinIcon
+                                aria-label={gt`Pinned`}
+                                role="img"
+                                className="size-3 shrink-0 text-muted-foreground/65"
+                              />
+                            ) : leadKind === "takenOver" ? (
+                              <UserRoundIcon
+                                aria-label={gt`Moved to captain`}
+                                role="img"
+                                className="size-3 shrink-0 text-muted-foreground/65"
+                              />
+                            ) : null}
                           </span>
                           {model === null && state === null && link === null ? null : (
                             <span
