@@ -112,3 +112,79 @@ it("drops a thread another client unarchived, keeping one with the same id on an
   expect(snapshots[0]?.snapshot.threads.map((thread) => thread.id)).toEqual([archivedId]);
   registry.dispose();
 });
+
+it("drops archived subagents, side chats, and workflow steps while keeping top-level threads and forks", () => {
+  const environmentId = EnvironmentId.make("env-a");
+  const rootId = ThreadId.make("thread-root");
+  const forkId = ThreadId.make("thread-fork");
+  const subagentId = ThreadId.make("thread-subagent");
+  const sideChatId = ThreadId.make("thread-side-chat");
+  const workflowStepId = ThreadId.make("thread-workflow-step");
+  const archivedAt = v2ThreadShell.updatedAt;
+  const snapshotsAtom = createArchivedThreadSnapshotsAtomFamily<Error>({
+    getSnapshotAtom: () =>
+      Atom.make(
+        AsyncResult.success<OrchestrationV2ArchivedShellSnapshot>({
+          schemaVersion: 1,
+          snapshotSequence: 1,
+          projects: [v2Project],
+          threads: [
+            { ...v2ThreadShell, id: rootId, archivedAt },
+            {
+              ...v2ThreadShell,
+              id: forkId,
+              archivedAt,
+              lineage: {
+                rootThreadId: rootId,
+                parentThreadId: rootId,
+                relationshipToParent: "fork",
+              },
+            },
+            {
+              ...v2ThreadShell,
+              id: subagentId,
+              archivedAt,
+              lineage: {
+                rootThreadId: rootId,
+                parentThreadId: rootId,
+                relationshipToParent: "subagent",
+              },
+            },
+            {
+              ...v2ThreadShell,
+              id: sideChatId,
+              archivedAt,
+              lineage: {
+                rootThreadId: rootId,
+                parentThreadId: rootId,
+                relationshipToParent: "fork",
+                sideChat: true,
+              },
+            },
+            {
+              ...v2ThreadShell,
+              id: workflowStepId,
+              archivedAt,
+              lineage: {
+                rootThreadId: rootId,
+                parentThreadId: rootId,
+                relationshipToParent: "fork",
+                workflowStep: true,
+              },
+            },
+          ],
+        }),
+      ),
+    hiddenThreadTagsAtom: () => Atom.make(null),
+    hiddenThreadKeysAtom: Atom.make((): ReadonlySet<string> => new Set()),
+    liveThreadRefsAtom: Atom.make((): ReadonlyArray<ScopedThreadRef> => []),
+    anyEnvironmentHidingAtom: Atom.make(false),
+    labelPrefix: "test:archived-thread-snapshots",
+  });
+  const registry = AtomRegistry.make();
+  const { snapshots } = registry.get(
+    snapshotsAtom(makeArchivedThreadsEnvironmentKey([environmentId])),
+  );
+  expect(snapshots[0]?.snapshot.threads.map((thread) => thread.id)).toEqual([rootId, forkId]);
+  registry.dispose();
+});

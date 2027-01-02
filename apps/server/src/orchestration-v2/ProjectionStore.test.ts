@@ -3761,6 +3761,117 @@ it.effect(
     }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect("filters archived subagents, side chats, and workflow steps when listedOnly is set", () =>
+  Effect.gen(function* () {
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const now = yield* DateTime.now;
+    const projectId = ProjectId.make("project:archived-listed-only");
+    const id = (name: string) => ThreadId.make(`thread:archived-listed-only:${name}`);
+    const seed = (
+      name: string,
+      options: {
+        readonly archived?: boolean;
+        readonly lineage?: {
+          readonly parentThreadId: ThreadId | null;
+          readonly rootThreadId: ThreadId;
+          readonly relationshipToParent: "fork" | "subagent" | null;
+          readonly sideChat?: boolean;
+          readonly workflowStep?: boolean;
+        };
+      } = {},
+    ) =>
+      store.apply(
+        threadCreatedEvent(
+          `event:archived-listed-only:${name}`,
+          makeThread(id(name), now, {
+            projectId,
+            archivedAt: options.archived === false ? null : now,
+            lineage: options.lineage ?? {
+              parentThreadId: null,
+              rootThreadId: id(name),
+              relationshipToParent: null,
+            },
+          }),
+        ),
+      );
+
+    yield* seed("root");
+    yield* seed("active-root", { archived: false });
+    yield* seed("fork", {
+      lineage: {
+        parentThreadId: id("root"),
+        rootThreadId: id("root"),
+        relationshipToParent: "fork",
+      },
+    });
+    yield* seed("subagent", {
+      lineage: {
+        parentThreadId: id("root"),
+        rootThreadId: id("root"),
+        relationshipToParent: "subagent",
+      },
+    });
+    yield* seed("side-chat", {
+      lineage: {
+        parentThreadId: id("root"),
+        rootThreadId: id("root"),
+        relationshipToParent: "fork",
+        sideChat: true,
+      },
+    });
+    yield* seed("workflow-step", {
+      lineage: {
+        parentThreadId: id("root"),
+        rootThreadId: id("root"),
+        relationshipToParent: "fork",
+        workflowStep: true,
+      },
+    });
+    yield* seed("active-workflow-step", {
+      archived: false,
+      lineage: {
+        parentThreadId: id("active-root"),
+        rootThreadId: id("active-root"),
+        relationshipToParent: "fork",
+        workflowStep: true,
+      },
+    });
+
+    const listedArchive = yield* store.getShellSnapshot({
+      projectId,
+      location: "archive",
+      listedOnly: true,
+    });
+    assert.deepEqual(listedArchive.threads, []);
+    assert.sameMembers(
+      listedArchive.archivedThreads.map((thread) => thread.id),
+      [id("root"), id("fork")],
+    );
+
+    const unfilteredArchive = yield* store.getShellSnapshot({
+      projectId,
+      location: "archive",
+    });
+    assert.sameMembers(
+      unfilteredArchive.archivedThreads.map((thread) => thread.id),
+      [id("root"), id("fork"), id("subagent"), id("side-chat"), id("workflow-step")],
+    );
+
+    const directSubagent = yield* store.getShellSnapshot({ threadIds: [id("subagent")] });
+    assert.deepEqual(
+      directSubagent.archivedThreads.map((thread) => thread.id),
+      [id("subagent")],
+    );
+    assert.strictEqual((yield* store.getThreadShell(id("subagent")))?.id, id("subagent"));
+
+    const awareness = yield* store.getAgentAwarenessSnapshot();
+    assert.deepEqual(
+      awareness.threads.map((thread) => thread.id),
+      [id("active-root")],
+    );
+  }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("SQL shells read a subagent family and a worktree's threads", () =>
   Effect.gen(function* () {
     const store = yield* ProjectionStore.ProjectionStoreV2;

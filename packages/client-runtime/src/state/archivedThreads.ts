@@ -1,6 +1,9 @@
-import { EnvironmentId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
-import type { OrchestrationV2ArchivedShellSnapshot } from "@t3tools/contracts/orchestrationV2";
+import {
+  isListedThreadLineage,
+  type OrchestrationV2ArchivedShellSnapshot,
+} from "@t3tools/contracts/orchestrationV2";
 import * as Arr from "effect/Array";
 import * as Function from "effect/Function";
 import * as Order from "effect/Order";
@@ -95,10 +98,14 @@ export function createArchivedThreadSnapshotsAtomFamily<E>(options: {
         hidingAnywhere,
       );
       // Unarchiving is not a shell removal, so this page is not refetched when another client
-      // unarchives a thread; the thread is live again and no longer belongs here.
-      const shown = (environmentId: EnvironmentId, thread: { readonly id: ThreadId }) => {
+      // unarchives a thread; the thread is live again and no longer belongs here. Older servers
+      // may also return subagents, side chats, or workflow steps that never belong in thread lists.
+      const shown = (
+        environmentId: EnvironmentId,
+        thread: OrchestrationV2ArchivedShellSnapshot["threads"][number],
+      ) => {
         const key = threadKey({ environmentId, threadId: thread.id });
-        return !hidden.has(key) && !live.has(key);
+        return isListedThreadLineage(thread.lineage) && !hidden.has(key) && !live.has(key);
       };
       if (
         snapshots.every(({ environmentId, snapshot }) =>
