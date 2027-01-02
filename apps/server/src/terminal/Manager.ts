@@ -4994,8 +4994,9 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
     const data = input.reply ? filterQueryReplies(sessionKey, viewerId, input.data) : input.data;
     if (input.reply && !data) return;
     // Older mobile clients send unmarked replies, so any write retires delivered queries.
+    // Skip retirement when part of a reply batch was dropped so unanswered queries can resync.
     const delivered =
-      viewerId === undefined
+      viewerId === undefined || (input.reply && data !== input.data)
         ? undefined
         : terminalViewers.get(sessionKey)?.get(viewerId)?.delivered;
     if (

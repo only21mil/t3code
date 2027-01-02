@@ -3187,6 +3187,59 @@ it.layer(
     }),
   );
 
+  it.effect("keeps a missed query for resync when a reply batch is only partly accepted", () =>
+    Effect.gen(function* () {
+      const { manager, ptyAdapter } = yield* createManager(5, { historyByteLimit: 1024 });
+      const input = openInput();
+      yield* manager.open(input);
+      const process = ptyAdapter.processes[0]!;
+      const query = "\u001b[6n";
+      const cursor = "\u001b[1;1R";
+      const grid = "\u001b[8;25;81t";
+      const isOutput = (text: string) => (event: TerminalAttachStreamEvent) =>
+        event.type === "output" && event.data.includes(text);
+      const pullUntil = Effect.fnUntraced(function* <E>(
+        pull: Effect.Effect<ReadonlyArray<TerminalAttachStreamEvent>, E>,
+        done: (event: TerminalAttachStreamEvent) => boolean,
+      ) {
+        const events: TerminalAttachStreamEvent[] = [];
+        while (!events.some(done)) events.push(...(yield* pull));
+        return events;
+      });
+      const snapshot = (event: TerminalAttachStreamEvent) => event.type === "snapshot";
+
+      const mobile = yield* Stream.toPull(manager.attachOutputStream(input, "mobile"));
+      const web = yield* Stream.toPull(manager.attachOutputStream(input, "web"));
+      yield* pullUntil(mobile, snapshot);
+      yield* pullUntil(web, snapshot);
+      yield* manager.write(
+        { threadId: input.threadId, terminalId: input.terminalId, data: cursor, reply: true },
+        "web",
+      );
+
+      // Mobile receives the query and sends a mixed batch; web still owns cursor replies.
+      process.emitData(query);
+      yield* pullUntil(mobile, isOutput(query));
+      yield* manager.write(
+        {
+          threadId: input.threadId,
+          terminalId: input.terminalId,
+          data: cursor + grid,
+          reply: true,
+        },
+        "mobile",
+      );
+      expect(process.writes).toEqual([cursor, grid]);
+
+      // Overflow web before it pulls the query; the rejected cursor reply must stay resendable.
+      yield* publishPastOutputBudget(manager, process);
+      const recovered = yield* pullUntil(web, snapshot);
+      process.emitData("done");
+      recovered.push(...(yield* pullUntil(web, isOutput("done"))));
+      expect(recovered.some(isOutput(query))).toBe(true);
+    }),
+  );
+
   it.effect.each([
     { writer: "no viewer", resent: false },
     { writer: "a refused caller", resent: true },
