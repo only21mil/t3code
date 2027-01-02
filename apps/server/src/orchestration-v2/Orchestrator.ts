@@ -14227,6 +14227,26 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       .pipe(mapDispatchError(command));
     const claims = captain.linkedThreads ?? [];
     const now = yield* DateTime.now;
+    if (change.type === "pin") {
+      const current = claims.find((claim) => claim.claimId === change.claimId);
+      if (current === undefined || current.pinned === change.pinned) return undefined;
+      yield* emit(
+        events,
+        command,
+      )({
+        type: "thread.tags-updated",
+        threadId: captain.id,
+        providerInstanceId: captain.providerInstanceId,
+        occurredAt: now,
+        payload: {
+          ...captain,
+          linkedThreads: claims.map((claim) =>
+            claim.claimId === change.claimId ? { ...claim, pinned: change.pinned } : claim,
+          ),
+        },
+      });
+      return undefined;
+    }
     const added = change.type === "add" ? change.linked : undefined;
     if (added !== undefined) {
       yield* ensureCaptainsOn(command);
