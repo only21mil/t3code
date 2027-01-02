@@ -34,8 +34,12 @@ import type {
 import { BearerConnectionTarget, RelayConnectionTarget } from "./connection/model.ts";
 import {
   phoneAlertHoldPublishingIds,
+  phoneAlertHoldSnapshotIds,
+  phoneAlertHoldSnapshotKey,
   phoneAlertHoldTargets,
   readPhoneAlertHoldPublishing,
+  refreshPhoneAlertHoldPublishing,
+  type PhoneAlertHoldLinkState,
 } from "./phoneAlertHold.ts";
 import { setManagedRelaySession } from "./relay/index.ts";
 import { scopedSwitch, type SwitchTarget } from "./scopedSwitch.ts";
@@ -363,13 +367,26 @@ describe("phoneAlertHoldTargets", () => {
 
     const linkResults = new Map<
       EnvironmentId,
-      AsyncResult.AsyncResult<
-        Pick<EnvironmentCloudLinkStateResult, "publishAgentActivity">,
-        unknown
-      >
+      AsyncResult.AsyncResult<PhoneAlertHoldLinkState, unknown>
     >([
-      [turnedOn.environmentId, AsyncResult.success({ publishAgentActivity: true })],
-      [turnedOff.environmentId, AsyncResult.success({ publishAgentActivity: false })],
+      [
+        turnedOn.environmentId,
+        AsyncResult.success({
+          linked: true,
+          linkRevoked: false,
+          relayUrl: "https://relay.example",
+          publishAgentActivity: true,
+        }),
+      ],
+      [
+        turnedOff.environmentId,
+        AsyncResult.success({
+          linked: true,
+          linkRevoked: false,
+          relayUrl: "https://relay.example",
+          publishAgentActivity: false,
+        }),
+      ],
       [fallbackOn.environmentId, AsyncResult.initial()],
     ]);
     const livePublishing = readPhoneAlertHoldPublishing(eligibleIds, (id) => {
@@ -382,12 +399,103 @@ describe("phoneAlertHoldTargets", () => {
       fallbackOn.environmentId,
     ]);
 
-    // Legacy single-id form used by web still adds a publishing environment.
+    // Direct map call overrides stale snapshot true -> false and false -> true.
     expect(
-      phoneAlertHoldTargets([turnedOn], () => true, mSource, turnedOn.environmentId).map(
+      phoneAlertHoldTargets(
+        [turnedOn, turnedOff],
+        () => true,
+        mSource,
+        new Map([
+          [turnedOn.environmentId, true],
+          [turnedOff.environmentId, false],
+        ]),
+      ).map((target) => target.environment.environmentId),
+    ).toEqual([turnedOn.environmentId]);
+  });
+
+  it("treats unlinked, revoked, or unconfigured links as not publishing", () => {
+    const unlinked = makeEnvironment("unlinked", {
+      agentActivityPublishing: false,
+      phoneAlertHold: true,
+    });
+    const revoked = makeEnvironment("revoked", {
+      agentActivityPublishing: true,
+      phoneAlertHold: true,
+    });
+    const missingRelay = makeEnvironment("missing-relay", {
+      agentActivityPublishing: true,
+      phoneAlertHold: true,
+    });
+    const emptyRelay = makeEnvironment("empty-relay", {
+      agentActivityPublishing: true,
+      phoneAlertHold: true,
+    });
+    const active = makeEnvironment("active", {
+      agentActivityPublishing: false,
+      phoneAlertHold: true,
+    });
+    const environments = [unlinked, revoked, missingRelay, emptyRelay, active];
+    const results = new Map<
+      EnvironmentId,
+      AsyncResult.AsyncResult<PhoneAlertHoldLinkState, unknown>
+    >([
+      [
+        unlinked.environmentId,
+        AsyncResult.success({
+          linked: false,
+          linkRevoked: false,
+          relayUrl: null,
+          publishAgentActivity: true,
+        }),
+      ],
+      [
+        revoked.environmentId,
+        AsyncResult.success({
+          linked: true,
+          linkRevoked: true,
+          relayUrl: "https://relay.example",
+          publishAgentActivity: true,
+        }),
+      ],
+      [
+        missingRelay.environmentId,
+        AsyncResult.success({
+          linked: true,
+          linkRevoked: false,
+          relayUrl: null,
+          publishAgentActivity: true,
+        }),
+      ],
+      [
+        emptyRelay.environmentId,
+        AsyncResult.success({
+          linked: true,
+          linkRevoked: false,
+          relayUrl: "",
+          publishAgentActivity: true,
+        }),
+      ],
+      [
+        active.environmentId,
+        AsyncResult.success({
+          linked: true,
+          linkRevoked: false,
+          relayUrl: "https://relay.example",
+          publishAgentActivity: true,
+        }),
+      ],
+    ]);
+
+    const livePublishing = readPhoneAlertHoldPublishing(
+      environments.map((entry) => entry.environmentId),
+      (id) => results.get(id) ?? AsyncResult.initial(),
+    );
+
+    expect(
+      phoneAlertHoldTargets(environments, () => true, mSource, livePublishing).map(
         (target) => target.environment.environmentId,
       ),
-    ).toEqual([turnedOn.environmentId]);
+    ).toEqual([active.environmentId]);
   });
 
   it("omits failed link reads so callers fall back to the connection snapshot", () => {
@@ -406,6 +514,94 @@ describe("phoneAlertHoldTargets", () => {
     ).toEqual([env.environmentId]);
   });
 
+  it.effect("refreshes cached link state atoms past idle cache on focus or snapshot change", () =>
+    Effect.gen(function* () {
+      const env = makeEnvironment("mini", {
+        agentActivityPublishing: false,
+        phoneAlertHold: true,
+      });
+      const updatedEnv = makeEnvironment("mini", {
+        agentActivityPublishing: true,
+        phoneAlertHold: true,
+      });
+      let reads = 0;
+      let publishing = false;
+      const linkStateAtom = Atom.family((_id: EnvironmentId) =>
+        Atom.make(
+          Effect.promise(async (): Promise<PhoneAlertHoldLinkState> => {
+            reads += 1;
+            return {
+              linked: true,
+              linkRevoked: false,
+              relayUrl: "https://relay.example",
+              publishAgentActivity: publishing,
+            };
+          }),
+        ).pipe(Atom.swr({ staleTime: 5_000, revalidateOnMount: true }), Atom.setIdleTTL(300_000)),
+      );
+
+      const registry = AtomRegistry.make();
+      yield* Effect.addFinalizer(() => Effect.sync(() => registry.dispose()));
+
+      const initialKey = phoneAlertHoldSnapshotKey([env], () => true);
+      const updatedKey = phoneAlertHoldSnapshotKey([updatedEnv], () => true);
+      expect(updatedKey).not.toBe(initialKey);
+      expect(phoneAlertHoldSnapshotIds(initialKey)).toEqual([env.environmentId]);
+
+      // An unstarted Initial atom is skipped so subscription does not double-fetch.
+      expect(refreshPhoneAlertHoldPublishing(registry, linkStateAtom, [env.environmentId])).toBe(0);
+      expect(reads).toBe(1);
+
+      yield* AtomRegistry.getResult(registry, linkStateAtom(env.environmentId), {
+        suspendOnWaiting: true,
+      });
+      expect(
+        phoneAlertHoldTargets(
+          [env],
+          () => true,
+          mSource,
+          readPhoneAlertHoldPublishing([env.environmentId], (id) =>
+            registry.get(linkStateAtom(id)),
+          ),
+        ),
+      ).toEqual([]);
+
+      // Flipping the server value leaves the cached atom stale until refreshed.
+      publishing = true;
+      expect(
+        phoneAlertHoldTargets(
+          [updatedEnv],
+          () => true,
+          mSource,
+          readPhoneAlertHoldPublishing([updatedEnv.environmentId], (id) =>
+            registry.get(linkStateAtom(id)),
+          ),
+        ),
+      ).toEqual([]);
+
+      expect(
+        refreshPhoneAlertHoldPublishing(
+          registry,
+          linkStateAtom,
+          phoneAlertHoldSnapshotIds(updatedKey),
+        ),
+      ).toBe(1);
+      yield* AtomRegistry.getResult(registry, linkStateAtom(env.environmentId), {
+        suspendOnWaiting: true,
+      });
+      expect(
+        phoneAlertHoldTargets(
+          [updatedEnv],
+          () => true,
+          mSource,
+          readPhoneAlertHoldPublishing([updatedEnv.environmentId], (id) =>
+            registry.get(linkStateAtom(id)),
+          ),
+        ).map((target) => target.environment.environmentId),
+      ).toEqual([env.environmentId]);
+    }),
+  );
+
   it.effect("reflects activity toggles immediately through a shared linkStateAtom", () =>
     Effect.gen(function* () {
       const env = makeEnvironment("mini", {
@@ -416,7 +612,7 @@ describe("phoneAlertHoldTargets", () => {
       let current: EnvironmentCloudLinkStateResult = {
         linked: true,
         cloudUserId: "account",
-        relayUrl: null,
+        relayUrl: "https://relay.example",
         relayIssuer: null,
         managedTunnelActive: true,
         publishAgentActivity: false,

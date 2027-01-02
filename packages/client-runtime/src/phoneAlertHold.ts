@@ -1,6 +1,8 @@
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { EnvironmentCloudLinkStateResult } from "@t3tools/contracts/environmentHttp";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
+import type * as Atom from "effect/reactivity/Atom";
+import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { type M, msg } from "gt-i18n";
 
 import type {
@@ -16,6 +18,11 @@ interface PhoneAlertEnvironment {
   readonly connection: { readonly phase: EnvironmentConnectionPhase };
   readonly serverConfig: EnvironmentServerConfig | null;
 }
+
+export type PhoneAlertHoldLinkState = Pick<
+  EnvironmentCloudLinkStateResult,
+  "linked" | "linkRevoked" | "relayUrl" | "publishAgentActivity"
+>;
 
 export const PHONE_ALERT_HOLD_TITLE = msg("Hold phone alerts while you're at your computer");
 export const PHONE_ALERT_HOLD_DESCRIPTION = msg(
@@ -39,53 +46,101 @@ export function phoneAlertHoldPublishingIds(
     .map((environment) => environment.environmentId);
 }
 
+/** Stable key of eligible environment ids and their connection-snapshot publishing flags. */
+export function phoneAlertHoldSnapshotKey(
+  environments: ReadonlyArray<
+    Pick<PhoneAlertEnvironment, "environmentId" | "connection" | "serverConfig">
+  >,
+  canReadRelay: (environmentId: EnvironmentId) => boolean,
+): string {
+  const byId = new Map(environments.map((environment) => [environment.environmentId, environment]));
+  return JSON.stringify(
+    [...phoneAlertHoldPublishingIds(environments, canReadRelay)]
+      .sort()
+      .map((environmentId): readonly [EnvironmentId, boolean] => [
+        environmentId,
+        byId.get(environmentId)?.serverConfig?.environment.capabilities.agentActivityPublishing ===
+          true,
+      ]),
+  );
+}
+
+/** Eligible environment ids parsed from a `phoneAlertHoldSnapshotKey`. */
+export function phoneAlertHoldSnapshotIds(snapshotKey: string): ReadonlyArray<EnvironmentId> {
+  return (JSON.parse(snapshotKey) as ReadonlyArray<readonly [EnvironmentId, boolean]>).map(
+    ([environmentId]) => environmentId,
+  );
+}
+
 /**
- * Live `publishAgentActivity` values by environment from loaded link-state results.
+ * Live publishing values by environment from loaded link-state results, requiring an active,
+ * unrevoked relay link so saved preferences without a usable link do not read as publishing.
  * Pending or failed reads are omitted so callers fall back to the connection snapshot.
  */
 export function readPhoneAlertHoldPublishing(
   environmentIds: ReadonlyArray<EnvironmentId>,
   readLinkState: (
     environmentId: EnvironmentId,
-  ) => AsyncResult.AsyncResult<
-    Pick<EnvironmentCloudLinkStateResult, "publishAgentActivity">,
-    unknown
-  >,
+  ) => AsyncResult.AsyncResult<PhoneAlertHoldLinkState, unknown>,
 ): ReadonlyMap<EnvironmentId, boolean> {
   const publishing = new Map<EnvironmentId, boolean>();
   for (const environmentId of environmentIds) {
     const result = readLinkState(environmentId);
     if (result._tag === "Failure") continue;
     const link = AsyncResult.getOrElse(result, () => null);
-    if (link !== null) publishing.set(environmentId, link.publishAgentActivity);
+    if (link === null) continue;
+    publishing.set(
+      environmentId,
+      link.linked &&
+        link.linkRevoked !== true &&
+        link.relayUrl !== null &&
+        link.relayUrl !== "" &&
+        link.publishAgentActivity,
+    );
   }
   return publishing;
 }
 
 /**
+ * Refreshes cached link-state atoms unless a read is already in flight or has not started yet
+ * (an `Initial` atom fetches fresh on its own when subscribed). Returns how many were refreshed.
+ */
+export function refreshPhoneAlertHoldPublishing(
+  registry: AtomRegistry.AtomRegistry,
+  linkStateAtom: (
+    environmentId: EnvironmentId,
+  ) => Atom.Atom<AsyncResult.AsyncResult<PhoneAlertHoldLinkState, unknown>>,
+  environmentIds: ReadonlyArray<EnvironmentId>,
+): number {
+  let refreshed = 0;
+  for (const environmentId of environmentIds) {
+    const atom = linkStateAtom(environmentId);
+    const result = registry.get(atom);
+    if (result._tag !== "Initial" && !result.waiting) {
+      registry.refresh(atom);
+      refreshed += 1;
+    }
+  }
+  return refreshed;
+}
+
+/**
  * The environments the switch covers, all at once: those that publish activity and can hold alerts.
- * The server names `agentActivityPublishing` once per connection, so a client that knows better says
- * so with `publishing` (one id to force on, or a map of live per-environment values).
+ * The server names `agentActivityPublishing` once per connection, so callers pass live
+ * per-environment values from `readPhoneAlertHoldPublishing` when available.
  */
 export function phoneAlertHoldTargets<Environment extends PhoneAlertEnvironment>(
   environments: ReadonlyArray<Environment>,
   canWrite: (environmentId: EnvironmentId) => boolean,
   resolve: M,
-  publishing: EnvironmentId | ReadonlyMap<EnvironmentId, boolean> | null = null,
+  livePublishing?: ReadonlyMap<EnvironmentId, boolean>,
 ): ReadonlyArray<SwitchTarget<Environment>> {
   return environments.flatMap((environment) => {
     const { connection, environmentId, label, serverConfig } = environment;
     if (connection.phase !== "connected" || serverConfig === null) return [];
     const { agentActivityPublishing, phoneAlertHold } = serverConfig.environment.capabilities;
     if (phoneAlertHold !== true) return [];
-    const livePublishing =
-      typeof publishing === "string" || publishing === null
-        ? undefined
-        : publishing.get(environmentId);
-    const isPublishing =
-      livePublishing ??
-      (agentActivityPublishing === true ||
-        (typeof publishing === "string" && environmentId === publishing));
+    const isPublishing = livePublishing?.get(environmentId) ?? agentActivityPublishing === true;
     if (!isPublishing) return [];
     return settingSwitchTargets(
       [

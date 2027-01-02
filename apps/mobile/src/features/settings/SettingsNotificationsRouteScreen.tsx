@@ -10,8 +10,11 @@ import {
   PHONE_ALERT_HOLD_DESCRIPTION,
   PHONE_ALERT_HOLD_TITLE,
   phoneAlertHoldPublishingIds,
+  phoneAlertHoldSnapshotIds,
+  phoneAlertHoldSnapshotKey,
   phoneAlertHoldTargets,
   readPhoneAlertHoldPublishing,
+  refreshPhoneAlertHoldPublishing,
 } from "@t3tools/client-runtime/phone-alert-hold";
 import { scopedSwitch } from "@t3tools/client-runtime/scoped-switch";
 import {
@@ -28,6 +31,7 @@ import { serverEnvironment } from "../../state/server";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
 import { useAuth } from "@clerk/expo";
 import { useAtomSet, useAtomValue } from "@effect/atom-react";
+import { useFocusEffect } from "@react-navigation/native";
 import * as Notifications from "expo-notifications";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
@@ -35,7 +39,7 @@ import * as Exit from "effect/Exit";
 import * as Schema from "effect/Schema";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
-import { useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Linking, Platform } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -106,6 +110,12 @@ function toCloudEnvironmentLinkError(cause: unknown, message: string) {
     : new CloudEnvironmentLinkError({ message, cause });
 }
 
+function refreshPhoneAlertLink(environmentId: EnvironmentId) {
+  if (readEnvironmentScope(environmentId, AuthRelayReadScope)) {
+    appAtomRegistry.refresh(cloudLinkStateAtom(environmentId));
+  }
+}
+
 const updateEnvironmentPreference = Effect.fn("updateEnvironmentPreference")(function* (
   environmentId: EnvironmentId,
   enabled: boolean,
@@ -114,7 +124,11 @@ const updateEnvironmentPreference = Effect.fn("updateEnvironmentPreference")(fun
   const exit = yield* Effect.exit(
     updateLiveActivityPreference.run(appAtomRegistry, { environmentId, input: enabled }),
   );
-  if (Exit.isSuccess(exit)) return exit.value;
+  if (Exit.isSuccess(exit)) {
+    if (exit.value === "updated") refreshPhoneAlertLink(environmentId);
+    return exit.value;
+  }
+  if (!Cause.hasInterruptsOnly(exit.cause)) refreshPhoneAlertLink(environmentId);
   return yield* toCloudEnvironmentLinkError(
     Cause.squash(exit.cause),
     resolveMessage(msg("Could not update the environment's Live Activity preference.")),
@@ -132,7 +146,11 @@ const linkEnvironmentWithPreference = Effect.fn("linkEnvironmentWithPreference")
   const exit = yield* Effect.exit(
     linkLiveActivityEnvironment.run(appAtomRegistry, { environmentId, input }),
   );
-  if (Exit.isSuccess(exit)) return;
+  if (Exit.isSuccess(exit)) {
+    refreshPhoneAlertLink(environmentId);
+    return;
+  }
+  if (!Cause.hasInterruptsOnly(exit.cause)) refreshPhoneAlertLink(environmentId);
   return yield* toCloudEnvironmentLinkError(
     Cause.squash(exit.cause),
     resolveMessage(msg("Could not configure environment relay access.")),
@@ -216,6 +234,7 @@ function PhoneAlertHoldRow() {
   const eligibleKey = JSON.stringify(
     [...phoneAlertHoldPublishingIds(environments, (id) => canReadRelay.has(id))].sort(),
   );
+  const snapshotKey = phoneAlertHoldSnapshotKey(environments, (id) => canReadRelay.has(id));
   const livePublishingAtom = useMemo(
     () =>
       Atom.make((get) =>
@@ -227,6 +246,15 @@ function PhoneAlertHoldRow() {
     [eligibleKey],
   );
   const livePublishing = useAtomValue(livePublishingAtom);
+  useFocusEffect(
+    useCallback(() => {
+      refreshPhoneAlertHoldPublishing(
+        appAtomRegistry,
+        cloudLinkStateAtom,
+        phoneAlertHoldSnapshotIds(snapshotKey),
+      );
+    }, [snapshotKey]),
+  );
   const [saving, setSaving] = useState<boolean | null>(null);
   const targets = phoneAlertHoldTargets(environments, (id) => writable.has(id), m, livePublishing);
   if (targets.length === 0) return null;

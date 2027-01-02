@@ -4,7 +4,7 @@ import { phoneAlertHoldTargets } from "@t3tools/client-runtime/phone-alert-hold"
 import { hasFeatureFlag } from "@t3tools/client-runtime/state/server";
 import { AuthEnvironmentMaintainScope } from "@t3tools/contracts/auth";
 
-import { usePrimaryCloudLinkState } from "~/cloud/cloudLinkState";
+import { usePhoneAlertHoldPublishing, usePrimaryCloudLinkState } from "~/cloud/cloudLinkState";
 import { hasCloudPublicConfig } from "~/cloud/publicConfig";
 import { isElectron } from "~/env";
 import { isLocalEnvironmentDisabled } from "~/localEnvironment";
@@ -75,13 +75,9 @@ export function useAvailableSettingsSearchItems() {
   const canMaintain = useEnvironmentScope(primaryEnvironmentId, AuthEnvironmentMaintainScope);
   const hasPeerLinkHost = usePeerLinkHosts().length > 0;
   const cloudLinkState = usePrimaryCloudLinkState().data;
+  const livePublishing = usePhoneAlertHoldPublishing(environments);
   const hasPhoneAlertHoldEnvironment =
-    phoneAlertHoldTargets(
-      environments,
-      () => true,
-      mSource,
-      cloudLinkState?.publishAgentActivity === true ? primaryEnvironmentId : null,
-    ).length > 0;
+    phoneAlertHoldTargets(environments, () => true, mSource, livePublishing).length > 0;
   // Same fallback as the Connections row: older servers imply a tunnel from `linked`.
   const managedTunnelActive =
     cloudLinkState?.linkRevoked !== true &&

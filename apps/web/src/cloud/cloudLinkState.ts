@@ -4,6 +4,13 @@ import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { EnvironmentCloudLinkStateResult } from "@t3tools/contracts/environmentHttp";
 import { type CloudLinkTarget, createCloudLinkStateAtom } from "@t3tools/client-runtime/cloud-link";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import {
+  phoneAlertHoldPublishingIds,
+  phoneAlertHoldSnapshotIds,
+  phoneAlertHoldSnapshotKey,
+  readPhoneAlertHoldPublishing,
+  refreshPhoneAlertHoldPublishing,
+} from "@t3tools/client-runtime/phone-alert-hold";
 import * as Cause from "effect/Cause";
 import { useGT, useMessages } from "gt-react";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
@@ -11,11 +18,17 @@ import * as Atom from "effect/reactivity/Atom";
 import { useEffect, useEffectEvent } from "react";
 
 import { connectionAtomRuntime } from "../connection/runtime";
+import { useLiveRefresh } from "../hooks/useLiveRefresh";
 import { isWindowInView, subscribeWindowInView } from "../lib/documentActivity";
 import { useOwnerWindow } from "../lib/ownerWindow";
-import { usePrimaryEnvironmentId } from "../state/environments";
+import { environmentIdsKey } from "../state/environmentAtomList";
+import { type EnvironmentPresentation, usePrimaryEnvironmentId } from "../state/environments";
 import { appAtomRegistry } from "../rpc/atomRegistry";
-import { readEnvironmentScope, useEnvironmentScope } from "../state/session";
+import {
+  readEnvironmentScope,
+  useEnvironmentScope,
+  useEnvironmentsWithScope,
+} from "../state/session";
 import { hasCloudPublicConfig } from "./publicConfig";
 
 export const cloudLinkStateAtom = createCloudLinkStateAtom(connectionAtomRuntime);
@@ -101,6 +114,42 @@ export function useCloudLinkStatePoll(
       clearInterval(timer);
     };
   }, [enabled, whileHidden, intervalMs, view]);
+}
+
+const phoneAlertHoldPublishingAtom = Atom.family((idsKey: string) => {
+  const ids = idsKey === "" ? [] : (idsKey.split("\n") as EnvironmentId[]);
+  return Atom.make((get) =>
+    readPhoneAlertHoldPublishing(ids, (id) => get(cloudLinkStateAtom(id))),
+  ).pipe(Atom.withLabel(`phone-alert-hold-publishing:${idsKey}`));
+});
+
+export function usePhoneAlertHoldPublishing(
+  environments: ReadonlyArray<
+    Pick<EnvironmentPresentation, "connection" | "serverConfig"> & {
+      readonly environmentId: EnvironmentId;
+    }
+  >,
+): ReadonlyMap<EnvironmentId, boolean> {
+  const canReadRelay = useEnvironmentsWithScope(environments, AuthRelayReadScope);
+  const cloudConfigured = hasCloudPublicConfig();
+  const canRead = (id: EnvironmentId) => cloudConfigured && canReadRelay.has(id);
+  const eligibleIds = [...phoneAlertHoldPublishingIds(environments, canRead)].sort();
+  const snapshotKey = phoneAlertHoldSnapshotKey(environments, canRead);
+  useLiveRefresh(
+    () =>
+      refreshPhoneAlertHoldPublishing(
+        appAtomRegistry,
+        cloudLinkStateAtom,
+        phoneAlertHoldSnapshotIds(snapshotKey),
+      ) > 0,
+    {
+      enabled: eligibleIds.length > 0,
+      key: `phone-alert-hold-publishing:${snapshotKey}`,
+      intervalMs: null,
+      refreshOnShow: true,
+    },
+  );
+  return useAtomValue(phoneAlertHoldPublishingAtom(environmentIdsKey(eligibleIds)));
 }
 
 export function usePrimaryCloudLinkState() {

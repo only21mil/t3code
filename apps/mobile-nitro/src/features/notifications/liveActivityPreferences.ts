@@ -326,6 +326,7 @@ export async function applyLiveActivityUpdatesPreference(input: {
   readonly enabled: boolean;
   readonly previousEnabled: boolean;
   readonly clerkToken: string | null;
+  readonly onEnvironmentSettled?: (environmentId: EnvironmentId) => void;
 }): Promise<{ readonly someUnsupported: boolean }> {
   const catalog = appAtomRegistry.get(environmentCatalog.catalogValueAtom);
   const environments = [...catalog.entries.values()].map((entry) => ({
@@ -353,12 +354,16 @@ export async function applyLiveActivityUpdatesPreference(input: {
                 }),
               );
               if (Exit.isFailure(exit)) {
+                if (!Cause.hasInterruptsOnly(exit.cause)) {
+                  input.onEnvironmentSettled?.(env.environmentId);
+                }
                 throw toCloudEnvironmentLinkError(
                   Cause.squash(exit.cause),
                   m(msg("Could not update the environment's Live Activity preference.")),
                 );
               }
               status = exit.value;
+              if (status === "updated") input.onEnvironmentSettled?.(env.environmentId);
             }
             if (status === "updated" || status === "disconnected") return status;
             if (
@@ -378,11 +383,15 @@ export async function applyLiveActivityUpdatesPreference(input: {
               }),
             );
             if (Exit.isFailure(linkExit)) {
+              if (!Cause.hasInterruptsOnly(linkExit.cause)) {
+                input.onEnvironmentSettled?.(env.environmentId);
+              }
               throw toCloudEnvironmentLinkError(
                 Cause.squash(linkExit.cause),
                 m(msg("Could not configure environment relay access.")),
               );
             }
+            input.onEnvironmentSettled?.(env.environmentId);
             return "updated";
           };
 

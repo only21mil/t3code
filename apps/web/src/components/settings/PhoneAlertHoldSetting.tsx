@@ -11,8 +11,8 @@ import { AuthSettingsWriteScope } from "@t3tools/contracts/auth";
 import { useMessages } from "gt-react";
 import { useState } from "react";
 
-import { usePrimaryCloudLinkState } from "../../cloud/cloudLinkState";
-import { useEnvironments, usePrimaryEnvironmentId } from "../../state/environments";
+import { usePhoneAlertHoldPublishing } from "../../cloud/cloudLinkState";
+import { useEnvironments } from "../../state/environments";
 import { useEnvironmentsWithScope } from "../../state/session";
 import { Switch } from "../ui/switch";
 import { toastManager } from "../ui/toast";
@@ -25,16 +25,10 @@ export function PhoneAlertHoldSetting() {
   const m = useMessages();
   const row = useSearchableSetting()("phone-alert-hold");
   const { environments } = useEnvironments();
-  const primaryEnvironmentId = usePrimaryEnvironmentId();
-  const publishes = usePrimaryCloudLinkState().data?.publishAgentActivity === true;
+  const livePublishing = usePhoneAlertHoldPublishing(environments);
   const writable = useEnvironmentsWithScope(environments, AuthSettingsWriteScope);
   const [saving, setSaving] = useState<boolean | null>(null);
-  const targets = phoneAlertHoldTargets(
-    environments,
-    (id) => writable.has(id),
-    m,
-    publishes ? primaryEnvironmentId : null,
-  );
+  const targets = phoneAlertHoldTargets(environments, (id) => writable.has(id), m, livePublishing);
   if (targets.length === 0) return null;
   const state = scopedSwitch(targets, m);
   const save = async (on: boolean) => {
