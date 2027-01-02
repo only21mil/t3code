@@ -121,14 +121,20 @@ function sendSignal(signal: "SIGINT" | "SIGTERM") {
 
 /** Runs a main program shaped like DesktopApp's, whose backend stop blocks until `finish`. */
 const runDesktopMain = Effect.fn("runDesktopMain")(function* (
-  input: { readonly startup?: Effect.Effect<void> } = {},
+  input: {
+    readonly startup?: Effect.Effect<void>;
+    readonly clock?: Clock.Clock;
+  } = {},
 ) {
   const events: string[] = [];
-  const testClock = yield* Clock.Clock;
+  const appListeners = new Map<string, (...args: readonly unknown[]) => void>();
+  const testClock = input.clock ?? (yield* Clock.Clock);
   const started = yield* Deferred.make<void>();
   const backendStopStarted = yield* Deferred.make<void>();
   const releaseBackendStop = yield* Deferred.make<void>();
   const quit = yield* Deferred.make<void>();
+  const relaunched = yield* Deferred.make<Electron.RelaunchOptions>();
+  const exited = yield* Deferred.make<number>();
   const processExit = yield* Deferred.make<number>();
   const stopped = yield* Deferred.make<void>();
   const testEnded = yield* Deferred.make<void>();
@@ -141,9 +147,18 @@ const runDesktopMain = Effect.fn("runDesktopMain")(function* (
   const layer = DesktopLifecycle.layer(main.takeOverSignals).pipe(
     Layer.provideMerge(
       layerElectronApp(
-        new Map(),
+        appListeners,
         record("quit").pipe(Effect.andThen(Deferred.succeed(quit, undefined)), Effect.asVoid),
-        (code) => record(`exit ${code}`),
+        (code) =>
+          record(`exit ${code}`).pipe(
+            Effect.andThen(Deferred.succeed(exited, code)),
+            Effect.asVoid,
+          ),
+        (options) =>
+          record("relaunch").pipe(
+            Effect.andThen(Deferred.succeed(relaunched, options)),
+            Effect.asVoid,
+          ),
       ),
     ),
     Layer.provideMerge(layerElectronTheme),
@@ -167,11 +182,33 @@ const runDesktopMain = Effect.fn("runDesktopMain")(function* (
     Deferred.succeed(testEnded, undefined).pipe(Effect.andThen(finish)),
   );
 
+  let relaunch:
+    | ((
+        reason: string,
+        channelSwitch?: {
+          readonly execPath: string;
+          readonly reportFailure: Effect.Effect<void>;
+        },
+      ) => Effect.Effect<void>)
+    | undefined;
+  let quitClosedWindows: Ref.Ref<boolean> | undefined;
+
   main.runMain(
     Effect.scoped(
       Effect.gen(function* () {
         const shutdown = yield* DesktopShutdown.DesktopShutdown;
         const lifecycle = yield* DesktopLifecycle.DesktopLifecycle;
+        const state = yield* DesktopState.DesktopState;
+        const context = yield* Effect.context<DesktopLifecycle.DesktopLifecycleRuntimeServices>();
+        quitClosedWindows = state.quitClosedWindows;
+        relaunch = (reason, channelSwitch) =>
+          lifecycle
+            .relaunch(reason, channelSwitch)
+            .pipe(
+              Effect.provideContext(context),
+              Effect.provideService(HostProcess.Arguments, ["/opt/T3 Code/t3code"]),
+              Effect.provideService(Clock.Clock, testClock),
+            );
         yield* Effect.addFinalizer(() =>
           Deferred.succeed(backendStopStarted, undefined).pipe(
             Effect.andThen(Deferred.await(releaseBackendStop)),
@@ -194,7 +231,42 @@ const runDesktopMain = Effect.fn("runDesktopMain")(function* (
     ),
   );
   yield* Deferred.await(started);
-  return { events, backendStopStarted, quit, processExit, finish };
+  const emitBeforeQuit = () => {
+    let prevented = false;
+    const listener = appListeners.get("before-quit");
+    if (listener) {
+      listener({
+        preventDefault: () => {
+          prevented = true;
+        },
+      } as Electron.Event);
+    }
+    return prevented;
+  };
+  return {
+    events,
+    backendStopStarted,
+    quit,
+    relaunched,
+    exited,
+    processExit,
+    finish,
+    emitBeforeQuit,
+    requestRelaunch: (
+      reason: string,
+      channelSwitch?: {
+        readonly execPath: string;
+        readonly reportFailure: Effect.Effect<void>;
+      },
+    ) => {
+      assert.isDefined(relaunch);
+      return relaunch(reason, channelSwitch);
+    },
+    isQuitClosedWindows: () => {
+      assert.isDefined(quitClosedWindows);
+      return Ref.get(quitClosedWindows);
+    },
+  };
 });
 
 describe("DesktopLifecycle", () => {
@@ -453,196 +525,101 @@ describe("DesktopLifecycle", () => {
     }),
   );
 
-  it.effect("keeps windows open and avoids quit racing a channel-switch relaunch", () =>
+  it.effect(
+    "keeps before-quit prevented while backend shutdown finishes during a channel switch",
+    () =>
+      Effect.gen(function* () {
+        const main = yield* runDesktopMain();
+        yield* main.requestRelaunch("switch channel to Nightly", {
+          execPath: "/opt/T3 Code Nightly/t3code",
+          reportFailure: Effect.sync(() => {
+            main.events.push("reportFailure");
+          }),
+        });
+        // Signal before the detached relaunch fiber resumes from yieldNow.
+        sendSignal("SIGTERM");
+        assert.isTrue(main.emitBeforeQuit());
+        yield* Deferred.await(main.backendStopStarted);
+
+        assert.isTrue(main.emitBeforeQuit());
+        sendSignal("SIGTERM");
+        yield* Effect.yieldNow;
+
+        assert.deepEqual(main.events, []);
+        assert.isFalse(yield* main.isQuitClosedWindows());
+
+        yield* main.finish;
+        const options = yield* Deferred.await(main.relaunched);
+        const code = yield* Deferred.await(main.exited);
+        yield* Effect.yieldNow;
+
+        assert.deepEqual(options, { execPath: "/opt/T3 Code Nightly/t3code", args: [] });
+        assert.equal(code, 0);
+        assert.deepEqual(main.events, ["relaunch", "exit 0"]);
+      }),
+  );
+
+  it.effect("does not start a competing channel-switch relaunch after quit claims shutdown", () =>
     Effect.gen(function* () {
-      const appListeners = new Map<string, (...args: readonly unknown[]) => void>();
-      const shutdownRequested = yield* Deferred.make<void>();
-      const allowShutdown = yield* Deferred.make<void>();
-      const relaunched = yield* Deferred.make<Electron.RelaunchOptions>();
-      const exited = yield* Deferred.make<number>();
-      const events: string[] = [];
+      const main = yield* runDesktopMain();
+      sendSignal("SIGTERM");
+      yield* Deferred.await(main.backendStopStarted);
 
-      const layerDesktopShutdown = Layer.succeed(DesktopShutdown.DesktopShutdown, {
-        request: Deferred.succeed(shutdownRequested, undefined).pipe(Effect.asVoid),
-        awaitRequest: Deferred.await(shutdownRequested),
-        markComplete: Deferred.succeed(allowShutdown, undefined).pipe(Effect.asVoid),
-        awaitComplete: Deferred.await(allowShutdown),
-        isComplete: Deferred.isDone(allowShutdown),
-      });
-      const layerEnvironment = Layer.succeed(DesktopEnvironment.DesktopEnvironment, {
-        platform: "linux",
-        isDevelopment: false,
-        appImagePath: Option.none(),
-      } as DesktopEnvironment.DesktopEnvironment["Service"]);
-      const layer = DesktopLifecycle.layer(() => {}).pipe(
-        Layer.provideMerge(
-          layerElectronApp(
-            appListeners,
-            Effect.sync(() => {
-              events.push("quit");
-            }),
-            (code) =>
-              Effect.sync(() => {
-                events.push(`exit ${code}`);
-              }).pipe(Effect.andThen(Deferred.succeed(exited, code)), Effect.asVoid),
-            (options) =>
-              Effect.sync(() => {
-                events.push("relaunch");
-              }).pipe(Effect.andThen(Deferred.succeed(relaunched, options)), Effect.asVoid),
-          ),
-        ),
-        Layer.provideMerge(layerElectronTheme),
-        Layer.provideMerge(
-          layerElectronWindow(
-            Effect.sync(() => {
-              events.push("destroy");
-            }),
-          ),
-        ),
-        Layer.provideMerge(layerDesktopWindow()),
-        Layer.provideMerge(layerEnvironment),
-        Layer.provideMerge(layerDesktopShutdown),
-        Layer.provideMerge(DesktopState.layer),
-      );
-
-      yield* Effect.scoped(
-        Effect.gen(function* () {
-          const lifecycle = yield* DesktopLifecycle.DesktopLifecycle;
-          yield* lifecycle.register(Effect.succeed(false));
-
-          yield* lifecycle.relaunch("switch channel to Nightly", {
-            execPath: "/opt/T3 Code Nightly/t3code",
-            reportFailure: Effect.sync(() => {
-              events.push("reportFailure");
-            }),
-          });
-          yield* Deferred.await(shutdownRequested);
-
-          let prevented = false;
-          appListeners.get("before-quit")?.({
-            preventDefault: () => {
-              prevented = true;
-            },
-          } as Electron.Event);
-          yield* Effect.yieldNow;
-
-          assert.isTrue(prevented);
-          assert.deepEqual(events, []);
-          assert.isFalse(yield* Ref.get((yield* DesktopState.DesktopState).quitClosedWindows));
-
-          yield* Deferred.succeed(allowShutdown, undefined);
-          const options = yield* Deferred.await(relaunched);
-          const code = yield* Deferred.await(exited);
-          yield* Effect.yieldNow;
-
-          assert.deepEqual(options, { execPath: "/opt/T3 Code Nightly/t3code", args: [] });
-          assert.equal(code, 0);
-          assert.deepEqual(events, ["relaunch", "exit 0"]);
+      yield* main.requestRelaunch("switch channel to Nightly", {
+        execPath: "/opt/T3 Code Nightly/t3code",
+        reportFailure: Effect.sync(() => {
+          main.events.push("reportFailure");
         }),
-      ).pipe(
-        Effect.provide(layer),
-        Effect.provideService(HostProcess.Arguments, ["/opt/T3 Code/t3code"]),
-      );
+      });
+      yield* Effect.yieldNow;
+
+      yield* main.finish;
+      yield* Deferred.await(main.quit);
+      yield* Effect.yieldNow;
+
+      assert.deepEqual(main.events, ["destroy", "quit"]);
     }),
   );
 
   it.effect(
-    "preserves channel-switch timeout failure dialog and exit(1) under quit and signals",
+    "preserves channel-switch timeout failure dialog and exit(1) when clock passes threshold before timeout fires",
     () =>
       Effect.gen(function* () {
-        const appListeners = new Map<string, (...args: readonly unknown[]) => void>();
-        const shutdownRequested = yield* Deferred.make<void>();
-        const reportStarted = yield* Deferred.make<void>();
-        const allowReportFinish = yield* Deferred.make<void>();
-        const exited = yield* Deferred.make<number>();
-        const events: string[] = [];
-        let signalHandler: ((signal: "SIGINT" | "SIGTERM") => void) | undefined;
-
-        const layerDesktopShutdown = Layer.succeed(DesktopShutdown.DesktopShutdown, {
-          request: Deferred.succeed(shutdownRequested, undefined).pipe(Effect.asVoid),
-          awaitRequest: Deferred.await(shutdownRequested),
-          markComplete: Effect.void,
-          awaitComplete: Effect.never,
-          isComplete: Effect.succeed(false),
-        });
-        const layerEnvironment = Layer.succeed(DesktopEnvironment.DesktopEnvironment, {
-          platform: "linux",
-          isDevelopment: false,
-          appImagePath: Option.none(),
-        } as DesktopEnvironment.DesktopEnvironment["Service"]);
-        const layer = DesktopLifecycle.layer((handler) => {
-          signalHandler = handler;
-        }).pipe(
-          Layer.provideMerge(
-            layerElectronApp(
-              appListeners,
-              Effect.sync(() => {
-                events.push("quit");
-              }),
-              (code) =>
-                Effect.sync(() => {
-                  events.push(`exit ${code}`);
-                }).pipe(Effect.andThen(Deferred.succeed(exited, code)), Effect.asVoid),
-            ),
+        const baseClock = yield* Clock.Clock;
+        let monotonicOffsetNanos = 0n;
+        const clock: Clock.Clock = {
+          currentTimeMillisUnsafe: () => baseClock.currentTimeMillisUnsafe(),
+          currentTimeMillis: baseClock.currentTimeMillis,
+          currentTimeNanosUnsafe: () => baseClock.currentTimeNanosUnsafe(),
+          currentTimeNanos: baseClock.currentTimeNanos,
+          monotonicTimeNanosUnsafe: () =>
+            baseClock.monotonicTimeNanosUnsafe() + monotonicOffsetNanos,
+          monotonicTimeNanos: baseClock.monotonicTimeNanos.pipe(
+            Effect.map((now) => now + monotonicOffsetNanos),
           ),
-          Layer.provideMerge(layerElectronTheme),
-          Layer.provideMerge(
-            layerElectronWindow(
-              Effect.sync(() => {
-                events.push("destroy");
-              }),
-            ),
-          ),
-          Layer.provideMerge(layerDesktopWindow()),
-          Layer.provideMerge(layerEnvironment),
-          Layer.provideMerge(layerDesktopShutdown),
-          Layer.provideMerge(DesktopState.layer),
-        );
-
-        yield* Effect.scoped(
-          Effect.gen(function* () {
-            const lifecycle = yield* DesktopLifecycle.DesktopLifecycle;
-            yield* lifecycle.register(Effect.succeed(false));
-            yield* lifecycle.takeOverSignals;
-
-            yield* lifecycle.relaunch("switch channel to Nightly", {
-              execPath: "/opt/T3 Code Nightly/t3code",
-              reportFailure: Effect.sync(() => {
-                events.push("reportFailure");
-              }).pipe(
-                Effect.andThen(Deferred.succeed(reportStarted, undefined)),
-                Effect.andThen(Deferred.await(allowReportFinish)),
-              ),
-            });
-            yield* Deferred.await(shutdownRequested);
-
-            const emitBeforeQuit = () =>
-              appListeners.get("before-quit")?.({
-                preventDefault: () => {},
-              } as Electron.Event);
-
-            signalHandler?.("SIGTERM");
-            emitBeforeQuit();
-            yield* Effect.yieldNow;
-            assert.deepEqual(events, []);
-
-            yield* TestClock.adjust("10 seconds");
-            yield* Deferred.await(reportStarted);
-
-            emitBeforeQuit();
-            signalHandler?.("SIGTERM");
-            yield* Effect.yieldNow;
-            assert.deepEqual(events, ["reportFailure"]);
-
-            yield* Deferred.succeed(allowReportFinish, undefined);
-            assert.equal(yield* Deferred.await(exited), 1);
-            yield* Effect.yieldNow;
-            assert.deepEqual(events, ["reportFailure", "exit 1"]);
+          sleep: (duration) => baseClock.sleep(duration),
+        };
+        const main = yield* runDesktopMain({ clock });
+        yield* main.requestRelaunch("switch channel to Nightly", {
+          execPath: "/opt/T3 Code Nightly/t3code",
+          reportFailure: Effect.sync(() => {
+            main.events.push("reportFailure");
           }),
-        ).pipe(
-          Effect.provide(layer),
-          Effect.provideService(HostProcess.Arguments, ["/opt/T3 Code/t3code"]),
-        );
+        });
+        yield* Deferred.await(main.backendStopStarted);
+
+        // Simulate a delayed timeout timer where monotonic time is already past 10s
+        // when before-quit/SIGTERM arrive (with synchronous Electron.dialog.showErrorBox).
+        monotonicOffsetNanos = 10_000_000_000n;
+        assert.isTrue(main.emitBeforeQuit());
+        sendSignal("SIGTERM");
+        yield* Effect.yieldNow;
+        assert.deepEqual(main.events, []);
+
+        yield* TestClock.adjust("10 seconds");
+        assert.equal(yield* Deferred.await(main.exited), 1);
+        yield* Effect.yieldNow;
+        assert.deepEqual(main.events, ["reportFailure", "exit 1"]);
       }),
   );
 });

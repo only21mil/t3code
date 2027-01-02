@@ -2,6 +2,7 @@ import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
@@ -124,8 +125,9 @@ const startWaitingForShutdown = Effect.fn("desktop.lifecycle.startWaitingForShut
   quit: QuitState,
   channelSwitch = false,
 ) {
+  const waitingSinceNanos = yield* Clock.monotonicTimeNanos;
   quit.phase = "waiting";
-  quit.waitingSinceNanos = yield* Clock.monotonicTimeNanos;
+  quit.waitingSinceNanos = waitingSinceNanos;
   quit.channelSwitch = channelSwitch;
 });
 
@@ -308,12 +310,11 @@ const make = (
     const electronApp = yield* ElectronApp.ElectronApp;
     const environment = yield* DesktopEnvironment.DesktopEnvironment;
     const state = yield* DesktopState.DesktopState;
+    if (quit.phase !== "running" || (yield* Ref.getAndSet(state.quitting, true))) return;
+    yield* startWaitingForShutdown(quit, channelSwitch !== undefined);
     yield* logLifecycleInfo("desktop relaunch requested", { reason });
     yield* Effect.gen(function* () {
       yield* Effect.yieldNow;
-      if (quit.phase === "running")
-        yield* startWaitingForShutdown(quit, channelSwitch !== undefined);
-      yield* Ref.set(state.quitting, true);
       const shutdown = requestDesktopShutdownAndWait();
       yield* channelSwitch ? shutdown.pipe(Effect.timeout(SHUTDOWN_STALL_THRESHOLD)) : shutdown;
       if (environment.isDevelopment && !channelSwitch) {
@@ -351,6 +352,7 @@ const make = (
     const electronApp = yield* ElectronApp.ElectronApp;
     const electronTheme = yield* ElectronTheme.ElectronTheme;
     const environment = yield* DesktopEnvironment.DesktopEnvironment;
+    const shutdown = yield* DesktopShutdown.DesktopShutdown;
     const context = yield* Effect.context<DesktopLifecycleRegistrationServices>();
     const runEffect = Effect.runPromiseWith(context);
     yield* electronTheme.onUpdated(() => {
@@ -375,15 +377,32 @@ const make = (
         ),
       );
     });
-    yield* electronApp.on("before-quit", (event: Electron.Event) => {
-      // Linux runs dpkg asynchronously. On macOS and Windows, hold-to-quit has already hidden the windows.
-      handleBeforeQuit(
-        event,
-        runEffect,
-        quit,
-        () => environment.platform === "linux" && Effect.runSyncWith(context)(isInstallActive),
-      );
-    });
+    // Keep before-quit installed until backend shutdown finishes; DesktopApp closes its
+    // app scope (removing scoped listeners) before its backend-stop finalizer completes.
+    const beforeQuitScope = yield* Scope.make();
+    yield* electronApp
+      .on("before-quit", (event: Electron.Event) => {
+        // Linux runs dpkg asynchronously. On macOS and Windows, hold-to-quit has already hidden the windows.
+        handleBeforeQuit(
+          event,
+          runEffect,
+          quit,
+          () => environment.platform === "linux" && Effect.runSyncWith(context)(isInstallActive),
+        );
+      })
+      .pipe(Scope.provide(beforeQuitScope));
+    yield* Effect.addFinalizer(() =>
+      Effect.gen(function* () {
+        if (yield* shutdown.isComplete) {
+          yield* Scope.close(beforeQuitScope, Exit.void);
+          return;
+        }
+        yield* shutdown.awaitComplete.pipe(
+          Effect.ensuring(Scope.close(beforeQuitScope, Exit.void)),
+          Effect.forkDetach,
+        );
+      }),
+    );
     yield* electronApp.on("activate", () => {
       void runEffect(
         Effect.gen(function* () {
