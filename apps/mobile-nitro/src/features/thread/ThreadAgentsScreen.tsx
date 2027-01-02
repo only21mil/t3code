@@ -1,7 +1,7 @@
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import { offersLinkedEnvironments } from "@t3tools/client-runtime/link-request";
 import {
-  captainLinkedPinnedKeys,
+  captainRemotePinStates,
   captainRemoteThreadRefs,
   captainRequestsByThread,
   captainRequestText,
@@ -440,6 +440,7 @@ function AgentRowBody(props: {
               projectsById: tree.projectsById,
               modelNamedOnce: tree.modelNamedOnce,
               remotePinnedKeys: tree.remotePinnedKeys,
+              showCaptainLead: tree.parentShell?.captain != null,
             }}
           />
         </>
@@ -576,7 +577,9 @@ export function ThreadAgentsScreen(props?: { readonly inspector?: ThreadAgentsIn
   const remotePinnedKeys = useAtomValue(
     captainRemotePinnedKeysAtom(
       isCaptain ? captainRemoteThreadRefs(overview.rows) : [],
-      isCaptain ? captainLinkedPinnedKeys(subagentsSource?.thread.linkedThreads) : undefined,
+      isCaptain
+        ? captainRemotePinStates(subagentsSource?.thread.linkedThreads, overview.rows)
+        : undefined,
     ),
   );
   const requests = useAtomValue(

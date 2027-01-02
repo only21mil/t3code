@@ -6,6 +6,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   captainLinkedPinnedKeys,
+  captainRemotePinStates,
   captainRemoteThreadRefs,
   captainRowLeadKind,
   createCaptainRemotePinnedKeysAtom,
@@ -353,6 +354,65 @@ describe("captainRowLeadKind", () => {
     expect([...liveKeys]).toEqual([threadKey(claimedUnpinnedRef)]);
     expect(captainRowLeadKind(claimedPinnedRow, liveKeys)).toBe("takenOver");
     expect(captainRowLeadKind(claimedUnpinnedRow, liveKeys)).toBe("pinned");
+    registry.dispose();
+  });
+
+  it("prefers updated captain pin state over a stale cached shell when the direct connection drops, and includes delegated children", () => {
+    const claimedRef = { environmentId: remoteEnvId, threadId: ThreadId.make("r-stale-claim") };
+    const delegatedRef = {
+      environmentId: remoteEnvId,
+      threadId: ThreadId.make("r-stale-delegated"),
+    };
+    const unknownRef = { environmentId: remoteEnvId, threadId: ThreadId.make("r-stale-unknown") };
+    const shellStatus = Atom.make<{ readonly status: "live" | "cached" }>({ status: "live" });
+    const shells = new Map<ThreadId, Atom.Writable<EnvironmentThreadShell | null>>([
+      [
+        claimedRef.threadId,
+        Atom.make<EnvironmentThreadShell | null>({
+          pinnedAt: "2026-06-01T12:00:00.000Z",
+        } as EnvironmentThreadShell),
+      ],
+      [
+        delegatedRef.threadId,
+        Atom.make<EnvironmentThreadShell | null>({ pinnedAt: null } as EnvironmentThreadShell),
+      ],
+      [
+        unknownRef.threadId,
+        Atom.make<EnvironmentThreadShell | null>({
+          pinnedAt: "2026-06-01T12:00:00.000Z",
+        } as EnvironmentThreadShell),
+      ],
+    ]);
+    const remotePinnedKeysAtom = createCaptainRemotePinnedKeysAtom(
+      (ref) => shells.get(ref.threadId)!,
+      () => shellStatus,
+    );
+    const delegatedRow = row("r-stale-delegated", 0, "completed", {
+      childShell: null,
+      childThreadId: null,
+      subagent: {
+        remoteChild: {
+          environmentId: remoteEnvId,
+          threadId: delegatedRef.threadId,
+          pinned: true,
+        },
+      } as ThreadSubagentOverviewRow["subagent"],
+    });
+    const fallback = captainRemotePinStates([{ ...claimedRef, pinned: false }], [delegatedRow]);
+    const registry = AtomRegistry.make();
+    const atom = remotePinnedKeysAtom([claimedRef, delegatedRef, unknownRef], fallback);
+
+    // While live, direct shells win.
+    expect([...registry.get(atom)].sort()).toEqual(
+      [threadKey(claimedRef), threadKey(unknownRef)].sort(),
+    );
+
+    // Once disconnected (cached), known claim & delegated pin states override stale cached shells,
+    // while unknown pin state still falls back to the cached direct shell.
+    registry.set(shellStatus, { status: "cached" });
+    expect([...registry.get(atom)].sort()).toEqual(
+      [threadKey(delegatedRef), threadKey(unknownRef)].sort(),
+    );
     registry.dispose();
   });
 });
