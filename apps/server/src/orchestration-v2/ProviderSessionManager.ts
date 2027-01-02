@@ -1970,6 +1970,11 @@ export const layerWithOptions = (
         },
       );
 
+      type RecordedReleasedWork = {
+        readonly itemIds: Set<OrchestrationV2TurnItem["id"]>;
+        readonly taskIds: Set<string>;
+      };
+
       // Like restart recovery: an unexpected exit records the work it cancelled on the run that
       // started it and wakes that run, so the agent restarts awaited work instead of waiting on it.
       const writeReleasedWorkNote = Effect.fn("ProviderSessionManager.writeReleasedWorkNote")(
@@ -1980,63 +1985,120 @@ export const layerWithOptions = (
           >,
           runOrdinalOfTask?: (taskId: string) => number | undefined,
           interruptedItemIds?: ReadonlyArray<OrchestrationV2TurnItem["id"]>,
+          alreadyRecorded?: RecordedReleasedWork,
         ) {
           const { threadId, providerSessionId, lostItems } = released;
+          const emptyRecorded: RecordedReleasedWork = {
+            itemIds: new Set(),
+            taskIds: new Set(),
+          };
           if (
             released.lostTasks.length === 0 &&
             lostItems.length === 0 &&
             (interruptedItemIds === undefined || interruptedItemIds.length === 0)
           ) {
-            return;
+            return emptyRecorded;
           }
           const { runs, turnItems } = yield* projectionStore.getThreadRecords(
             threadId,
             ["runs", "turnItems"],
             { turnItemTypes: lostWorkItemTypes, turnItemStatuses: lostTurnItemStatuses },
           );
-          const lostTasks = released.lostTasks.map((task) => {
-            const ordinal = task.runId === undefined ? runOrdinalOfTask?.(task.taskId) : undefined;
-            const owner =
-              ordinal === undefined ? undefined : runs.find((run) => run.ordinal === ordinal);
-            return owner === undefined ? task : { ...task, runId: owner.id };
-          });
+          const recordedItemIds = alreadyRecorded?.itemIds;
+          const recordedTaskIds = alreadyRecorded?.taskIds;
+          const lostTasks = released.lostTasks
+            .filter((task) => !recordedTaskIds?.has(task.taskId))
+            .map((task) => {
+              const ordinal =
+                task.runId === undefined ? runOrdinalOfTask?.(task.taskId) : undefined;
+              const owner =
+                ordinal === undefined ? undefined : runs.find((run) => run.ordinal === ordinal);
+              return owner === undefined ? task : { ...task, runId: owner.id };
+            });
           // Either this release or the run's consumer ended it; a late completion means it finished.
-          const lostItemIds = new Set([
-            ...lostItems.map((item) => item.id),
-            ...(interruptedItemIds ?? []),
-          ]);
+          const lostItemIds = new Set(
+            [...lostItems.map((item) => item.id), ...(interruptedItemIds ?? [])].filter(
+              (id) => !recordedItemIds?.has(id),
+            ),
+          );
+          if (lostTasks.length === 0 && lostItemIds.size === 0) {
+            return emptyRecorded;
+          }
           const coveredTasks = new Set<OrchestrationV2PendingBackgroundTask>();
           const lostItemWork = turnItems.flatMap((item) => {
             const work = lostItemIds.has(item.id) ? cancelledTurnItemWork(item) : undefined;
             const providerThreadId = awaitingProviderThreadId(item, runs);
             if (work === undefined || providerThreadId == null) return [];
+            const priorTask =
+              recordedTaskIds !== undefined && recordedTaskIds.size > 0
+                ? rosterTaskOfItem(item, released.lostTasks)
+                : undefined;
+            // Skip if an earlier committed pass already recorded this unparented roster task.
+            if (
+              priorTask !== undefined &&
+              priorTask.parentTaskId === undefined &&
+              recordedTaskIds?.has(priorTask.taskId)
+            ) {
+              return [];
+            }
             const task = rosterTaskOfItem(item, lostTasks);
             // A subagent's shell also stands for the subagent that waits on it.
             if (task !== undefined && task.parentTaskId === undefined) coveredTasks.add(task);
-            return [{ providerThreadId, work: withRosterTask(work, task) }];
+            return [
+              {
+                providerThreadId,
+                work: withRosterTask(work, task),
+                itemId: item.id,
+                ...(task !== undefined && task.parentTaskId === undefined
+                  ? { taskId: task.taskId }
+                  : {}),
+              },
+            ];
           });
-          const lost = [
+          const lost: ReadonlyArray<{
+            readonly providerThreadId: OrchestrationV2Run["providerThreadId"];
+            readonly work: Work;
+            readonly itemId?: OrchestrationV2TurnItem["id"];
+            readonly taskId?: string;
+          }> = [
             ...lostTasks
               .filter((task) => !coveredTasks.has(task))
               .map((task) => ({
                 providerThreadId: released.providerThreadId,
                 work: cancelledRosterTaskWork(task),
+                taskId: task.taskId,
               })),
             ...lostItemWork,
           ];
-          const workByRun = new Map<RunId, { run: OrchestrationV2Run; work: Array<Work> }>();
-          for (const { providerThreadId, work } of lost) {
+          const workByRun = new Map<
+            RunId,
+            {
+              run: OrchestrationV2Run;
+              work: Array<Work>;
+              itemIds: Array<OrchestrationV2TurnItem["id"]>;
+              taskIds: Array<string>;
+            }
+          >();
+          for (const { providerThreadId, work, itemId, taskId } of lost) {
             const run = latestStartedRun(runs, providerThreadId);
             if (run === undefined) continue;
-            const entry = workByRun.get(run.id) ?? { run, work: [] };
+            const entry = workByRun.get(run.id) ?? { run, work: [], itemIds: [], taskIds: [] };
             entry.work.push(work);
+            if (itemId !== undefined) entry.itemIds.push(itemId);
+            if (taskId !== undefined) entry.taskIds.push(taskId);
             workByRun.set(run.id, entry);
           }
-          if (workByRun.size === 0) return;
+          if (workByRun.size === 0) return emptyRecorded;
           const now = yield* DateTime.now;
           const events: Array<OrchestrationV2DomainEvent> = [];
           const effects: Array<EffectOutbox.PendingOrchestrationEffectV2> = [];
-          for (const { run, work } of workByRun.values()) {
+          const newlyRecorded: RecordedReleasedWork = {
+            itemIds: new Set(),
+            taskIds: new Set(),
+          };
+          for (const { run, work, itemIds, taskIds } of workByRun.values()) {
+            for (const id of itemIds) newlyRecorded.itemIds.add(id);
+            for (const id of taskIds) newlyRecorded.taskIds.add(id);
             const existing = run.restartCancelledBackgroundWork ?? [];
             const merged = mergeRestartCancelledBackgroundWork(existing, work);
             if (merged.length === existing.length) continue;
@@ -2063,8 +2125,9 @@ export const layerWithOptions = (
               },
             });
           }
-          if (events.length === 0) return;
+          if (events.length === 0) return newlyRecorded;
           yield* eventSink.writeWithEffects({ events, effects });
+          return newlyRecorded;
         },
       );
 
@@ -2076,33 +2139,50 @@ export const layerWithOptions = (
           readonly detachedThreadId?: ThreadId;
         },
         thread: ReleasedProviderThread,
+        recordedByThread: Map<ReleasedProviderThread, RecordedReleasedWork>,
         permit: Semaphore.Semaphore,
       ) =>
         input.entry.requestEventPermit.withPermits(1)(
           permit.withPermits(1)(
-            eventSink.withProviderBatch(
-              Effect.gen(function* () {
-                // Expire this thread's dead-session requests before publishing the continuation effect.
-                yield* writeReleasedRuntimeRequestEvents({
-                  ...input,
-                  threadIds: [thread.threadId],
-                });
-                const interruptedToolIds = yield* writeReleasedToolCallEvents(
-                  thread,
-                  input.releasedAt,
-                );
-                const interruptedSubagentIds = yield* writeReleasedSubagentEvents(
-                  thread,
-                  input.releasedAt,
-                );
-                if (thread.noteLostWork) {
-                  yield* writeReleasedWorkNote(thread, undefined, [
-                    ...interruptedToolIds,
-                    ...interruptedSubagentIds,
-                  ]);
-                }
-              }),
-            ),
+            Effect.gen(function* () {
+              const alreadyRecorded = recordedByThread.get(thread);
+              const recorded = yield* eventSink.withProviderBatch(
+                Effect.gen(function* () {
+                  // Expire this thread's dead-session requests before publishing the continuation effect.
+                  yield* writeReleasedRuntimeRequestEvents({
+                    ...input,
+                    threadIds: [thread.threadId],
+                  });
+                  const interruptedToolIds = yield* writeReleasedToolCallEvents(
+                    thread,
+                    input.releasedAt,
+                  );
+                  const interruptedSubagentIds = yield* writeReleasedSubagentEvents(
+                    thread,
+                    input.releasedAt,
+                  );
+                  if (!thread.noteLostWork) return undefined;
+                  return yield* writeReleasedWorkNote(
+                    thread,
+                    undefined,
+                    [...interruptedToolIds, ...interruptedSubagentIds],
+                    alreadyRecorded,
+                  );
+                }),
+              );
+              if (
+                recorded !== undefined &&
+                (recorded.itemIds.size > 0 || recorded.taskIds.size > 0)
+              ) {
+                const target = alreadyRecorded ?? {
+                  itemIds: new Set<OrchestrationV2TurnItem["id"]>(),
+                  taskIds: new Set<string>(),
+                };
+                for (const id of recorded.itemIds) target.itemIds.add(id);
+                for (const id of recorded.taskIds) target.taskIds.add(id);
+                recordedByThread.set(thread, target);
+              }
+            }),
           ),
         );
 
@@ -2329,8 +2409,17 @@ export const layerWithOptions = (
                     ...detachedThread,
                   };
                   const workPermit = yield* Semaphore.make(1);
+                  const recordedWorkByThread = new Map<
+                    ReleasedProviderThread,
+                    RecordedReleasedWork
+                  >();
                   const writeWorkEvents = (thread: ReleasedProviderThread) =>
-                    writeReleasedWorkEvents(releaseRequest, thread, workPermit);
+                    writeReleasedWorkEvents(
+                      releaseRequest,
+                      thread,
+                      recordedWorkByThread,
+                      workPermit,
+                    );
                   const afterDrain = Effect.forEach(releasedProviderThreads, writeWorkEvents, {
                     discard: true,
                   }).pipe(logReleaseFailure(input.providerSessionId));

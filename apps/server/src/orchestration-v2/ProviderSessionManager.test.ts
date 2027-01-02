@@ -5148,6 +5148,267 @@ it.effect(
 );
 
 it.effect(
+  "ProviderSessionManagerV2 does not re-record already committed lost work on a continuation run created during scope close",
+  () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const scopeCloseReached = yield* Deferred.make<void>();
+      const scopeCloseGate = yield* Deferred.make<void>();
+      yield* Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const effectOutbox = yield* EffectOutbox.EffectOutboxV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const now = yield* DateTime.now;
+        const threadId = ThreadId.make("thread-release-no-duplicate-on-continuation");
+        const providerSessionId = yield* idAllocator.allocate.providerSession({
+          providerInstanceId: modelSelection.instanceId,
+          threadId,
+        });
+        const providerThread = {
+          ...makeProviderThread({
+            idAllocator,
+            threadId,
+            providerSessionId,
+            now,
+            nativeThreadId: "native-release-no-duplicate-on-continuation",
+          }),
+          pendingBackgroundTasks: [
+            {
+              taskId: "call-subagent-during-close",
+              kind: "subagent" as const,
+              description: "Background subagent",
+              awaited: true as const,
+            },
+          ],
+        };
+        const run2Id = idAllocator.derive.run({ threadId, ordinal: 2 });
+        const run3Id = idAllocator.derive.run({ threadId, ordinal: 3 });
+        const subagentId = NodeId.make("subagent-release-during-close");
+        const subagentItemId = idAllocator.derive.turnItemFromProviderItem({
+          driver: CODEX_DRIVER,
+          nativeItemId: "call-subagent-during-close",
+        });
+        yield* eventSink.write({
+          events: [
+            yield* makeThreadCreatedEvent({ idAllocator, threadId, now }),
+            {
+              id: yield* idAllocator.allocate.event({ threadId }),
+              type: "run.created",
+              threadId,
+              runId: run2Id,
+              occurredAt: now,
+              payload: {
+                id: run2Id,
+                threadId,
+                ordinal: 2,
+                providerInstanceId: modelSelection.instanceId,
+                modelSelection,
+                providerThreadId: providerThread.id,
+                userMessageId: yield* idAllocator.allocate.message({ threadId, ordinal: 2 }),
+                rootNodeId: null,
+                activeAttemptId: null,
+                status: "completed",
+                requestedAt: now,
+                startedAt: now,
+                completedAt: now,
+                checkpointId: null,
+                contextHandoffId: null,
+              },
+            },
+            {
+              id: yield* idAllocator.allocate.event({ threadId }),
+              type: "provider-thread.updated",
+              threadId,
+              driver: CODEX_DRIVER,
+              providerInstanceId: modelSelection.instanceId,
+              occurredAt: now,
+              payload: providerThread,
+            },
+            {
+              id: yield* idAllocator.allocate.event({ threadId }),
+              type: "subagent.updated",
+              threadId,
+              runId: run2Id,
+              driver: CODEX_DRIVER,
+              providerInstanceId: modelSelection.instanceId,
+              occurredAt: now,
+              payload: {
+                id: subagentId,
+                threadId,
+                runId: run2Id,
+                parentNodeId: NodeId.make("parent-node-release-during-close"),
+                origin: "provider_native",
+                createdBy: "agent",
+                driver: CODEX_DRIVER,
+                providerInstanceId: modelSelection.instanceId,
+                providerThreadId: providerThread.id,
+                childThreadId: null,
+                nativeTaskRef: null,
+                prompt: "Run checks",
+                title: "Background subagent",
+                model: null,
+                status: "running",
+                result: null,
+                startedAt: now,
+                completedAt: null,
+                updatedAt: now,
+              },
+            },
+            {
+              id: yield* idAllocator.allocate.event({ threadId }),
+              type: "turn-item.updated",
+              threadId,
+              runId: run2Id,
+              driver: CODEX_DRIVER,
+              providerInstanceId: modelSelection.instanceId,
+              occurredAt: now,
+              payload: {
+                id: subagentItemId,
+                threadId,
+                runId: run2Id,
+                nodeId: null,
+                providerThreadId: providerThread.id,
+                providerTurnId: null,
+                nativeItemRef: {
+                  driver: CODEX_DRIVER,
+                  nativeId: "call-subagent-during-close",
+                  strength: "strong",
+                },
+                parentItemId: null,
+                ordinal: 1,
+                type: "subagent",
+                status: "running",
+                origin: "provider_native",
+                subagentId,
+                driver: CODEX_DRIVER,
+                providerInstanceId: modelSelection.instanceId,
+                childThreadId: null,
+                prompt: "Run checks",
+                result: null,
+                title: "Background subagent",
+                startedAt: now,
+                completedAt: null,
+                updatedAt: now,
+              },
+            },
+          ],
+        });
+
+        const sql = yield* SqlClient.SqlClient;
+        const runtime = yield* manager.open({
+          threadId,
+          providerSessionId,
+          modelSelection,
+          runtimePolicy,
+        });
+        const consumer = yield* runtime.subscribeEvents!().pipe(
+          Effect.flatMap((subscription) =>
+            subscription.events.pipe(Stream.runDrain, Effect.exit, Effect.forkScoped),
+          ),
+        );
+        const adapterQueue = (yield* Ref.get(state)).eventQueues.get(String(providerSessionId));
+        assert.isDefined(adapterQueue);
+        yield* Queue.end(adapterQueue!);
+
+        yield* Deferred.await(scopeCloseReached);
+        yield* Fiber.join(consumer);
+
+        const afterFirstPass = yield* Effect.all({
+          run2Continuation: effectOutbox.get(`effect:restart-continuation:${run2Id}`),
+          runs: projectionStore
+            .getThreadRecords(threadId, ["runs"])
+            .pipe(Effect.map((records) => records.runs)),
+        });
+        if (Option.isNone(afterFirstPass.run2Continuation)) {
+          assert.fail("Expected restart continuation effect for run 2 after drain");
+        }
+        assert.equal(afterFirstPass.run2Continuation.value.status, "pending");
+        assert.lengthOf(
+          afterFirstPass.runs.find((run) => run.id === run2Id)?.restartCancelledBackgroundWork ??
+            [],
+          1,
+        );
+
+        // Simulate the effect worker dispatching run 3 while scope close is still in progress.
+        yield* eventSink.write({
+          events: [
+            {
+              id: yield* idAllocator.allocate.event({ threadId }),
+              type: "run.created",
+              threadId,
+              runId: run3Id,
+              occurredAt: now,
+              payload: {
+                id: run3Id,
+                threadId,
+                ordinal: 3,
+                providerInstanceId: modelSelection.instanceId,
+                modelSelection,
+                providerThreadId: providerThread.id,
+                userMessageId: yield* idAllocator.allocate.message({ threadId, ordinal: 3 }),
+                rootNodeId: null,
+                activeAttemptId: null,
+                status: "starting",
+                requestedAt: now,
+                startedAt: null,
+                completedAt: null,
+                checkpointId: null,
+                contextHandoffId: null,
+                restartContinuationOfRunId: run2Id,
+              },
+            },
+          ],
+        });
+
+        yield* Deferred.succeed(scopeCloseGate, undefined);
+        yield* eventSink.stream({ threadId, eventType: "provider-session.updated" }).pipe(
+          Stream.filter(
+            (stored) =>
+              stored.event.type === "provider-session.updated" &&
+              stored.event.payload.status === "error",
+          ),
+          Stream.runHead,
+        );
+
+        const afterSecondPass = yield* Effect.all({
+          run3Continuation: effectOutbox.get(`effect:restart-continuation:${run3Id}`),
+          runs: projectionStore
+            .getThreadRecords(threadId, ["runs"])
+            .pipe(Effect.map((records) => records.runs)),
+        });
+        const run3 = afterSecondPass.runs.find((run) => run.id === run3Id);
+        assert.isDefined(run3);
+        assert.isUndefined(run3!.restartCancelledBackgroundWork);
+        assert.isTrue(Option.isNone(afterSecondPass.run3Continuation));
+
+        const workCancelledRows = yield* sql<{ readonly count: number }>`
+          SELECT COUNT(*) AS count
+          FROM orchestration_events
+          WHERE stream_id = ${threadId}
+            AND event_type = 'run.background-work-cancelled'
+        `;
+        assert.equal(workCancelledRows[0]?.count, 1);
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            layerTest({
+              state,
+              idleTimeoutMs: 60_000,
+              hangSessionScopeClose: true,
+              scopeCloseReached,
+              scopeCloseGate,
+            }),
+            layerTestDatabase,
+          ),
+        ),
+        Effect.scoped,
+      );
+    }),
+);
+
+it.effect(
   "ProviderSessionManagerV2 records the cancellation note and continuation for a native subagent item persisted after the initial release scan",
   () =>
     Effect.gen(function* () {
