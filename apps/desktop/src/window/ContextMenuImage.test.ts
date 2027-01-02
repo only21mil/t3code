@@ -1,17 +1,44 @@
+import { it as effectIt } from "@effect/vitest";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+import * as Sink from "effect/Sink";
 import { beforeEach, expect, it, vi } from "vite-plus/test";
 import type * as Electron from "electron";
+import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
+import * as ElectronWindow from "../electron/ElectronWindow.ts";
+import { copyFile } from "../ipc/methods/copyFile.ts";
 import { copyContextMenuImage } from "./ContextMenuImage.ts";
 
 const native = vi.hoisted(() => ({
   fetch: vi.fn(),
+  sessionFetch: vi.fn(),
   createFromBuffer: vi.fn(),
   write: vi.fn(),
+  clipboardWrite: vi.fn(),
   image: { isEmpty: vi.fn(() => false), toPNG: vi.fn(() => Buffer.from("png")) },
 }));
 
 vi.mock("electron", () => ({
   net: { fetch: native.fetch },
   nativeImage: { createFromBuffer: native.createFromBuffer },
+  clipboard: { write: native.clipboardWrite, has: vi.fn(async () => false), clear: vi.fn() },
+  ClipboardItem: class {
+    data: unknown;
+    constructor(data: unknown) {
+      this.data = data;
+    }
+  },
+  BrowserWindow: { getFocusedWindow: vi.fn(() => null) },
+  app: {
+    once: vi.fn(),
+    removeListener: vi.fn(),
+    commandLine: { getSwitchValue: vi.fn(() => "") },
+  },
 }));
 
 const mainFrame = { isDestroyed: vi.fn(() => false) };
@@ -47,7 +74,9 @@ beforeEach(() => {
   native.image.isEmpty.mockReturnValue(false);
   native.createFromBuffer.mockReturnValue(native.image);
   native.fetch.mockResolvedValue(new Response(Uint8Array.from(sourcePng)));
+  native.sessionFetch.mockResolvedValue(new Response("file bytes"));
   native.write.mockResolvedValue(undefined);
+  native.clipboardWrite.mockResolvedValue(undefined);
   contents.executeJavaScriptInIsolatedWorld.mockRejectedValue(
     new Error("Image could not be decoded"),
   );
@@ -115,3 +144,74 @@ it("rejects large decoded dimensions before image allocation", async () => {
   expect(native.image.toPNG).not.toHaveBeenCalled();
   expect(native.write).not.toHaveBeenCalled();
 });
+
+const copyFileEffect = () => {
+  const layers = Layer.mergeAll(
+    Layer.mock(ChildProcessSpawner.ChildProcessSpawner, {}),
+    FileSystem.layerNoop({
+      readFileString: () => Effect.succeed(""),
+      makeDirectory: () => Effect.void,
+      makeTempDirectory: () => Effect.succeed("/state/copied-files/copy-1"),
+      sink: () => Sink.drain,
+      remove: () => Effect.void,
+      readDirectory: () => Effect.succeed([]),
+    }),
+    Layer.succeed(DesktopEnvironment.DesktopEnvironment, {
+      platform: "linux",
+      stateDir: "/state",
+      path: {
+        join: (...parts: ReadonlyArray<string>) => parts.join("/"),
+        toFileUrl: (file: string) => Effect.succeed(new URL(`file://${file}`)),
+      },
+    } as unknown as DesktopEnvironment.DesktopEnvironment["Service"]),
+    Layer.succeed(ElectronWindow.ElectronWindow, {
+      main: Effect.succeedSome({ webContents: { session: { fetch: native.sessionFetch } } }),
+    } as unknown as ElectronWindow.ElectronWindow["Service"]),
+  );
+  return copyFile
+    .handler({
+      environmentId: EnvironmentId.make("env-1"),
+      path: "report.txt",
+      url: "https://example.com/report.txt",
+      name: "report.txt",
+    })
+    .pipe(
+      Effect.provide(layers),
+      Effect.provideService(HostProcess.Platform, "linux"),
+      Effect.provideService(HostProcess.Environment, {}),
+    );
+};
+
+effectIt.effect("a slow iframe Copy Image does not overwrite a later Copy File", () =>
+  Effect.gen(function* () {
+    const slowResponse = Promise.withResolvers<Response>();
+    native.fetch.mockReturnValueOnce(slowResponse.promise);
+    const pendingImage = copyImage();
+    expect(yield* copyFileEffect()).toBe("copied");
+    expect(native.clipboardWrite).toHaveBeenCalledTimes(1);
+    slowResponse.resolve(new Response(Uint8Array.from(sourcePng)));
+    yield* Effect.promise(() => pendingImage);
+    expect(native.write).not.toHaveBeenCalled();
+  }),
+);
+
+effectIt.effect.each([
+  ["iframe", frame],
+  ["main frame", mainFrame],
+] as const)("a slow Copy File is superseded by a later %s Copy Image", ([, laterFrame]) =>
+  Effect.gen(function* () {
+    const fetchStarted = Promise.withResolvers<AbortSignal | null | undefined>();
+    const slowFile = Promise.withResolvers<Response>();
+    native.sessionFetch.mockImplementationOnce((_url: string, init?: RequestInit) => {
+      fetchStarted.resolve(init?.signal);
+      return slowFile.promise;
+    });
+    const pendingFile = yield* Effect.forkChild(copyFileEffect());
+    const signal = yield* Effect.promise(() => fetchStarted.promise);
+    yield* Effect.promise(() => copyImage({ frame: laterFrame }));
+    slowFile.resolve(new Response("file bytes"));
+    expect(yield* Fiber.join(pendingFile)).toBe("superseded");
+    expect(signal?.aborted).toBe(true);
+    expect(native.clipboardWrite).not.toHaveBeenCalled();
+  }),
+);

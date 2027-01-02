@@ -3,9 +3,14 @@ import { sourceDimensions } from "../preview/FaviconCapture.ts";
 import decodeImageScript from "./decodeContextMenuImage.js?raw";
 
 const MAX_IMAGE_BYTES = 32 * 1024 * 1024;
-// The clipboard is shared, so a slow Copy Image must not overwrite a later Copy Image, Copy Link
-// or Copy Email Address.
+// The clipboard is shared, so a slow Copy Image must not overwrite a later Copy Image, Copy File,
+// Copy Link or Copy Email Address.
 let latestCopy = 0;
+let onCopyStarted: (() => void) | null = null;
+
+export function onContextMenuImageCopy(listener: () => void): void {
+  onCopyStarted = listener;
+}
 
 export function supersedeContextMenuImageCopy(): void {
   latestCopy += 1;
@@ -19,6 +24,7 @@ export async function copyContextMenuImage(
   const frame = params.frame;
   if (contents.isDestroyed() || !frame || frame.isDestroyed()) return;
   const copy = ++latestCopy;
+  onCopyStarted?.();
   if (frame === contents.mainFrame) {
     contents.copyImageAt(params.x, params.y);
     return;

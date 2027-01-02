@@ -2,6 +2,7 @@ import { DesktopCopyFileInputSchema, DesktopCopyFileResultSchema } from "@t3tool
 import * as Clock from "effect/Clock";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as ChildProcess from "effect/process/ChildProcess";
@@ -14,6 +15,10 @@ import * as DesktopEnvironment from "../../app/DesktopEnvironment.ts";
 import { windowFocused, writeClipboardFile } from "../../electron/ElectronClipboard.ts";
 import * as ElectronWindow from "../../electron/ElectronWindow.ts";
 import * as IpcChannels from "../channels.ts";
+import {
+  onContextMenuImageCopy,
+  supersedeContextMenuImageCopy,
+} from "../../window/ContextMenuImage.ts";
 import { makeIpcMethod } from "../DesktopIpc.ts";
 import { copiedFileName, hostFileOutsideState } from "./copyFilePaths.ts";
 import { getHostEnvironmentId } from "./localEnvironment.ts";
@@ -119,6 +124,10 @@ const markDownloaded = Effect.fn("desktop.copyFile.markDownloaded")(function* (f
 // The clipboard is shared, so only the most recent copy may write to it.
 let latestCopy: Deferred.Deferred<"superseded"> | null = null;
 
+onContextMenuImageCopy(() => {
+  if (latestCopy) Deferred.doneUnsafe(latestCopy, Exit.succeed("superseded"));
+});
+
 export const copyFile = makeIpcMethod({
   channel: IpcChannels.COPY_FILE_CHANNEL,
   payload: DesktopCopyFileInputSchema,
@@ -127,6 +136,7 @@ export const copyFile = makeIpcMethod({
     const superseded = yield* Deferred.make<"superseded">();
     if (latestCopy) yield* Deferred.succeed(latestCopy, "superseded");
     latestCopy = superseded;
+    supersedeContextMenuImageCopy();
     const fs = yield* FileSystem.FileSystem;
     const { path, platform, stateDir } = yield* DesktopEnvironment.DesktopEnvironment;
 
@@ -163,7 +173,7 @@ export const copyFile = makeIpcMethod({
         );
       }
       // The clipboard now refers to this copy only, unless a newer one is already downloading.
-      if (latestCopy === superseded) {
+      if (latestCopy === superseded && !(yield* Deferred.isDone(superseded))) {
         yield* removeCopies((yield* listCopies).filter((copy) => copy !== directory));
       }
       return "copied" as const;
