@@ -755,6 +755,55 @@ describe("evaluatePullRequestWatch", () => {
     const green = evaluatePullRequestWatch(watch(), done, noRemarks);
     assert.deepEqual(green.changes, [{ kind: "checks-passed", count: 1, required: true }]);
     assert.deepEqual(evaluatePullRequestWatch(green.next, botDone, noRemarks).changes, []);
+
+    // An optional queued workflow run keeps its wake owed when its job starts under a new name.
+    const queuedRun = detail({
+      checks: [required("build", "success"), { ...check("CI", "pending"), url: run(202) }],
+    });
+    const earlyRun = evaluatePullRequestWatch(watch(), queuedRun, noRemarks);
+    assert.deepEqual(earlyRun.changes, [{ kind: "checks-passed", count: 1, required: true }]);
+    assert.deepEqual(earlyRun.next.owedChecks, [`${run(202)}/`]);
+
+    const startedJob = detail({
+      checks: [
+        required("build", "success"),
+        { ...check("smoke", "pending"), url: `${run(202)}/job/4` },
+      ],
+    });
+    const runningJob = evaluatePullRequestWatch(earlyRun.next, startedJob, noRemarks);
+    assert.deepEqual(runningJob.changes, []);
+    assert.deepEqual(runningJob.next.owedChecks, [`${run(202)}/`]);
+
+    const otherRun = detail({
+      checks: [
+        required("build", "success"),
+        { ...check("smoke", "success"), url: `${run(303)}/job/1` },
+      ],
+    });
+    const wrongRun = evaluatePullRequestWatch(earlyRun.next, otherRun, noRemarks);
+    assert.deepEqual(wrongRun.changes, []);
+    assert.deepEqual(wrongRun.next.owedChecks, []);
+
+    const nextJob = detail({
+      checks: [
+        required("build", "success"),
+        { ...check("deploy", "pending"), url: `${run(202)}/job/5` },
+      ],
+    });
+    const runningNext = evaluatePullRequestWatch(runningJob.next, nextJob, noRemarks);
+    assert.deepEqual(runningNext.changes, []);
+    assert.deepEqual(runningNext.next.owedChecks, [`${run(202)}/`]);
+
+    const finishedJob = detail({
+      checks: [
+        required("build", "success"),
+        { ...check("deploy", "success"), url: `${run(202)}/job/5` },
+      ],
+    });
+    const settledRun = evaluatePullRequestWatch(runningNext.next, finishedJob, noRemarks);
+    assert.deepEqual(settledRun.changes, [{ kind: "checks-passed", count: 2, required: false }]);
+    assert.deepEqual(settledRun.next.owedChecks, []);
+    assert.deepEqual(evaluatePullRequestWatch(settledRun.next, finishedJob, noRemarks).changes, []);
   });
 
   const checkNotice = (report: ReturnType<typeof evaluate>) =>

@@ -102,6 +102,11 @@ const approvalKey = (check: PullRequestCheck) => {
   if (run === null) return check.name;
   return isRunJob(check) ? `${run} ${check.name}` : `${run}/`;
 };
+// A queued workflow run can start jobs under different names under the same run URL.
+const owedKey = (check: PullRequestCheck) => {
+  const run = workflowRunOf(check.url);
+  return run !== null && !isRunJob(check) ? `${run}/` : check.name;
+};
 
 const runningReview = Schema.Struct({
   status: Schema.Literal("running"),
@@ -362,9 +367,16 @@ export function evaluatePullRequestWatch(
     // Only those are owed, so later advisory churn never wakes. One turned required is gate news.
     const owed =
       !gateFailed && told.length > 0
-        ? checks
-            .filter((check) => check.required !== true && owedChecks.includes(check.name))
-            .map((check) => check.name)
+        ? [
+            ...new Set(
+              checks.flatMap((check) => {
+                if (check.required === true) return [];
+                if (owedChecks.includes(check.name)) return [check.name];
+                const run = workflowRunOf(check.url);
+                return run !== null && owedChecks.includes(`${run}/`) ? [`${run}/`] : [];
+              }),
+            ),
+          ]
         : [];
     const settled =
       failed.length === 0 &&
@@ -385,7 +397,7 @@ export function evaluatePullRequestWatch(
       }
       owedChecks =
         required.length > 0
-          ? unfinished.filter((check) => check.required !== true).map((check) => check.name)
+          ? [...new Set(unfinished.filter((check) => check.required !== true).map(owedKey))]
           : [];
     } else if (settled && owed.length > 0) {
       changes.push({ kind: "checks-passed", count: checks.length, required: false });
