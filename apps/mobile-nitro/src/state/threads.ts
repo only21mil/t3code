@@ -300,14 +300,15 @@ export const childThreadApprovalsAtom = createChildThreadApprovalsAtom({
   childThreadInputsAtom: environmentThreadShells.childThreadInputsAtom,
   pendingRequestsAtom: environmentThreadDetails.pendingRequestsAtom,
 });
+export const reopenedRemoteTasksAtom = createReopenedRemoteTasksAtom({
+  subagentsSourceAtom: environmentThreadDetails.subagentsSourceAtom,
+  quietThreadShellAtom: environmentThreadShells.quietThreadShellAtom,
+});
 export const threadActiveAgentCountAtom = createThreadActiveAgentCountAtom({
   subagentsSourceAtom: environmentThreadDetails.subagentsSourceAtom,
   descendantSubagentsAtom: environmentThreadShells.descendantSubagentsAtom,
   excludedSubagentIdsAtom: environmentThreadShells.excludedSubagentIdsAtom,
-});
-export const reopenedRemoteTasksAtom = createReopenedRemoteTasksAtom({
-  subagentsSourceAtom: environmentThreadDetails.subagentsSourceAtom,
-  quietThreadShellAtom: environmentThreadShells.quietThreadShellAtom,
+  reopenedRemoteTaskIdsAtom: reopenedRemoteTasksAtom,
 });
 export const remoteSubagentWaitingKeysAtom = createRemoteSubagentWaitingKeysAtom({
   subagentsSourceAtom: environmentThreadDetails.subagentsSourceAtom,

@@ -73,6 +73,7 @@ export function createThreadActiveAgentCountAtom(input: {
   readonly excludedSubagentIdsAtom: (
     ref: ScopedThreadRef,
   ) => Atom.Atom<ReadonlySet<ThreadId> | null>;
+  readonly reopenedRemoteTaskIdsAtom: (ref: ScopedThreadRef) => Atom.Atom<ReadonlySet<NodeId>>;
 }) {
   const family = Atom.family((key: string) => {
     const ref = parseThreadKey(key);
@@ -82,6 +83,7 @@ export function createThreadActiveAgentCountAtom(input: {
           currentThreadId: ref.threadId,
           projection: get(input.subagentsSourceAtom(ref)),
           shells: get(input.descendantSubagentsAtom(ref)),
+          reopenedRemoteTaskIds: get(input.reopenedRemoteTaskIdsAtom(ref)),
           excludedChildIds: get(input.excludedSubagentIdsAtom(ref)),
         }).liveCount,
     ).pipe(Atom.withLabel(`environment-thread-active-agents:${key}`));

@@ -41,6 +41,7 @@ import type { EnvironmentThreadShell } from "./models.ts";
 import {
   createRemoteSubagentWaitingKeysAtom,
   createReopenedRemoteTasksAtom,
+  createThreadActiveAgentCountAtom,
   createThreadFamilyAtoms,
   threadFamilyRead,
 } from "./threadFamilies.ts";
@@ -929,6 +930,109 @@ describe("createThreadFamilyAtoms", () => {
       ],
     });
     expect(registry.get(waitingKeysAtom(parentRef)).size).toBe(0);
+
+    registry.dispose();
+  });
+
+  it("counts reopened remote tasks in createThreadActiveAgentCountAtom alongside running local children", () => {
+    const t0 = DateTime.makeUnsafe("2026-06-20T00:00:00.000Z");
+    const t1 = DateTime.makeUnsafe("2026-06-20T00:00:01.000Z");
+    const t2 = DateTime.makeUnsafe("2026-06-20T00:00:02.000Z");
+    const parentRef = {
+      environmentId: EnvironmentId.make("local"),
+      threadId: ThreadId.make("parent"),
+    };
+    const localChildId = ThreadId.make("local-child");
+    const remoteChild = {
+      environmentId: EnvironmentId.make("remote"),
+      threadId: ThreadId.make("remote-child"),
+      label: "Remote",
+      title: "Remote worker",
+    };
+    const projection = {
+      runs: [{ id: "run-1", ordinal: 1, status: "completed", startedAt: t0 }],
+      subagents: [
+        {
+          id: NodeId.make("remote-task"),
+          threadId: parentRef.threadId,
+          runId: "run-1",
+          parentNodeId: NodeId.make("root-run-1"),
+          origin: "app_owned",
+          createdBy: "agent",
+          driver: "codex",
+          providerInstanceId: "codex",
+          providerThreadId: null,
+          childThreadId: null,
+          remoteChild,
+          nativeTaskRef: null,
+          prompt: "remote work",
+          title: "Remote work",
+          model: "gpt-5",
+          status: "completed",
+          result: null,
+          startedAt: t0,
+          completedAt: t1,
+          updatedAt: t1,
+        },
+      ],
+    };
+    const localChildShell = {
+      id: localChildId,
+      status: "running",
+      activityRunStatus: "running",
+      activeRunId: "run-local",
+      latestRunId: "run-local",
+      lineage: { relationshipToParent: "subagent", parentThreadId: parentRef.threadId },
+      createdAt: t0,
+      updatedAt: t2,
+    } as unknown as OrchestrationV2ThreadShell;
+    const workingRemoteShell = {
+      connectionPhase: "connected" as const,
+      source: {
+        latestRunId: "run-remote-2",
+        activeRunId: "run-remote-2",
+        status: "running",
+        activityRunStatus: "running",
+        providerInstanceId: "codex",
+        updatedAt: t2,
+      },
+    } as unknown as EnvironmentThreadShell;
+
+    const projectionAtom = Atom.make(projection);
+    const descendantsAtom = Atom.make<ReadonlyArray<OrchestrationV2ThreadShell>>([]);
+    const excludedIdsAtom = Atom.make<ReadonlySet<ThreadId> | null>(null);
+    const remoteShellAtom = Atom.make<EnvironmentThreadShell | null>(workingRemoteShell);
+    const reopenedAtom = createReopenedRemoteTasksAtom({
+      subagentsSourceAtom: () => projectionAtom as never,
+      quietThreadShellAtom: () => remoteShellAtom,
+    });
+    const activeCountAtom = createThreadActiveAgentCountAtom({
+      subagentsSourceAtom: () => projectionAtom as never,
+      descendantSubagentsAtom: () => descendantsAtom,
+      excludedSubagentIdsAtom: () => excludedIdsAtom,
+      reopenedRemoteTaskIdsAtom: reopenedAtom,
+    });
+    const registry = AtomRegistry.make();
+
+    expect(registry.get(activeCountAtom(null))).toBe(0);
+    expect(registry.get(activeCountAtom(parentRef))).toBe(1);
+
+    registry.set(descendantsAtom, [localChildShell]);
+    expect(registry.get(activeCountAtom(parentRef))).toBe(2);
+
+    registry.set(remoteShellAtom, { ...workingRemoteShell, connectionPhase: "offline" });
+    expect(registry.get(activeCountAtom(parentRef))).toBe(1);
+
+    registry.set(remoteShellAtom, {
+      ...workingRemoteShell,
+      source: {
+        ...workingRemoteShell.source,
+        status: "idle",
+        activityRunStatus: null,
+        activeRunId: null,
+      },
+    });
+    expect(registry.get(activeCountAtom(parentRef))).toBe(1);
 
     registry.dispose();
   });
