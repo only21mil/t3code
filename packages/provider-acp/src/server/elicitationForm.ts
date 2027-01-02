@@ -285,8 +285,9 @@ export function withOptionalChoices(
 export function parseElicitationForm(
   requestedSchema: unknown,
   message: string,
-  { allowOther = false }: { readonly allowOther?: boolean } = {},
+  opts: { readonly allowOther?: boolean; readonly messageOnFirst?: boolean } = {},
 ): ElicitationForm | undefined {
+  const { allowOther = false, messageOnFirst = false } = opts;
   const schema = unknownRecord(requestedSchema);
   const required = requiredIds(schema);
   const fields = new Map<string, Field>();
@@ -330,14 +331,18 @@ export function parseElicitationForm(
     // field without a description also carries the message. It follows the title, since clients
     // truncate or scroll long question text.
     const titleAsks = severalQuestions && title !== undefined && description === undefined;
-    const intro = messageShown || text(message) === title ? undefined : text(message);
-    if (description === undefined) messageShown = true;
+    const msg = text(message);
+    const intro = messageShown || msg === title ? undefined : msg;
+    const showFirst = messageOnFirst && questions.length === 0 && description !== undefined;
+    if (description === undefined || showFirst) messageShown = true;
     questions.push({
       id,
       header: titleAsks || title === undefined ? `Question ${questions.length + 1}` : title,
       question: titleAsks
         ? [title, intro].filter((part) => part !== undefined).join("\n\n")
-        : (description ?? message),
+        : showFirst && msg && description !== msg && !description.endsWith(`\n\n${msg}`)
+          ? `${msg}\n\n${description}`
+          : (description ?? message),
       options,
       ...(kind === "text" ||
       kind === "number" ||

@@ -759,33 +759,6 @@ function nonEmptyText(value: string | null | undefined, fallback: string): strin
   return trimText(value) ?? fallback;
 }
 
-function parserAddedMessageTitle(
-  requestedSchema: unknown,
-  questionId: string,
-  questionText: string,
-  message: string,
-): string | undefined {
-  if (typeof requestedSchema !== "object" || requestedSchema === null) return undefined;
-  if (!("properties" in requestedSchema)) return undefined;
-  const { properties } = requestedSchema;
-  if (typeof properties !== "object" || properties === null || Array.isArray(properties)) {
-    return undefined;
-  }
-  const property: unknown = Object.getOwnPropertyDescriptor(properties, questionId)?.value;
-  if (typeof property !== "object" || property === null) return undefined;
-  const title =
-    "title" in property && typeof property.title === "string"
-      ? trimText(property.title)
-      : undefined;
-  const hasDescription =
-    "description" in property &&
-    typeof property.description === "string" &&
-    trimText(property.description) !== undefined;
-  return title !== undefined && !hasDescription && questionText === `${title}\n\n${message}`
-    ? title
-    : undefined;
-}
-
 function codexPlanStepStatus(
   status: CodexSchema.V2TurnPlanStepStatus,
 ): OrchestrationV2PlanStep["status"] {
@@ -8029,7 +8002,9 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             const form =
               acceptance.action === "accept" || payload.mode === "url"
                 ? undefined
-                : parseElicitationForm(payload.requestedSchema, payload.message);
+                : parseElicitationForm(payload.requestedSchema, payload.message, {
+                    messageOnFirst: true,
+                  });
             if (acceptance.action !== "accept" && !form?.questions.length) {
               yield* Effect.logWarning("Cancelled an unsupported MCP elicitation.", {
                 serverName: payload.serverName,
@@ -8053,7 +8028,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               } satisfies CodexSchema.McpServerElicitationRequestResponse;
             }
 
-            if (form !== undefined && payload.mode !== "url") {
+            if (form !== undefined) {
               // Reserve the id before building the card can yield to another form.
               const nativeRequestId = `mcp-elicitation:${payload.serverName}:${context.providerTurnId}:${nextElicitationOrdinal++}`;
               const artifacts = yield* buildUserInputRequestArtifacts({
@@ -8062,38 +8037,14 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 nativeRequestId,
                 questions: [],
               });
-              const message = trimText(payload.message);
               const answers = yield* awaitUserInputAnswers({
                 ...artifacts,
                 turnItem: {
                   ...artifacts.turnItem,
-                  // Show the form's message on the first question when it does not already carry
-                  // it, and remove the copy parseElicitationForm appended to a later titled field.
-                  questions: form.questions.map((question, index) => {
-                    const text = question.question.trim();
-                    if (index === 0) {
-                      const next =
-                        message !== undefined &&
-                        text !== message &&
-                        !text.endsWith(`\n\n${message}`)
-                          ? `${message}\n\n${question.question}`
-                          : question.question;
-                      return { ...question, question: nonEmptyText(next, question.header) };
-                    }
-                    const stripped =
-                      message !== undefined
-                        ? parserAddedMessageTitle(
-                            payload.requestedSchema,
-                            question.id,
-                            text,
-                            message,
-                          )
-                        : undefined;
-                    return {
-                      ...question,
-                      question: nonEmptyText(stripped ?? question.question, question.header),
-                    };
-                  }),
+                  questions: form.questions.map((question) => ({
+                    ...question,
+                    question: nonEmptyText(question.question, question.header),
+                  })),
                 },
               });
               if (typeof answers === "string") return { action: answers };
