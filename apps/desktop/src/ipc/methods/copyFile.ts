@@ -16,6 +16,7 @@ import { windowFocused, writeClipboardFile } from "../../electron/ElectronClipbo
 import * as ElectronWindow from "../../electron/ElectronWindow.ts";
 import * as IpcChannels from "../channels.ts";
 import {
+  isCurrentClipboardCopy,
   onContextMenuImageCopy,
   supersedeContextMenuImageCopy,
 } from "../../window/ContextMenuImage.ts";
@@ -124,19 +125,36 @@ const markDownloaded = Effect.fn("desktop.copyFile.markDownloaded")(function* (f
 // The clipboard is shared, so only the most recent copy may write to it.
 let latestCopy: Deferred.Deferred<"superseded"> | null = null;
 
-onContextMenuImageCopy(() => {
+const supersedeActiveCopy = () => {
   if (latestCopy) Deferred.doneUnsafe(latestCopy, Exit.succeed("superseded"));
-});
+};
+
+onContextMenuImageCopy(supersedeActiveCopy);
+
+/** Claims the clipboard copy order before the renderer awaits a file URL. */
+export const beginCopyFile = {
+  channel: IpcChannels.BEGIN_COPY_FILE_CHANNEL,
+  handler: () =>
+    Effect.sync(() => {
+      supersedeActiveCopy();
+      return supersedeContextMenuImageCopy();
+    }),
+};
 
 export const copyFile = makeIpcMethod({
   channel: IpcChannels.COPY_FILE_CHANNEL,
   payload: DesktopCopyFileInputSchema,
   result: DesktopCopyFileResultSchema,
   handler: Effect.fn("desktop.ipc.copyFile")(function* (input) {
+    if (input.copyId !== undefined && !isCurrentClipboardCopy(input.copyId)) {
+      return "superseded" as const;
+    }
     const superseded = yield* Deferred.make<"superseded">();
     if (latestCopy) yield* Deferred.succeed(latestCopy, "superseded");
     latestCopy = superseded;
-    supersedeContextMenuImageCopy();
+    if (input.copyId === undefined) {
+      supersedeContextMenuImageCopy();
+    }
     const fs = yield* FileSystem.FileSystem;
     const { path, platform, stateDir } = yield* DesktopEnvironment.DesktopEnvironment;
 

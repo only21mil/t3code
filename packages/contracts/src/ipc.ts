@@ -1096,6 +1096,8 @@ export const DesktopCopyFileInputSchema = Schema.Struct({
   /** Serves the same file, for one that is not on this computer. */
   url: Schema.String,
   name: Schema.String,
+  /** Copy order claimed before async file URL resolution; rejected if superseded. */
+  copyId: Schema.optional(Schema.Int.check(Schema.isGreaterThan(0))),
 });
 export type DesktopCopyFileInput = typeof DesktopCopyFileInputSchema.Type;
 
@@ -1317,6 +1319,8 @@ export interface DesktopBridge {
   readMedia: (url: string) => Promise<DesktopMediaRead | null>;
   /** Writes a PNG from the main process; the renderer's clipboard rejects writes while the window is unfocused. */
   writeClipboardPng: (png: Uint8Array) => Promise<void>;
+  /** Claims the next clipboard copy slot before resolving a file URL; absent in older desktop builds. */
+  beginCopyFile?: () => number | undefined;
   /** Puts a file itself on the OS clipboard; absent in desktop versions without it. */
   copyFile?: (input: DesktopCopyFileInput) => Promise<DesktopCopyFileResult>;
   /** Consumes a native Ctrl+V in a WSL desktop window when Chromium supplied no paste data. */

@@ -12,8 +12,13 @@ export function onContextMenuImageCopy(listener: () => void): void {
   onCopyStarted = listener;
 }
 
-export function supersedeContextMenuImageCopy(): void {
+export function supersedeContextMenuImageCopy(): number {
   latestCopy += 1;
+  return latestCopy;
+}
+
+export function isCurrentClipboardCopy(copy: number): boolean {
+  return copy === latestCopy;
 }
 
 export async function copyContextMenuImage(

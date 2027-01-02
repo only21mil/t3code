@@ -21,9 +21,10 @@ let latestCopy = 0;
 export async function copyFileToClipboard(
   m: M,
   environmentId: EnvironmentId | null,
-  source: () => Promise<Omit<DesktopCopyFileInput, "environmentId">>,
+  source: () => Promise<Omit<DesktopCopyFileInput, "environmentId" | "copyId">>,
 ): Promise<void> {
   const copy = ++latestCopy;
+  const copyId = window.desktopBridge?.beginCopyFile?.();
   let toast: string | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   if (environmentId === null || environmentId !== readHostEnvironmentId()) {
@@ -42,7 +43,11 @@ export async function copyFileToClipboard(
     const file = await source();
     const result =
       copy === latestCopy
-        ? await window.desktopBridge?.copyFile?.({ ...file, environmentId })
+        ? await window.desktopBridge?.copyFile?.({
+            ...file,
+            environmentId,
+            ...(copyId !== undefined ? { copyId } : {}),
+          })
         : "superseded";
     clearTimeout(timer);
     if (result === "superseded") {

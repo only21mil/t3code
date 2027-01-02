@@ -11,7 +11,7 @@ import { beforeEach, expect, it, vi } from "vite-plus/test";
 import type * as Electron from "electron";
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
 import * as ElectronWindow from "../electron/ElectronWindow.ts";
-import { copyFile } from "../ipc/methods/copyFile.ts";
+import { beginCopyFile, copyFile } from "../ipc/methods/copyFile.ts";
 import { copyContextMenuImage } from "./ContextMenuImage.ts";
 
 const native = vi.hoisted(() => ({
@@ -145,7 +145,7 @@ it("rejects large decoded dimensions before image allocation", async () => {
   expect(native.write).not.toHaveBeenCalled();
 });
 
-const copyFileEffect = () => {
+const copyFileEffect = (copyId?: number) => {
   const layers = Layer.mergeAll(
     Layer.mock(ChildProcessSpawner.ChildProcessSpawner, {}),
     FileSystem.layerNoop({
@@ -174,6 +174,7 @@ const copyFileEffect = () => {
       path: "report.txt",
       url: "https://example.com/report.txt",
       name: "report.txt",
+      ...(copyId !== undefined ? { copyId } : {}),
     })
     .pipe(
       Effect.provide(layers),
@@ -214,4 +215,37 @@ effectIt.effect.each([
     expect(signal?.aborted).toBe(true);
     expect(native.clipboardWrite).not.toHaveBeenCalled();
   }),
+);
+
+effectIt.effect(
+  "a late Copy File request whose order predates an in-flight iframe Copy Image does not cancel the image",
+  () =>
+    Effect.gen(function* () {
+      const slowResponse = Promise.withResolvers<Response>();
+      native.fetch.mockReturnValueOnce(slowResponse.promise);
+      const copyId = yield* beginCopyFile.handler();
+      const pendingImage = copyImage();
+      expect(yield* copyFileEffect(copyId)).toBe("superseded");
+      expect(native.sessionFetch).not.toHaveBeenCalled();
+      expect(native.clipboardWrite).not.toHaveBeenCalled();
+      slowResponse.resolve(new Response(Uint8Array.from(sourcePng)));
+      yield* Effect.promise(() => pendingImage);
+      expect(native.write).toHaveBeenCalledWith(Buffer.from("png"));
+    }),
+);
+
+effectIt.effect(
+  "a Copy File claimed after an iframe Copy Image started supersedes the image even when invoked later",
+  () =>
+    Effect.gen(function* () {
+      const slowResponse = Promise.withResolvers<Response>();
+      native.fetch.mockReturnValueOnce(slowResponse.promise);
+      const pendingImage = copyImage();
+      const copyId = yield* beginCopyFile.handler();
+      expect(yield* copyFileEffect(copyId)).toBe("copied");
+      expect(native.clipboardWrite).toHaveBeenCalledTimes(1);
+      slowResponse.resolve(new Response(Uint8Array.from(sourcePng)));
+      yield* Effect.promise(() => pendingImage);
+      expect(native.write).not.toHaveBeenCalled();
+    }),
 );
