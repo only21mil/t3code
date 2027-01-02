@@ -98,6 +98,26 @@ describe("gitHubApiHostForRemote", () => {
   it("reads an SSH alias through github.com and a real host as itself", () => {
     assert.strictEqual(gitHubApiHostForRemote("git@github:acme/web.git"), "github.com");
     assert.strictEqual(
+      gitHubApiHostForRemote("git+ssh://git@github.com-work/acme/web.git"),
+      "github.com",
+    );
+    assert.strictEqual(
+      gitHubApiHostForRemote("git+ssh://git@github.com-work:22/acme/web.git"),
+      "github.com",
+    );
+    assert.strictEqual(
+      gitHubApiHostForRemote("ssh+git://git@github.com-work/acme/web.git"),
+      "github.com",
+    );
+    assert.strictEqual(
+      gitHubApiHostForRemote("git+ssh://git@ssh.github.com:443/pingdotgg/t3code.git"),
+      "ssh.github.com",
+    );
+    assert.strictEqual(
+      gitHubApiHostForRemote("git+ssh://git@github.com-evil.example/acme/web.git"),
+      "github.com-evil.example",
+    );
+    assert.strictEqual(
       gitHubApiHostForRemote("git@github.example.com:a/b.git"),
       "github.example.com",
     );

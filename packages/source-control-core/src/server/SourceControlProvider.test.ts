@@ -1,5 +1,6 @@
 import { assert, it } from "@effect/vitest";
 
+import { parseGitRemoteHost } from "../shared/definition.ts";
 import {
   repositoryPathFromRemoteUrl,
   transportSafeSourceControlErrorValue,
@@ -12,6 +13,14 @@ it("removes URL credentials, query parameters, and fragments from error transpor
     ),
     "https://example.test/org/repo/pull/42",
   );
+});
+
+it.each([
+  ["git+ssh://git@ssh.github.com:443/pingdotgg/t3code.git", "ssh.github.com", "ssh.github.com"],
+  ["ssh+git://git@git.example.test:2222/team/repo.git", "git.example.test", "git.example.test"],
+  ["https://git.example.test:8443/team/repo.git", "git.example.test:8443", "git.example.test"],
+])("parses host and hostname of %s", (remoteUrl, host, hostname) => {
+  assert.deepStrictEqual(parseGitRemoteHost(remoteUrl), { remoteUrl, host, hostname });
 });
 
 it.each([

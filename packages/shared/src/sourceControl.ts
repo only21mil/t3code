@@ -11,9 +11,12 @@ export function userlessScpRemoteHost(remoteUrl: string): string | null {
 
 export function isSshRemoteUrl(remoteUrl: string): boolean {
   const trimmed = remoteUrl.trim();
+  const lower = trimmed.toLowerCase();
   return (
     SCP_SSH_REMOTE_PATTERN.test(trimmed) ||
-    trimmed.toLowerCase().startsWith("ssh://") ||
+    lower.startsWith("ssh://") ||
+    lower.startsWith("git+ssh://") ||
+    lower.startsWith("ssh+git://") ||
     userlessScpRemoteHost(trimmed) !== null
   );
 }
