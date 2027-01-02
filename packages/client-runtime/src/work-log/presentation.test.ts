@@ -19,6 +19,7 @@ import {
   workEntryIndicatesToolFailure,
   workEntryDisplayIndicatesToolFailure,
   workEntriesViewedImages,
+  workEntryViewedImagePath,
 } from "./presentation.js";
 
 describe("contextCompactionTokenCounts", () => {
@@ -303,6 +304,31 @@ describe("workEntriesViewedImages", () => {
         read("done", "/repo/b.png", "completed"),
       ]),
     ).toEqual([{ path: "/repo/b.png", pending: false }]);
+  });
+
+  it("omits failed, declined, and stopped reads from viewed-image previews", () => {
+    expect(
+      workEntriesViewedImages([
+        read("done", "/repo/a.png", "completed"),
+        read("running", "/repo/b.png", "inProgress"),
+        read("failed", "/repo/c.png", "failed"),
+        read("declined", "/repo/d.png", "declined"),
+        read("stopped", "/repo/e.png", "stopped"),
+        read("running-declined", "/repo/b.png", "declined"),
+        read("running-stopped", "/repo/b.png", "stopped"),
+        read("done-declined", "/repo/a.png", "declined"),
+        read("done-stopped", "/repo/a.png", "stopped"),
+      ]),
+    ).toEqual([
+      { path: "/repo/a.png", pending: false },
+      { path: "/repo/b.png", pending: true },
+    ]);
+
+    expect(workEntryViewedImagePath(read("done", "/repo/a.png", "completed"))).toBe("/repo/a.png");
+    expect(workEntryViewedImagePath(read("running", "/repo/b.png", "inProgress"))).toBeNull();
+    expect(workEntryViewedImagePath(read("failed", "/repo/c.png", "failed"))).toBeNull();
+    expect(workEntryViewedImagePath(read("declined", "/repo/d.png", "declined"))).toBeNull();
+    expect(workEntryViewedImagePath(read("stopped", "/repo/e.png", "stopped"))).toBeNull();
   });
 });
 

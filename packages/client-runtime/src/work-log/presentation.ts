@@ -674,9 +674,14 @@ function computeToolGroupAction(entry: WorkLogPresentationEntry): ToolGroupActio
   return workLogEntryIsToolLike(entry) ? "other" : "update";
 }
 
+function viewedImageReadOmitted(status: WorkLogPresentationEntry["toolLifecycleStatus"]): boolean {
+  return status === "failed" || status === "declined" || status === "stopped";
+}
+
 export function workEntryViewedImagePath(entry: WorkLogPresentationEntry): string | null {
   // The file may not exist until the call runs, and an open row never retries a failed asset URL.
-  return entry.toolLifecycleStatus === "failed" || entry.toolLifecycleStatus === "inProgress"
+  return entry.toolLifecycleStatus === "inProgress" ||
+    viewedImageReadOmitted(entry.toolLifecycleStatus)
     ? null
     : viewedImagePathOf(entry);
 }
@@ -717,7 +722,7 @@ export function workEntriesViewedImages(
 ): ViewedImage[] {
   const imagesByPath = new Map<string, ViewedImage>();
   for (const entry of entries) {
-    if (entry.toolLifecycleStatus === "failed") continue;
+    if (viewedImageReadOmitted(entry.toolLifecycleStatus)) continue;
     const path = viewedImagePathOf(entry);
     if (path === null) continue;
     const pending = entry.toolLifecycleStatus === "inProgress";
