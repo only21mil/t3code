@@ -1635,7 +1635,7 @@ describe("Regressions: Run Execution", () => {
     };
   };
 
-  it.effect("releases a handed-off child call without detaching sibling calls", () => {
+  it.effect("fails a handed-off prior call and sibling call when the stream fails", () => {
     const parent = Thread.ref("child-release-parent");
     const child = Thread.ref("child-release-child");
     const sibling = Thread.ref("child-release-sibling");
@@ -1658,7 +1658,7 @@ describe("Regressions: Run Execution", () => {
       Story.turnStarts(parent, "resume child"),
       Story.emit(nativeChildCall(parent, { child, callId: call2, status: "running" })),
 
-      // If the shared session stream dies, R1 must only fail its sibling call, not call1.
+      // If the shared session stream dies, R1 still owns call1's row and must fail it alongside siblingCall.
       Story.emit(
         Provider.fromPreviousTurn(
           Provider.streamFailed(parent, { cause: "provider process exited" }),
@@ -1674,9 +1674,9 @@ describe("Regressions: Run Execution", () => {
           p.nodes.find((n) => n.id === nodeOf(callId))?.status;
         const statusByItem = (callId: string) =>
           p.turnItems.find((item) => item.id === itemOf(callId))?.status;
-        assert.equal(statusBySubagent(call1), "running");
-        assert.equal(statusByNode(call1), "running");
-        assert.equal(statusByItem(call1), "running");
+        assert.equal(statusBySubagent(call1), "failed");
+        assert.equal(statusByNode(call1), "failed");
+        assert.equal(statusByItem(call1), "failed");
         assert.equal(statusBySubagent(call2), "failed");
         assert.equal(statusByNode(call2), "failed");
         assert.equal(statusByItem(call2), "failed");
@@ -1688,23 +1688,54 @@ describe("Regressions: Run Execution", () => {
     );
   });
 
-  it.effect("clears preview focus when the handed-off child settles in the newer run", () => {
-    const parent = Thread.ref("child-release-focus-parent");
-    const child = Thread.ref("child-release-focus-child");
-    const call1 = "child-release-focus-call-1";
-    const call2 = "child-release-focus-call-2";
-    return story(
-      Story.runningTurn(parent, "spawn child"),
-      Story.emit(nativeChildCall(parent, { child, callId: call1, status: "running" })),
-      Story.emit(Provider.turnCompleted(parent)),
-      Story.browserFocus(parent, true),
+  it.effect(
+    "clears preview focus and still settles a handed-off prior call after owner loss",
+    () => {
+      const parent = Thread.ref("child-release-focus-parent");
+      const child = Thread.ref("child-release-focus-child");
+      const call1 = "child-release-focus-call-1";
+      const call2 = "child-release-focus-call-2";
+      const nodeOf = (callId: string) => `node:native:${callId}`;
+      const itemOf = (callId: string) => `item:native:${callId}`;
+      return story(
+        Story.runningTurn(parent, "spawn child"),
+        Story.emit(nativeChildCall(parent, { child, callId: call1, status: "running" })),
+        Story.emit(Provider.turnCompleted(parent)),
+        Story.browserFocus(parent, true),
 
-      Story.when(Thread.send(parent, "resume child")),
-      Story.turnStarts(parent, "resume child"),
-      Story.emit(nativeChildCall(parent, { child, callId: call2, status: "running" })),
-      Story.emit(nativeChildCall(parent, { child, callId: call2, status: "completed" })),
-      Story.emit(Provider.turnCompleted(parent)),
-      Story.browserFocus(parent, false),
-    );
-  });
+        Story.when(Thread.send(parent, "resume child")),
+        Story.turnStarts(parent, "resume child"),
+        // Claim the root provider thread so R1 observes providerThreadOwnerLost.
+        Story.emit(Provider.backgroundTasks(parent, [])),
+        Story.emit(nativeChildCall(parent, { child, callId: call2, status: "running" })),
+        Story.emit(nativeChildCall(parent, { child, callId: call2, status: "completed" })),
+        Story.emit(Provider.turnCompleted(parent)),
+        Story.runs(parent, ["completed", "completed"]),
+        // Preview focus clears as soon as R2 settles, even before R1's prior call completes.
+        Story.browserFocus(parent, false),
+
+        // R1 must still be consuming to record its own prior call's late completion.
+        Story.emit(
+          Provider.fromPreviousTurn(
+            nativeChildCall(parent, { child, callId: call1, status: "completed" }),
+          ),
+        ),
+        Story.projection(parent, (p) => {
+          const statusBySubagent = (callId: string) =>
+            p.subagents.find((s) => s.id === nodeOf(callId))?.status;
+          const statusByNode = (callId: string) =>
+            p.nodes.find((n) => n.id === nodeOf(callId))?.status;
+          const statusByItem = (callId: string) =>
+            p.turnItems.find((item) => item.id === itemOf(callId))?.status;
+          assert.equal(statusBySubagent(call1), "completed");
+          assert.equal(statusByNode(call1), "completed");
+          assert.equal(statusByItem(call1), "completed");
+          assert.equal(statusBySubagent(call2), "completed");
+          assert.equal(statusByNode(call2), "completed");
+          assert.equal(statusByItem(call2), "completed");
+        }),
+        Story.browserFocus(parent, false),
+      );
+    },
+  );
 });

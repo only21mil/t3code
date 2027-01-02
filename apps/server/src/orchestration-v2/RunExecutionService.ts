@@ -1743,6 +1743,9 @@ export const layer: Layer.Layer<
         const pendingBackgroundProviderTurns = new Set<ProviderTurnId>();
         const activeChildProviderTurns = yield* Ref.make<ReadonlySet<ProviderTurnId>>(new Set());
         const activeChildSubagents = yield* Ref.make<ReadonlyMap<NodeId, ThreadId>>(new Map());
+        // Prior parent-side calls whose child moved to a newer run keep this run alive for
+        // their own settlement and runtime-loss cleanup, but must not pin preview focus.
+        const handedOffChildSubagentIds = new Set<NodeId>();
         const activeBackgroundTurnItems = yield* Ref.make<
           ReadonlySet<OrchestrationV2TurnItem["id"]>
         >(new Set(inheritedBackgroundTurnItemsById.keys()));
@@ -2064,6 +2067,9 @@ export const layer: Layer.Layer<
                 }
                 return next;
               });
+              if (isSettledSubagentStatus(event.subagent.status)) {
+                handedOffChildSubagentIds.delete(event.subagent.id);
+              }
             }
             // Preserve childThreadId linkage for the root-run lifetime even after the subagent
             // row terminalizes, so open child-thread nodes can still be proven linked on a
@@ -2168,7 +2174,8 @@ export const layer: Layer.Layer<
             }
           }
         });
-        const agentTurnsSettled = Effect.gen(function* () {
+        // Runs after every provider event; avoid a per-event span.
+        const agentTurnsSettled = Effect.fnUntraced(function* (includeHandedOff = true) {
           if (!(yield* Ref.get(rootTerminalSeen))) {
             return false;
           }
@@ -2188,7 +2195,15 @@ export const layer: Layer.Layer<
             return false;
           }
           const childSubagents = yield* Ref.get(activeChildSubagents);
-          return childSubagents.size === 0;
+          if (includeHandedOff) {
+            return childSubagents.size === 0;
+          }
+          for (const id of childSubagents.keys()) {
+            if (!handedOffChildSubagentIds.has(id)) {
+              return false;
+            }
+          }
+          return true;
         });
         // Claude background Bash has no turn-item projection. Use only the
         // thread-scoped probe: session-wide pending work (siblings, wake
@@ -2206,7 +2221,7 @@ export const layer: Layer.Layer<
             .pipe(Effect.catchCause(() => Effect.succeed(false)));
         });
         const shouldStopProviderEventIngestion = Effect.gen(function* () {
-          if (!(yield* agentTurnsSettled)) {
+          if (!(yield* agentTurnsSettled())) {
             return false;
           }
           const terminal = yield* Ref.get(terminalEvent);
@@ -2310,47 +2325,51 @@ export const layer: Layer.Layer<
             const detached = yield* Ref.modify(openRunOwnedSubagents, (current) => {
               const subagentIds = new Set(moved.id === null ? [] : [moved.id]);
               for (const subagent of current.subagents.values()) {
+                if (subagent.threadId === moved.childThreadId) subagentIds.add(subagent.id);
+              }
+              const handedOffIds = new Set<NodeId>();
+              for (const subagent of current.subagents.values()) {
                 if (
-                  subagent.threadId === moved.childThreadId ||
-                  subagent.childThreadId === moved.childThreadId
+                  subagent.childThreadId === moved.childThreadId &&
+                  !subagentIds.has(subagent.id)
                 ) {
-                  subagentIds.add(subagent.id);
+                  handedOffIds.add(subagent.id);
                 }
               }
-              for (const item of [
-                ...current.turnItems.values(),
-                ...current.childTurnItems.values(),
-              ]) {
-                if (item.type === "subagent" && item.childThreadId === moved.childThreadId) {
-                  subagentIds.add(item.subagentId);
+              for (const item of current.turnItems.values()) {
+                if (
+                  item.type === "subagent" &&
+                  item.childThreadId === moved.childThreadId &&
+                  !subagentIds.has(item.subagentId)
+                ) {
+                  handedOffIds.add(item.subagentId);
                 }
               }
-              const isDetachedItem = (item: OrchestrationV2TurnItem) =>
-                item.threadId === moved.childThreadId ||
-                (item.type === "subagent" && subagentIds.has(item.subagentId)) ||
-                (item.nodeId !== null && subagentIds.has(item.nodeId));
               const childTurnItems = new Map(
-                [...current.childTurnItems].filter(([, item]) => !isDetachedItem(item)),
-              );
-              const turnItems = new Map(
-                [...current.turnItems].filter(
-                  ([id, item]) => !subagentIds.has(id) && !isDetachedItem(item),
+                [...current.childTurnItems].filter(
+                  ([, item]) => item.threadId !== moved.childThreadId,
                 ),
               );
+              const turnItems = new Map(current.turnItems);
+              if (moved.id !== null) turnItems.delete(moved.id);
               const detachedItems = new Set(
                 [...current.childTurnItems.values(), ...current.turnItems.values()]
-                  .filter(isDetachedItem)
+                  .filter(
+                    (item) =>
+                      item.threadId === moved.childThreadId ||
+                      (moved.id !== null && item.nodeId === moved.id),
+                  )
                   .map((item) => item.id),
               );
               return [
-                { itemIds: detachedItems, subagentIds },
+                { itemIds: detachedItems, subagentIds, handedOffIds },
                 {
                   subagents: new Map([...current.subagents].filter(([id]) => !subagentIds.has(id))),
                   turnItems,
                   childTurnItems,
                   nodes: new Map(
                     [...current.nodes].filter(
-                      ([id, node]) => !subagentIds.has(id) && node.threadId !== moved.childThreadId,
+                      ([id, node]) => id !== moved.id && node.threadId !== moved.childThreadId,
                     ),
                   ),
                   linkedChildThreadIds: new Set(
@@ -2359,6 +2378,9 @@ export const layer: Layer.Layer<
                 },
               ];
             });
+            for (const id of detached.handedOffIds) {
+              handedOffChildSubagentIds.add(id);
+            }
             yield* Ref.update(
               activeChildSubagents,
               (current) =>
@@ -2815,7 +2837,7 @@ export const layer: Layer.Layer<
                     yield* ingestEvent(yield* routeEvent(event));
                   }),
             Effect.gen(function* () {
-              if (yield* agentTurnsSettled) yield* endPreviewActivity;
+              if (yield* agentTurnsSettled(false)) yield* endPreviewActivity;
               return yield* shouldStopProviderEventIngestion;
             }),
             input.run.id,
