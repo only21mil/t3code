@@ -16,6 +16,7 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
+import type * as Scope from "effect/Scope";
 import type * as Electron from "electron";
 import { msg } from "gt-i18n";
 
@@ -461,15 +462,19 @@ const isReleasing = (fs: FileSystem.FileSystem, lockPath: string, owner: string)
     ? fs.exists(`${lockPath}.releasing.${owner}`).pipe(Effect.orElseSucceed(() => true))
     : Effect.succeed(false);
 
-type AcquiredLaunchLock = {
+type ClaimedLockMeta = {
   readonly ownerContents: string | undefined;
   readonly ino: Option.Option<bigint>;
+};
+
+type AcquiredLaunchLock = ClaimedLockMeta & {
+  readonly release: Effect.Effect<void>;
 };
 
 const acquireLaunchLock = Effect.fn("DesktopHomeOwner.acquireLaunchLock")(function* (
   lockPath: string,
   lockContents: string,
-): Effect.fn.Return<AcquiredLaunchLock | undefined, never, FileSystem.FileSystem> {
+): Effect.fn.Return<AcquiredLaunchLock | undefined, never, FileSystem.FileSystem | Scope.Scope> {
   const fs = yield* FileSystem.FileSystem;
   const isWindows = (yield* HostProcess.Platform) === "win32";
   const guardPath = `${lockPath}.guard`;
@@ -478,8 +483,23 @@ const acquireLaunchLock = Effect.fn("DesktopHomeOwner.acquireLaunchLock")(functi
   const deadline = (yield* Clock.currentTimeMillis) + Duration.toMillis(SSH_LAUNCH_LOCK_WAIT);
   let immediateRetries = 0;
 
+  const finalizeAcquiredLock = Effect.fn("DesktopHomeOwner.finalizeAcquiredLock")(function* (
+    meta: ClaimedLockMeta,
+    guardRelease: Effect.Effect<void>,
+  ): Effect.fn.Return<AcquiredLaunchLock, never, Scope.Scope> {
+    const release = yield* Effect.cached(
+      Effect.uninterruptible(
+        removeLockWithOwner(fs, lockPath, lockContents, meta.ownerContents, meta.ino).pipe(
+          Effect.ensuring(guardRelease),
+        ),
+      ),
+    );
+    yield* Effect.addFinalizer(() => release);
+    return { ...meta, release };
+  });
+
   type RecoveryResult =
-    | { readonly _tag: "acquired"; readonly lock: AcquiredLaunchLock }
+    | { readonly _tag: "acquired"; readonly lock: ClaimedLockMeta }
     | { readonly _tag: "retry" }
     | { readonly _tag: "wait" };
 
@@ -572,7 +592,11 @@ const acquireLaunchLock = Effect.fn("DesktopHomeOwner.acquireLaunchLock")(functi
   while (true) {
     const createResult = yield* createExclusive(fs, lockPath, lockContents);
     if (createResult === "created") {
-      return yield* writeLockOwner(fs, lockPath, lockContents, machineId);
+      return yield* Effect.uninterruptible(
+        writeLockOwner(fs, lockPath, lockContents, machineId).pipe(
+          Effect.flatMap((meta) => finalizeAcquiredLock(meta, Effect.void)),
+        ),
+      );
     }
 
     let outcome: "retry" | "wait" = "wait";
@@ -598,13 +622,31 @@ const acquireLaunchLock = Effect.fn("DesktopHomeOwner.acquireLaunchLock")(functi
               const guard = yield* restore(
                 acquireLaunchLockGuard(guardPath, guardBudget, isWindows),
               );
-              const body: Effect.Effect<RecoveryResult | { readonly _tag: "invalid" }> =
+              let transferGuard = false;
+              const body: Effect.Effect<
+                | { readonly _tag: "acquired"; readonly lock: AcquiredLaunchLock }
+                | { readonly _tag: "retry" | "wait" | "invalid" },
+                never,
+                Scope.Scope
+              > =
                 guard.status === "invalid" || guard.status === "unguarded"
                   ? Effect.succeed({ _tag: "invalid" as const })
                   : guard.status === "busy"
                     ? Effect.succeed({ _tag: "wait" as const })
-                    : tryRecoverUnderBreak();
-              return yield* body.pipe(Effect.ensuring(guard.release));
+                    : Effect.gen(function* () {
+                        const result = yield* tryRecoverUnderBreak();
+                        if (result._tag !== "acquired") return result;
+                        const lock = yield* finalizeAcquiredLock(result.lock, guard.release);
+                        // Keep the guard held through release so another namespace cannot
+                        // delete the reclaimed lock while this desktop finishes handoff.
+                        transferGuard = true;
+                        return { _tag: "acquired" as const, lock };
+                      });
+              return yield* body.pipe(
+                Effect.ensuring(
+                  Effect.suspend(() => (transferGuard ? Effect.void : guard.release)),
+                ),
+              );
             }),
           );
           if (recovered._tag === "acquired") return recovered.lock;
@@ -684,24 +726,15 @@ export const reclaimHomeFromSshServer = Effect.fn("DesktopHomeOwner.reclaimHomeF
     const owner = yield* readLiveHomeOwner();
     if (Option.isNone(owner) || !(yield* isYieldingSshServer(owner.value))) return false;
 
-    const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const { baseDir } = yield* DesktopEnvironment.DesktopEnvironment;
     const lockPath = path.join(baseDir, "ssh-launch", ".launch.lock");
     const lockContents = `${process.pid}\n`;
     const lock = yield* acquireLaunchLock(lockPath, lockContents);
     if (lock === undefined) return false;
-    const releaseLock = removeLockWithOwner(
-      fs,
-      lockPath,
-      lockContents,
-      lock.ownerContents,
-      lock.ino,
-    );
-    yield* Effect.addFinalizer(() => releaseLock);
     // A launch that held the lock may have replaced that server.
     if (Option.getOrUndefined(yield* readLiveHomeOwner())?.pid !== owner.value.pid) {
-      yield* releaseLock;
+      yield* lock.release;
       return false;
     }
 
@@ -711,7 +744,7 @@ export const reclaimHomeFromSshServer = Effect.fn("DesktopHomeOwner.reclaimHomeF
       catch: () => undefined,
     }).pipe(Effect.ignore);
     if (!(yield* awaitHomeOwnershipRelease())) {
-      yield* releaseLock;
+      yield* lock.release;
       return false;
     }
     yield* Effect.gen(function* () {
@@ -720,7 +753,7 @@ export const reclaimHomeFromSshServer = Effect.fn("DesktopHomeOwner.reclaimHomeF
       }
     }).pipe(
       Effect.timeoutOption(SSH_LAUNCH_LOCK_HOLD),
-      Effect.ensuring(releaseLock),
+      Effect.ensuring(lock.release),
       Effect.forkScoped,
     );
     return true;

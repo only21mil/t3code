@@ -503,52 +503,85 @@ const REMOTE_LOCK_SCRIPT = `t3_claim_guard() {
 }
 T3_LOCK_HELD=0
 T3_BREAK_HELD=0
+t3_remove_lock_owner() {
+  [ ! -d "$1.owner" ] || return 0
+  rm -f "$1.owner" 2>/dev/null || true
+}
 t3_release_lock() {
   if [ "$T3_LOCK_HELD" = 1 ] && [ "$(cat "$1" 2>/dev/null || true)" = "$$" ]; then
     if [ "$T3_GUARDED" = 1 ]; then
-      rm -f "$1.owner"
+      t3_remove_lock_owner "$1"
       rm -f "$1"
     else
       # A waiter with a different PATH may have flock. Keep it from
       # reclaiming our PID while this unguarded unlink is pending.
       : >> "$1.releasing.$$"
-      rm -f "$1.owner"
+      t3_remove_lock_owner "$1"
       rm -f "$1"
       rm -f "$1.releasing.$$"
     fi
   fi
   T3_LOCK_HELD=0
   if [ "$T3_BREAK_HELD" = 1 ]; then
-    rm -f "$1.break.owner"
+    t3_remove_lock_owner "$1.break"
     rm -f "$1.break"
     T3_BREAK_HELD=0
   fi
   exec 9>&-
 }
-t3_write_lock_owner() {
-  [ -r /proc/sys/kernel/random/boot_id ] && [ -L /proc/self/ns/pid ] || return 0
+t3_machine_id() {
+  [ -r /proc/sys/kernel/random/boot_id ] && [ -L /proc/self/ns/pid ] || return 1
   T3_BOOT_ID="$(cat /proc/sys/kernel/random/boot_id 2>/dev/null || true)"
   T3_PID_NS="$(readlink /proc/self/ns/pid 2>/dev/null || true)"
   T3_MACHINE_ID="$(printf '%s-%s' "$T3_BOOT_ID" "$T3_PID_NS" | LC_ALL=C tr -cd 'A-Za-z0-9-')"
+  [ -n "$T3_BOOT_ID" ] && [ -n "$T3_PID_NS" ] && [ -n "$T3_MACHINE_ID" ] || return 1
+  printf '%s\\n' "$T3_MACHINE_ID"
+}
+t3_foreign_lock_owner() {
+  [ -f "$1.owner" ] && [ ! -L "$1.owner" ] || return 1
+  T3_OWNER_RECORD="$(cat "$1.owner" 2>/dev/null || true)"
+  [ -n "$T3_OWNER_RECORD" ] || return 1
+  T3_CUR_INO="$(stat -c %i "$1" 2>/dev/null || stat -f %i "$1" 2>/dev/null || true)"
+  T3_LOCAL_MACHINE="$(t3_machine_id || true)"
+  printf '%s\\n' "$T3_OWNER_RECORD" | (
+    IFS=' ' read -r T3_REC_PID T3_REC_MACHINE T3_REC_INO T3_REC_EXTRA || exit 1
+    ! IFS=' ' read -r _ || exit 1
+    [ -z "$T3_REC_EXTRA" ] && [ -n "$T3_REC_PID" ] && [ -n "$T3_REC_MACHINE" ] && [ -n "$T3_REC_INO" ] || exit 1
+    case "$T3_REC_PID" in 0* | *[!0-9]*) exit 1 ;; esac
+    case "$T3_REC_MACHINE" in *[!A-Za-z0-9-]*) exit 1 ;; esac
+    case "$T3_REC_INO" in *[!0-9]*) exit 1 ;; esac
+    case "$T3_OWNER_RECORD" in "$T3_REC_PID $T3_REC_MACHINE $T3_REC_INO") ;; *) exit 1 ;; esac
+    [ "$T3_REC_PID" = "$2" ] || exit 1
+    [ -n "$T3_CUR_INO" ] && [ "$T3_REC_INO" = "$T3_CUR_INO" ] || exit 1
+    [ -n "$T3_LOCAL_MACHINE" ] && [ "$T3_REC_MACHINE" = "$T3_LOCAL_MACHINE" ] && exit 1
+    exit 0
+  )
+}
+t3_write_lock_owner() {
+  [ ! -d "$1.owner" ] || return 0
+  T3_OWNER_MACHINE_ID="$(t3_machine_id)" || return 0
   T3_LOCK_INO="$(stat -c %i "$1" 2>/dev/null || true)"
-  [ -n "$T3_BOOT_ID" ] && [ -n "$T3_PID_NS" ] && [ -n "$T3_MACHINE_ID" ] && [ -n "$T3_LOCK_INO" ] || return 0
+  [ -n "$T3_LOCK_INO" ] || return 0
   case "$T3_LOCK_INO" in *[!0-9]*) return 0 ;; esac
   if command -v mktemp >/dev/null 2>&1; then
     T3_OWNER_TMP="$(mktemp "$1.owner.XXXXXX" 2>/dev/null)" || return 0
-    if (umask 077; printf '%s %s %s\\n' "$$" "$T3_MACHINE_ID" "$T3_LOCK_INO" >"$T3_OWNER_TMP") 2>/dev/null; then
-      mv -f "$T3_OWNER_TMP" "$1.owner" 2>/dev/null || rm -f "$T3_OWNER_TMP" 2>/dev/null || true
-    else
+    if ! (umask 077; printf '%s %s %s\\n' "$$" "$T3_OWNER_MACHINE_ID" "$T3_LOCK_INO" >"$T3_OWNER_TMP") 2>/dev/null; then
       rm -f "$T3_OWNER_TMP" 2>/dev/null || true
+      return 0
     fi
+  else
+    T3_OWNER_NONCE="$(cat /proc/sys/kernel/random/uuid 2>/dev/null || true)"
+    [ -n "$T3_OWNER_NONCE" ] || return 0
+    T3_OWNER_TMP="$1.owner.$$.$T3_OWNER_NONCE"
+    [ ! -e "$T3_OWNER_TMP" ] && [ ! -L "$T3_OWNER_TMP" ] || return 0
+    if ! (umask 077; set -C; { printf '%s %s %s\\n' "$$" "$T3_OWNER_MACHINE_ID" "$T3_LOCK_INO" || { rm -f "$T3_OWNER_TMP"; exit 1; }; } >"$T3_OWNER_TMP") 2>/dev/null; then
+      return 0
+    fi
+  fi
+  if [ ! -d "$1.owner" ] && mv -f "$T3_OWNER_TMP" "$1.owner" 2>/dev/null; then
     return 0
   fi
-  T3_OWNER_NONCE="$(cat /proc/sys/kernel/random/uuid 2>/dev/null || true)"
-  [ -n "$T3_OWNER_NONCE" ] || return 0
-  T3_OWNER_TMP="$1.owner.$$.$T3_OWNER_NONCE"
-  [ ! -e "$T3_OWNER_TMP" ] && [ ! -L "$T3_OWNER_TMP" ] || return 0
-  if (umask 077; set -C; { printf '%s %s %s\\n' "$$" "$T3_MACHINE_ID" "$T3_LOCK_INO" || { rm -f "$T3_OWNER_TMP"; exit 1; }; } >"$T3_OWNER_TMP") 2>/dev/null; then
-    mv -f "$T3_OWNER_TMP" "$1.owner" 2>/dev/null || rm -f "$T3_OWNER_TMP" 2>/dev/null || true
-  fi
+  rm -f "$T3_OWNER_TMP" 2>/dev/null || true
 }
 t3_pid_alive() {
   case "$1" in "" | 0* | *[!0-9]*) return 1 ;; esac
@@ -635,6 +668,8 @@ t3_acquire_lock() {
           if [ "$T3_GUARDED" = 0 ] || [ -e "$1.releasing.$T3_OWNER" ]; then T3_UNSAFE=1; fi
           if ! T3_CURRENT_OWNER="$(cat "$1" 2>/dev/null)" || [ "$T3_CURRENT_OWNER" != "$T3_OWNER" ]; then
             T3_UNSAFE=0
+          elif [ "$4" = launch ] && t3_foreign_lock_owner "$1" "$T3_CURRENT_OWNER"; then
+            T3_UNSAFE=0
           elif [ "$T3_UNSAFE" = 0 ] && [ "$4" = installation ]; then
             # Old installers can replace the file without taking either guard.
             # Update the opened inode only. Trailing newlines cover a longer old PID.
@@ -651,7 +686,7 @@ t3_acquire_lock() {
               T3_WRITE_PATH="$1"
             fi
           elif [ "$T3_UNSAFE" = 0 ]; then
-            if [ "$4" = launch ]; then rm -f "$1.owner"; fi
+            if [ "$4" = launch ]; then t3_remove_lock_owner "$1"; fi
             rm -f "$1"
           fi
         fi

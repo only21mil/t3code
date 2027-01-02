@@ -284,10 +284,26 @@ describe("DesktopHomeOwner.reclaimHomeFromSshServer", () => {
           yield* fs.writeFileString(`${home}/ssh-launch/key/managed`, "managed\n");
           yield* fs.writeFileString(`${home}/ssh-launch/key/pid`, `${owner.pid}\n`);
           const launchLock = `${home}/ssh-launch/.launch.lock`;
-          const breakLock = `${home}/ssh-launch/.launch.lock.break`;
+          const breakLock = `${launchLock}.break`;
+          const guardPath = `${launchLock}.guard`;
           writeLockWithOwner(launchLock, "99999999", machineId);
 
-          const reclaimed = yield* DesktopHomeOwner.reclaimHomeFromSshServer();
+          const lockRemoved = yield* Deferred.make<void>();
+          const reclaimed = yield* DesktopHomeOwner.reclaimHomeFromSshServer().pipe(
+            Effect.provideService(FileSystem.FileSystem, {
+              ...fs,
+              remove: (target, options) =>
+                fs
+                  .remove(target, options)
+                  .pipe(
+                    Effect.tap(() =>
+                      target === launchLock
+                        ? Deferred.succeed(lockRemoved, undefined)
+                        : Effect.void,
+                    ),
+                  ),
+            }),
+          );
 
           assert.isTrue(reclaimed);
           if (owner.signalCode === null) {
@@ -296,6 +312,25 @@ describe("DesktopHomeOwner.reclaimHomeFromSshServer", () => {
           assert.strictEqual(owner.signalCode, "SIGTERM");
           assert.strictEqual(yield* fs.readFileString(launchLock), `${process.pid}\n`);
           assert.isFalse(yield* fs.exists(breakLock));
+          // The guard must stay held until the reclaimed lock is released for the server handoff.
+          const busyGuard = NodeChildProcess.spawnSync("flock", ["-n", guardPath, "true"]);
+          assert.notEqual(busyGuard.status, 0);
+
+          const backend = new NodeSqlite.DatabaseSync(`${userdata}/server-owner.sqlite`);
+          backend.exec("BEGIN EXCLUSIVE;");
+          try {
+            yield* Deferred.await(lockRemoved);
+            yield* Effect.promise(() =>
+              expect
+                .poll(() => NodeChildProcess.spawnSync("flock", ["-n", guardPath, "true"]).status, {
+                  timeout: 2_000,
+                  interval: 10,
+                })
+                .toBe(0),
+            );
+          } finally {
+            backend.close();
+          }
         }).pipe(Effect.scoped),
       ),
   );

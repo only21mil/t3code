@@ -1800,12 +1800,7 @@ describe("SSH launch during desktop update", () => {
     "does not block on or delete a pre-existing owner temp FIFO in t3_write_lock_owner",
     () =>
       Effect.gen(function* () {
-        const script = yield* captureLauncher;
-        const start = script.indexOf("t3_write_lock_owner() {");
-        const end = script.indexOf("\nt3_pid_alive() {", start);
-        assert.isAbove(start, 0);
-        assert.isAbove(end, start);
-        const fnSource = script.slice(start, end);
+        const fnSource = extractRemoteLockScript(yield* captureLauncher);
         const tempDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-owner-fifo-"));
         try {
           const minimalBin = NodePath.join(tempDir, "bin");
@@ -1835,7 +1830,153 @@ describe("SSH launch during desktop update", () => {
         }
       }),
   );
+
+  it.effect.skipIf(noMachineId)(
+    "skips a directory at .launch.lock.owner during write, stale recovery, and release",
+    () =>
+      Effect.gen(function* () {
+        const lockScript = extractRemoteLockScript(yield* captureLauncher);
+        const tempDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-owner-dir-"));
+        try {
+          const minimalBin = NodePath.join(tempDir, "bin");
+          NodeFS.mkdirSync(minimalBin);
+          for (const tool of ["cat", "readlink", "stat", "tr", "mv", "rm", "flock", "sleep"]) {
+            const toolPath = NodeChildProcess.execFileSync("which", [tool], {
+              encoding: "utf8",
+            }).trim();
+            NodeFS.symlinkSync(toolPath, NodePath.join(minimalBin, tool));
+          }
+          for (const [label, pathEnv] of [
+            ["with-mktemp", undefined],
+            ["without-mktemp", minimalBin],
+          ] as const) {
+            const caseDir = NodePath.join(tempDir, label);
+            NodeFS.mkdirSync(caseDir);
+            const lockPath = NodePath.join(caseDir, ".launch.lock");
+            const ownerDir = `${lockPath}.owner`;
+            NodeFS.writeFileSync(lockPath, "99999999\n");
+            NodeFS.mkdirSync(ownerDir);
+            const result = NodeChildProcess.spawnSync(
+              "/bin/sh",
+              [
+                "-c",
+                `set -eu
+${lockScript}
+lock="$1"
+t3_acquire_lock "$lock" 2 "T3 server" launch
+[ "$(cat "$lock")" = "$$" ] || exit 2
+t3_write_lock_owner "$lock"
+t3_release_lock "$lock"
+[ ! -e "$lock" ] || exit 3
+`,
+                "_",
+                lockPath,
+              ],
+              {
+                encoding: "utf8",
+                timeout: 5_000,
+                env: pathEnv === undefined ? process.env : { ...process.env, PATH: pathEnv },
+              },
+            );
+            assert.equal(result.status, 0, `${label}: ${result.stderr}`);
+            assert.isTrue(NodeFS.lstatSync(ownerDir).isDirectory(), label);
+            assert.deepEqual(NodeFS.readdirSync(ownerDir), [], label);
+            assert.deepEqual(
+              NodeFS.readdirSync(caseDir).filter((name) => name.startsWith(".launch.lock.owner.")),
+              [],
+              label,
+            );
+          }
+        } finally {
+          NodeFS.rmSync(tempDir, { recursive: true, force: true });
+        }
+      }),
+  );
+
+  it.effect.skipIf(noMachineId)(
+    "preserves a launch lock owned by a foreign machine while recovering a same-machine dead lock",
+    () =>
+      Effect.gen(function* () {
+        const lockScript = extractRemoteLockScript(yield* captureLauncher);
+        const machineId =
+          `${NodeFS.readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim()}-${NodeFS.readlinkSync("/proc/self/ns/pid")}`.replace(
+            /[^a-z0-9-]/gi,
+            "",
+          );
+        const tempDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-owner-foreign-"));
+        try {
+          const foreignDir = NodePath.join(tempDir, "foreign");
+          NodeFS.mkdirSync(foreignDir);
+          const foreignLock = NodePath.join(foreignDir, ".launch.lock");
+          NodeFS.writeFileSync(foreignLock, "99999999\n");
+          const foreignIno = NodeFS.statSync(foreignLock, { bigint: true }).ino;
+          NodeFS.writeFileSync(
+            `${foreignLock}.owner`,
+            `99999999 other-boot-pidns ${foreignIno.toString()}\n`,
+          );
+          const foreignResult = NodeChildProcess.spawnSync(
+            "/bin/sh",
+            [
+              "-c",
+              `set -eu
+${lockScript}
+t3_acquire_lock "$1" 0 "T3 server" launch
+`,
+              "_",
+              foreignLock,
+            ],
+            { encoding: "utf8", timeout: 5_000 },
+          );
+          assert.equal(foreignResult.status, 1);
+          assert.include(foreignResult.stderr, "has held");
+          assert.equal(NodeFS.readFileSync(foreignLock, "utf8"), "99999999\n");
+          assert.equal(
+            NodeFS.readFileSync(`${foreignLock}.owner`, "utf8"),
+            `99999999 other-boot-pidns ${foreignIno.toString()}\n`,
+          );
+
+          const sameDir = NodePath.join(tempDir, "same");
+          NodeFS.mkdirSync(sameDir);
+          const sameLock = NodePath.join(sameDir, ".launch.lock");
+          NodeFS.writeFileSync(sameLock, "99999999\n");
+          const sameIno = NodeFS.statSync(sameLock, { bigint: true }).ino;
+          NodeFS.writeFileSync(
+            `${sameLock}.owner`,
+            `99999999 ${machineId} ${sameIno.toString()}\n`,
+          );
+          const sameResult = NodeChildProcess.spawnSync(
+            "/bin/sh",
+            [
+              "-c",
+              `set -eu
+${lockScript}
+t3_acquire_lock "$1" 0 "T3 server" launch
+t3_release_lock "$1"
+`,
+              "_",
+              sameLock,
+            ],
+            { encoding: "utf8", timeout: 5_000 },
+          );
+          assert.equal(sameResult.status, 0, sameResult.stderr);
+          assert.isFalse(NodeFS.existsSync(sameLock));
+          assert.isFalse(NodeFS.existsSync(`${sameLock}.owner`));
+        } finally {
+          NodeFS.rmSync(tempDir, { recursive: true, force: true });
+        }
+      }),
+  );
 });
+
+const extractRemoteLockScript = (script: string): string => {
+  const start = script.indexOf("t3_claim_guard() {");
+  const end = script.indexOf("\n# NFS-shared", start);
+  const altEnd = script.indexOf("\nmkdir -p ", start);
+  const stop = end > start && altEnd > start ? Math.min(end, altEnd) : end > start ? end : altEnd;
+  assert.isAbove(start, 0);
+  assert.isAbove(stop, start);
+  return script.slice(start, stop);
+};
 
 const runWriteOwnerFifoCheck = (
   fnSource: string,
