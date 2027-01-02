@@ -298,10 +298,11 @@ describe("review comment context parsing", () => {
   });
 
   it("restores a queued diff comment on the lines it quotes after the diff refreshes", () => {
-    const patch = (key: string, hunk: string[]) =>
+    const patch = (key: string, hunk: string[], base = "1111111") =>
       parsePatchFiles(
         [
           "diff --git a/src/app.ts b/src/app.ts",
+          `index ${base}..3333333 100644`,
           "--- a/src/app.ts",
           "+++ b/src/app.ts",
           ...hunk,
@@ -357,6 +358,21 @@ describe("review comment context parsing", () => {
     expect(restoreDiffReviewCommentRange(refreshed, commentOn(81, original))).toEqual(at(83));
     const pair = reviewCommentFromRecord(reviewCommentContextRecord(commentOn(80, original, 81)));
     expect(restoreDiffReviewCommentRange(refreshed, pair)).toEqual(at(82, 83));
+
+    // Undoing a deletion places the first copy at the middle copy's saved line.
+    const copies = ["+dup", "+dup", "+dup"];
+    const deleted = patch("with-gap", ["@@ -10,1 +9,0 @@", "-x", "@@ -80,0 +80,3 @@", ...copies]);
+    const undone = patch("without-gap", ["@@ -80,0 +81,3 @@", ...copies]);
+    const middle = commentOn(81, deleted);
+    expect(restoreDiffReviewCommentRange(undone, middle)).toEqual(at(82));
+    const record = reviewCommentContextRecord(middle);
+    expect(restoreDiffReviewCommentRange(undone, reviewCommentFromRecord(record))).toEqual(at(82));
+
+    // Switching the base moves the old lines while the working file stays put.
+    const firstBase = patch("base-a", ["@@ -78,1 +80,1 @@", " dup"]);
+    const secondBase = patch("base-b", ["@@ -78,3 +78,3 @@", " dup", " keep", " dup"], "2222222");
+    const saved = reviewCommentFromRecord(reviewCommentContextRecord(commentOn(80, firstBase)));
+    expect(restoreDiffReviewCommentRange(secondBase, saved)).toEqual(at(80));
   });
 
   it("relocates a patch comment onto CRLF working-tree lines", () => {

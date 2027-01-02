@@ -59,6 +59,7 @@ export function inlineReviewComment({ record }: PendingReviewComment): ReviewInl
     sectionTitle: record.sectionTitle,
     filePath: record.filePath,
     startIndex: record.startIndex,
+    ...(record.insertionOffset !== undefined ? { insertionOffset: record.insertionOffset } : {}),
     endIndex: record.endIndex,
     rangeLabel: record.rangeLabel,
     text: record.text,

@@ -6,6 +6,8 @@ export interface DiffExcerptLine {
   readonly oldPosition: number;
   readonly newPosition: number;
   readonly content: string;
+  /** Zero-based row within a run of added lines. */
+  readonly insertionOffset?: number;
 }
 
 export const DIFF_EXCERPT_TRUNCATION_MARKER = "\n… truncated …";
@@ -25,11 +27,14 @@ export function diffChangeMarker(change: DiffExcerptLine["change"]): string {
 export function findDiffExcerpt(
   lines: ReadonlyArray<
     Pick<DiffExcerptLine, "change" | "content"> &
-      Partial<Pick<DiffExcerptLine, "oldLineNumber" | "newLineNumber" | "oldPosition">>
+      Partial<
+        Pick<DiffExcerptLine, "oldLineNumber" | "newLineNumber" | "oldPosition" | "insertionOffset">
+      >
   >,
   excerpt: string,
   nearIndex: number,
   expectedLineCount?: number,
+  anchor?: { readonly insertionOffset?: number | undefined; readonly baseChanged?: boolean },
 ): { startIndex: number; endIndex: number } | null {
   const truncated = excerpt.endsWith(DIFF_EXCERPT_TRUNCATION_MARKER);
   const body = truncated ? excerpt.slice(0, -DIFF_EXCERPT_TRUNCATION_MARKER.length) : excerpt;
@@ -62,24 +67,49 @@ export function findDiffExcerpt(
           : lines.findIndex((line) => line[side] === number);
       return index >= 0 && fitsSpan(index) && matchesAt(index) ? index : null;
     };
-    const uniqueInsertion = (position: number) => {
-      let match: number | null = null;
-      for (let index = 0; fitsSpan(index); index += 1) {
-        if (lines[index]!.oldPosition !== position || !matchesAt(index)) continue;
-        if (match !== null) return null;
-        match = index;
+    const atInsertion = (position: number, newLine: number | null) => {
+      const offset = anchor?.insertionOffset;
+      // Older comments lack the offset. Extra deleted rows can push an unchanged
+      // line later in the diff, while undoing deletions moves the insertion earlier.
+      if (
+        newLine !== null &&
+        lines[newLine]!.oldPosition === position &&
+        (offset === undefined ? newLine >= nearIndex : lines[newLine]!.insertionOffset === offset)
+      ) {
+        return newLine;
       }
-      return match;
+      const first = lines.findIndex(
+        (line) => line.oldPosition === position && line.change === "add",
+      );
+      if (first < 0) return newLine;
+      // The new line can now name a different copy, even within the same insertion.
+      if (
+        offset !== undefined &&
+        lines[first + offset]?.oldPosition === position &&
+        fitsSpan(first + offset) &&
+        matchesAt(first + offset)
+      )
+        return first + offset;
+      let nearest: number | null = null;
+      for (
+        let index = first;
+        fitsSpan(index) && lines[index]!.oldPosition === position;
+        index += 1
+      ) {
+        if (!matchesAt(index)) continue;
+        if (nearest === null || Math.abs(index - nearIndex) < Math.abs(nearest - nearIndex))
+          nearest = index;
+        if (index >= nearIndex) break;
+      }
+      return nearest;
     };
     const [, oldStart, oldCount, newStart, marker] = header;
     let original =
-      (marker === "+" ? null : atLine("oldLineNumber", Number(oldStart))) ??
+      (marker === "+" || anchor?.baseChanged ? null : atLine("oldLineNumber", Number(oldStart))) ??
       (marker === "-" ? null : atLine("newLineNumber", Number(newStart)));
-    // A zero-length old range names the line before the insertion. Repeated additions
-    // at that same position still need the new line to distinguish them.
-    const position = Number(oldStart) + (oldCount === "0" ? 1 : 0);
-    if (marker === "+" && (original === null || lines[original]!.oldPosition !== position)) {
-      original = uniqueInsertion(position) ?? original;
+    if (marker === "+" && !anchor?.baseChanged) {
+      // A zero-length old range names the line before the insertion.
+      original = atInsertion(Number(oldStart) + (oldCount === "0" ? 1 : 0), original);
     }
     if (original !== null) return { startIndex: original, endIndex: original + span - 1 };
   }
@@ -115,6 +145,7 @@ export function findDiffExcerptInRows<Line extends DiffExcerptLine & { readonly 
   excerpt: string,
   nearIndex: number,
   expectedLineCount?: number,
+  insertionOffset?: number,
 ): { readonly lines: ReadonlyArray<Line>; readonly found: DiffExcerptMatch | null } {
   let entry = rowsExcerptCache.get(rows);
   if (!entry) {
@@ -122,10 +153,10 @@ export function findDiffExcerptInRows<Line extends DiffExcerptLine & { readonly 
     rowsExcerptCache.set(rows, entry);
   }
   const lines = entry.lines as ReadonlyArray<Line>;
-  const key = `${nearIndex}\n${expectedLineCount ?? ""}\n${excerpt}`;
+  const key = `${nearIndex}\n${expectedLineCount ?? ""}\n${insertionOffset ?? ""}\n${excerpt}`;
   let found = entry.found.get(key);
   if (found === undefined) {
-    found = findDiffExcerpt(lines, excerpt, nearIndex, expectedLineCount);
+    found = findDiffExcerpt(lines, excerpt, nearIndex, expectedLineCount, { insertionOffset });
     entry.found.set(key, found);
   }
   return { lines, found };

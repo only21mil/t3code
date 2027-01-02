@@ -32,6 +32,7 @@ export interface ReviewInlineComment {
   readonly sectionTitle: string;
   readonly filePath: string;
   readonly startIndex: number;
+  readonly insertionOffset?: number;
   readonly endIndex: number;
   readonly rangeLabel: string;
   readonly text: string;
@@ -196,6 +197,7 @@ function buildReviewCommentsCacheKey(comments: ReadonlyArray<ReviewInlineComment
       comment.sectionTitle,
       comment.filePath,
       comment.startIndex,
+      comment.insertionOffset,
       comment.endIndex,
       comment.rangeLabel,
       comment.text,
@@ -510,6 +512,7 @@ function insertFileComments(
         comment.diff,
         comment.startIndex,
         comment.endIndex - comment.startIndex + 1,
+        comment.insertionOffset,
       ).found ?? comment;
     if (found.startIndex >= file.lines.length) continue;
     const endIndex = Math.min(found.endIndex, file.lines.length - 1);

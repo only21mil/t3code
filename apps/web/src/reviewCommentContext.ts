@@ -39,6 +39,8 @@ export const ReviewCommentContextSchema = Schema.Struct({
   diff: Schema.String,
   fenceLanguage: Schema.optional(Schema.String),
   selection: Schema.optional(ReviewCommentSelectionSchema),
+  baseObjectId: Schema.optional(Schema.String),
+  insertionOffset: Schema.optional(Schema.Number),
   pullRequest: Schema.optional(PullRequestContextMetadata),
 });
 
@@ -54,6 +56,8 @@ export interface ReviewCommentContext {
   readonly diff: string;
   readonly fenceLanguage?: string | undefined;
   readonly selection?: ReviewCommentSelection | undefined;
+  readonly baseObjectId?: string | undefined;
+  readonly insertionOffset?: number | undefined;
   readonly pullRequest?: PullRequestContextMetadata | undefined;
 }
 
@@ -223,6 +227,7 @@ function buildDiffReviewLines(
       for (let index = 0; index < segment.additions; index += 1) {
         pushRow({
           change: "add",
+          insertionOffset: index,
           oldLineNumber: null,
           newLineNumber,
           oldPosition: oldLineNumber,
@@ -548,6 +553,8 @@ export function buildDiffReviewComment(input: {
     rangeLabel: formatDiffReviewRangeLabel(selectedLines),
     text: input.text.trim(),
     diff: formatDiffExcerpt(selectedLines),
+    baseObjectId: input.fileDiff.prevObjectId,
+    insertionOffset: selectedLines[0]?.insertionOffset,
     fenceLanguage: "diff",
     selection,
   };
@@ -557,6 +564,7 @@ interface RelocationRecord {
   readonly additionLines: FileDiffMetadata["additionLines"];
   readonly deletionLines: FileDiffMetadata["deletionLines"];
   readonly isPartial: FileDiffMetadata["isPartial"];
+  readonly baseObjectId: string | undefined;
   readonly result: ReviewCommentContext | null;
 }
 
@@ -578,6 +586,7 @@ export function relocateDiffReviewComment(
     cached &&
     cached.additionLines === fileDiff.additionLines &&
     cached.deletionLines === fileDiff.deletionLines &&
+    cached.baseObjectId === fileDiff.prevObjectId &&
     cached.isPartial === fileDiff.isPartial
   ) {
     return cached.result;
@@ -591,6 +600,7 @@ export function relocateDiffReviewComment(
     additionLines: fileDiff.additionLines,
     deletionLines: fileDiff.deletionLines,
     isPartial: fileDiff.isPartial,
+    baseObjectId: fileDiff.prevObjectId,
     result,
   });
   return result;
@@ -604,13 +614,22 @@ function relocateDiffReviewCommentUncached(
   const inPlace = comment.selection
     ? buildDiffReviewComment({ ...comment, fileDiff, range: comment.selection })
     : null;
-  if (inPlace?.diff === comment.diff) return inPlace;
+  const baseChanged =
+    comment.baseObjectId !== undefined &&
+    fileDiff.prevObjectId !== undefined &&
+    comment.baseObjectId !== fileDiff.prevObjectId;
+  if (
+    inPlace?.diff === comment.diff &&
+    (baseChanged || inPlace.insertionOffset === comment.insertionOffset)
+  )
+    return inPlace;
   const rows = buildDiffReviewLines(fileDiff, !fileDiff.isPartial);
   const found = findDiffExcerpt(
     rows,
     comment.diff,
     comment.startIndex,
     comment.endIndex - comment.startIndex + 1,
+    { baseChanged, insertionOffset: comment.insertionOffset },
   );
   if (!found) return null;
   if (inPlace?.startIndex === found.startIndex && inPlace.endIndex === found.endIndex)

@@ -18,6 +18,15 @@ describe("findDiffExcerpt", () => {
       startIndex: 1,
       endIndex: 1,
     });
+    // Restoring an earlier deletion puts the first copy at the second's saved new line.
+    expect(findDiffExcerpt(lines, "@@ -80,0 +80,1 @@\n+dup", 2)?.startIndex).toBe(1);
+
+    const groups = [79, 79, 79, 81, 81].map((oldPosition, index) => ({
+      ...lines[0]!,
+      oldPosition,
+      newLineNumber: index < 3 ? 79 + index : 81 + index,
+    }));
+    expect(findDiffExcerpt(groups, "@@ -80,0 +81,1 @@\n+dup", 8)?.startIndex).toBe(4);
   });
 
   it("follows a truncated excerpt and keeps its full span", () => {
