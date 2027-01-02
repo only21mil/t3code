@@ -1541,6 +1541,295 @@ describe("pending mobile thread moves", () => {
     })!;
     expect(tops.get(`${environmentId}:PC`)!).toBeLessThan(tops.get(`${environmentId}:T1`)!);
   });
+
+  it("includes existing Active group members when returning a parked captain to Active", () => {
+    const modelSelection = makeRawThreadShell({}).modelSelection;
+    const writable = new Set([environmentId]);
+    const g = { id: "g-return", name: "Return group" };
+    const applyDrop = (
+      rows: EnvironmentThreadShell[],
+      movedId: string,
+      destination: Parameters<ReturnType<typeof createThreadMovePlanner>>[1],
+    ) => {
+      const ordered = getThreadListOrderedSection({ threads: rows, section: "active", now: NOW });
+      const assignments = createThreadMovePlanner({
+        ordered,
+        allThreads: rows,
+        section: "active",
+        reorderableEnvironmentIds: writable,
+        now: NOW,
+      })(`${environmentId}:${movedId}`, destination);
+      if (assignments === null) return null;
+      const byId = new Map(assignments.map((entry) => [entry.id, entry.orderKey]));
+      const updated = rows.map((entry) => {
+        const key = `${entry.environmentId}:${entry.id}`;
+        const assigned = byId.get(key);
+        const isMoved = entry.id === movedId;
+        return {
+          ...entry,
+          ...(assigned !== undefined ? { activeOrderKey: assigned, activeOrderAt: NOW } : {}),
+          ...(isMoved ? { settledOverride: null, snoozedUntil: null, snoozedAt: null } : {}),
+        };
+      });
+      return getThreadListOrderedSection({ threads: updated, section: "active", now: NOW }).map(
+        (entry) => entry.id,
+      );
+    };
+
+    // Unkeyed group members [N, M] in Active with ordinary T, captain F settled and created later.
+    const n = makeThread({
+      id: ThreadId.make("N"),
+      title: "N",
+      modelSelection,
+      group: g,
+      createdAt: "2026-06-01T08:00:00.000Z",
+    });
+    const m = makeThread({
+      id: ThreadId.make("M"),
+      title: "M",
+      modelSelection,
+      group: g,
+      createdAt: "2026-06-01T09:00:00.000Z",
+    });
+    const t = makeThread({
+      id: ThreadId.make("T"),
+      title: "T",
+      modelSelection,
+      createdAt: "2026-06-01T11:00:00.000Z",
+    });
+    const f = makeThread({
+      id: ThreadId.make("F"),
+      title: "F",
+      modelSelection,
+      group: g,
+      captain: { promotedAt: NOW },
+      settledOverride: "settled",
+      settledAt: NOW,
+      createdAt: "2026-06-01T10:00:00.000Z",
+    });
+    const noCaptainRows = [n, m, t, f];
+    expect(
+      getThreadListOrderedSection({ threads: noCaptainRows, section: "active", now: NOW }).map(
+        (entry) => entry.id,
+      ),
+    ).toEqual(["N", "M", "T"]);
+    expect(
+      applyDrop(noCaptainRows, "F", {
+        section: "active",
+        targetId: `${environmentId}:M`,
+        placement: "after",
+      }),
+    ).toEqual(["N", "M", "F", "T"]);
+    expect(
+      applyDrop(noCaptainRows, "F", {
+        section: "active",
+        targetId: `${environmentId}:N`,
+        placement: "after",
+      }),
+    ).toEqual(["N", "F", "M", "T"]);
+    expect(
+      applyDrop(noCaptainRows, "F", {
+        section: "active",
+        targetId: `${environmentId}:M`,
+        placement: "before",
+      }),
+    ).toEqual(["N", "F", "M", "T"]);
+    expect(
+      applyDrop(noCaptainRows, "F", {
+        section: "active",
+        targetId: `${environmentId}:N`,
+        placement: "before",
+      }),
+    ).toEqual(["F", "N", "M", "T"]);
+    expect(
+      applyDrop(noCaptainRows, "F", {
+        section: "active",
+        targetId: `${environmentId}:T`,
+        placement: "before",
+      }),
+    ).toEqual(["N", "M", "F", "T"]);
+    expect(
+      applyDrop(noCaptainRows, "F", {
+        section: "active",
+        targetId: `${environmentId}:T`,
+        placement: "after",
+      }),
+    ).toBeNull();
+
+    // Snoozed captain behaves the same as settled.
+    const snoozedF = {
+      ...f,
+      settledOverride: null,
+      settledAt: null,
+      snoozedUntil: "2026-06-03T09:00:00.000Z",
+      snoozedAt: NOW,
+    };
+    expect(
+      applyDrop([n, m, t, snoozedF], "F", {
+        section: "active",
+        targetId: `${environmentId}:M`,
+        placement: "after",
+      }),
+    ).toEqual(["N", "M", "F", "T"]);
+
+    // Saved keys: M (group G, key "b"), unrelated N (key "d"), captain C of G in Settled.
+    const keyedM = makeThread({
+      id: ThreadId.make("M"),
+      title: "M",
+      modelSelection,
+      group: g,
+      activeOrderKey: "b",
+      createdAt: "2026-06-01T08:00:00.000Z",
+    });
+    const keyedN = makeThread({
+      id: ThreadId.make("N"),
+      title: "N",
+      modelSelection,
+      activeOrderKey: "d",
+      createdAt: "2026-06-02T08:00:00.000Z",
+    });
+    const keyedC = makeThread({
+      id: ThreadId.make("C"),
+      title: "C",
+      modelSelection,
+      group: g,
+      captain: { promotedAt: NOW },
+      settledOverride: "settled",
+      settledAt: NOW,
+      createdAt: "2026-06-03T08:00:00.000Z",
+    });
+    expect(
+      applyDrop([keyedM, keyedN, keyedC], "C", {
+        section: "active",
+        targetId: `${environmentId}:M`,
+        placement: "after",
+      }),
+    ).toEqual(["M", "C", "N"]);
+
+    // Opposite placement with no saved keys (M June 1, C June 2, N June 3).
+    const plainM = { ...keyedM, activeOrderKey: null };
+    const plainN = { ...keyedN, activeOrderKey: null };
+    expect(
+      applyDrop([plainM, plainN, keyedC], "C", {
+        section: "active",
+        targetId: `${environmentId}:M`,
+        placement: "before",
+      }),
+    ).toEqual(["C", "M", "N"]);
+
+    // Another active captain C alongside M and T: M lifts into the captain tier with F.
+    const activeCaptain = makeThread({
+      id: ThreadId.make("C"),
+      title: "C",
+      modelSelection,
+      captain: { promotedAt: NOW },
+      createdAt: "2026-06-01T07:00:00.000Z",
+    });
+    const withCaptainRows = [activeCaptain, m, t, f];
+    expect(
+      getThreadListOrderedSection({ threads: withCaptainRows, section: "active", now: NOW }).map(
+        (entry) => entry.id,
+      ),
+    ).toEqual(["C", "M", "T"]);
+    expect(
+      applyDrop(withCaptainRows, "F", {
+        section: "active",
+        targetId: `${environmentId}:M`,
+        placement: "after",
+      }),
+    ).toEqual(["M", "F", "C", "T"]);
+    expect(
+      applyDrop(withCaptainRows, "F", {
+        section: "active",
+        targetId: `${environmentId}:M`,
+        placement: "before",
+      }),
+    ).toEqual(["F", "M", "C", "T"]);
+    expect(
+      applyDrop(withCaptainRows, "F", {
+        section: "active",
+        targetId: `${environmentId}:C`,
+        placement: "before",
+      }),
+    ).toEqual(["F", "M", "C", "T"]);
+    expect(
+      applyDrop(withCaptainRows, "F", {
+        section: "active",
+        targetId: `${environmentId}:T`,
+        placement: "after",
+      }),
+    ).toBeNull();
+
+    // Another ordinary group sorting ahead of g still lets F drop on its own group members,
+    // while rejecting drops inside or below the ordinary group.
+    const g2 = { id: "g-other", name: "Other group" };
+    const g2a = makeThread({
+      id: ThreadId.make("G2A"),
+      title: "G2A",
+      modelSelection,
+      group: g2,
+      activeOrderKey: "a",
+      createdAt: "2026-06-01T06:00:00.000Z",
+    });
+    const g2b = makeThread({
+      id: ThreadId.make("G2B"),
+      title: "G2B",
+      modelSelection,
+      group: g2,
+      activeOrderKey: "b",
+      createdAt: "2026-06-01T07:00:00.000Z",
+    });
+    const keyedGroupN = { ...n, activeOrderKey: "c" };
+    const keyedGroupM = { ...m, activeOrderKey: "d" };
+    const interleavedRows = [g2a, g2b, keyedGroupN, keyedGroupM, f];
+    expect(
+      getThreadListOrderedSection({ threads: interleavedRows, section: "active", now: NOW }).map(
+        (entry) => entry.id,
+      ),
+    ).toEqual(["G2A", "G2B", "N", "M"]);
+    expect(
+      applyDrop(interleavedRows, "F", {
+        section: "active",
+        targetId: `${environmentId}:N`,
+        placement: "before",
+      }),
+    ).toEqual(["F", "N", "M", "G2A", "G2B"]);
+    expect(
+      applyDrop(interleavedRows, "F", {
+        section: "active",
+        targetId: `${environmentId}:N`,
+        placement: "after",
+      }),
+    ).toEqual(["N", "F", "M", "G2A", "G2B"]);
+    expect(
+      applyDrop(interleavedRows, "F", {
+        section: "active",
+        targetId: `${environmentId}:M`,
+        placement: "after",
+      }),
+    ).toEqual(["N", "M", "F", "G2A", "G2B"]);
+    expect(
+      applyDrop(interleavedRows, "F", {
+        section: "active",
+        targetId: `${environmentId}:G2A`,
+        placement: "before",
+      }),
+    ).toEqual(["F", "N", "M", "G2A", "G2B"]);
+    expect(
+      applyDrop(interleavedRows, "F", {
+        section: "active",
+        targetId: `${environmentId}:G2A`,
+        placement: "after",
+      }),
+    ).toBeNull();
+    expect(
+      applyDrop(interleavedRows, "F", {
+        section: "active",
+        targetId: `${environmentId}:G2B`,
+        placement: "after",
+      }),
+    ).toBeNull();
+  });
 });
 
 describe("thread drag destinations", () => {

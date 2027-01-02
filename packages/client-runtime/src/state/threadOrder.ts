@@ -179,9 +179,11 @@ function sortKeys(
 /** Active lists captains and their groups ahead of all other rows; reorder stays inside a tier. */
 function splitCaptainTiers<T extends OrderRow>(
   ordered: readonly T[],
+  extraGroupId?: string,
 ): { readonly leads: T[]; readonly rest: T[]; readonly groupIds: ReadonlySet<string> } | null {
-  if (!ordered.some((row) => row.captain)) return null;
-  const groupIds = captainGroupIds(ordered);
+  if (extraGroupId === undefined && !ordered.some((row) => row.captain)) return null;
+  const groupIds = new Set(captainGroupIds(ordered));
+  if (extraGroupId !== undefined) groupIds.add(extraGroupId);
   const leads: T[] = [];
   const rest: T[] = [];
   for (const row of ordered) {
@@ -193,6 +195,7 @@ function splitCaptainTiers<T extends OrderRow>(
 function resolveTierDestination(input: {
   readonly ordered: readonly OrderRow[];
   readonly tiers: NonNullable<ReturnType<typeof splitCaptainTiers<OrderRow>>>;
+  readonly existingSplit?: number;
   readonly movedLeads: boolean;
   readonly isCrossSection: boolean;
   readonly destination: ThreadMoveDestination;
@@ -200,6 +203,7 @@ function resolveTierDestination(input: {
   const { ordered, tiers, movedLeads, isCrossSection, destination } = input;
   const tierRows = movedLeads ? tiers.leads : tiers.rest;
   const split = tiers.leads.length;
+  const existingSplit = input.existingSplit ?? split;
   if (typeof destination === "string") return { tierRows, destination };
   if (destination.targetId === null) {
     if (isCrossSection) return { tierRows, destination };
@@ -209,18 +213,27 @@ function resolveTierDestination(input: {
   }
   const targetIndex = ordered.findIndex((row) => rowId(row) === destination.targetId);
   if (targetIndex < 0) return null;
+  const tierRowSet = new Set(tierRows);
+  if (tierRowSet.has(ordered[targetIndex]!)) return { tierRows, destination };
   const slot = targetIndex + (destination.placement === "after" ? 1 : 0);
-  if (movedLeads ? slot > split : slot < split) return null;
-  if (tierRows.some((row) => rowId(row) === destination.targetId)) {
-    return { tierRows, destination };
-  }
   const sectionField = destination.section === undefined ? {} : { section: destination.section };
+  if (movedLeads) {
+    const afterTierRow =
+      destination.placement === "before" &&
+      targetIndex > 0 &&
+      tierRowSet.has(ordered[targetIndex - 1]!);
+    if (slot > existingSplit && !afterTierRow) return null;
+  } else if (slot < split) {
+    return null;
+  }
   if (tierRows.length === 0) {
     return destination.section === undefined
       ? null
       : { tierRows, destination: { ...sectionField, targetId: null, placement: "before" } };
   }
-  const tierSlot = movedLeads ? slot : slot - split;
+  const tierSlot = movedLeads
+    ? ordered.slice(0, slot).reduce((count, row) => count + (tierRowSet.has(row) ? 1 : 0), 0)
+    : slot - split;
   if (tierSlot <= 0) {
     return {
       tierRows,
@@ -324,23 +337,32 @@ export function createThreadMovePlanner(input: {
     if (input.section === "active") {
       const isCrossSection = !orderedIds.includes(movedId);
       const movedRow = rowsById.get(movedId);
-      const activeTiers = tiers ?? emptyLeadTiers;
+      const baseTiers = tiers ?? emptyLeadTiers;
       const movedLeads =
         movedRow !== undefined &&
-        activeTiers !== null &&
+        baseTiers !== null &&
         (isCrossSection
           ? movedRowLeadsActive({
               movedId,
               movedRow,
-              activeGroupIds: activeTiers.groupIds,
+              activeGroupIds: baseTiers.groupIds,
               allRows,
               now: input.now,
             })
-          : isCaptainLead(movedRow, activeTiers.groupIds));
-      if (activeTiers !== null && (tiers !== null || movedLeads)) {
+          : isCaptainLead(movedRow, baseTiers.groupIds));
+      if (baseTiers !== null && (tiers !== null || movedLeads)) {
+        const enteringGroupId = isCrossSection && movedLeads ? movedRow.group?.id : undefined;
+        const liftsActiveMembers =
+          enteringGroupId !== undefined &&
+          !baseTiers.groupIds.has(enteringGroupId) &&
+          input.ordered.some((row) => row.group?.id === enteringGroupId);
+        const activeTiers = liftsActiveMembers
+          ? (splitCaptainTiers(input.ordered, enteringGroupId) ?? baseTiers)
+          : baseTiers;
         const resolved = resolveTierDestination({
           ordered: input.ordered,
           tiers: activeTiers,
+          existingSplit: baseTiers.leads.length,
           movedLeads,
           isCrossSection,
           destination: direction,
@@ -349,8 +371,9 @@ export function createThreadMovePlanner(input: {
         planRows = resolved.tierRows;
         planIds = planRows.map(rowId);
         planDirection = resolved.destination;
-        keysById =
-          tiers !== null && tierKeysById !== null
+        keysById = liftsActiveMembers
+          ? buildKeysById(planRows)
+          : tiers !== null && tierKeysById !== null
             ? movedLeads
               ? tierKeysById.leads
               : tierKeysById.rest
