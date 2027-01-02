@@ -4829,3 +4829,57 @@ it.effect("a forge call in a workflow body reads the server's tables as plain nu
     );
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
+
+it.effect(
+  "watch reports changedRuns when an in-flight step overwrites cancelled with its failure",
+  () =>
+    Effect.gen(function* () {
+      const started = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      const slowFail = workflow(
+        "slowFailOnCancel",
+        { version: 1, payload: Schema.Struct({}), returns: Schema.Null },
+        () =>
+          step(
+            "work",
+            { returns: Schema.Null, ...once },
+            Deferred.succeed(started, undefined).pipe(
+              Effect.andThen(Deferred.await(release)),
+              Effect.andThen(Effect.fail("disk full")),
+            ),
+          ),
+      );
+      const { boot } = yield* harness();
+      yield* boot(
+        Effect.gen(function* () {
+          const workflows = yield* Workflows.Workflows;
+          const { runId } = yield* workflows.start(
+            "slowFailOnCancel",
+            {},
+            { idempotencyKey: "b2" },
+          );
+          yield* Deferred.await(started);
+          yield* workflows.cancel(runId, "stop");
+          const subscribed = yield* Deferred.make<void>();
+          const dirty = yield* workflows.watch.pipe(
+            Stream.tap(() => Deferred.succeed(subscribed, undefined)),
+            Stream.drop(1),
+            Stream.filter(
+              (update) => "_tag" in update && (update.changedRuns?.includes(runId) ?? false),
+            ),
+            Stream.runHead,
+            Effect.forkScoped,
+          );
+          yield* Deferred.await(subscribed);
+          yield* Deferred.succeed(release, undefined);
+          const update = Option.getOrThrow(yield* Fiber.join(dirty));
+          assert.isTrue("_tag" in update && update._tag === "changed");
+          assert.deepStrictEqual(
+            (yield* workflows.get(runId)).steps.find((s) => s.name === "work")?.detail,
+            "disk full",
+          );
+        }).pipe(Effect.scoped),
+        [slowFail],
+      );
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);

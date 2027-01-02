@@ -10,6 +10,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   allWorkflowRunNodes,
+  applyWorkflowLiveChanges,
   buildWorkflowFeed,
   buildWorkflowTimeline,
   defaultWorkflowListTab,
@@ -284,7 +285,142 @@ describe("workflowRunRefreshKey", () => {
     ]);
     expect(workflowRunRefreshKey(before, "c1")).toBe(workflowRunRefreshKey(unrelated, "c1"));
     expect(workflowRunRefreshKey(before, "c1")).not.toBe(workflowRunRefreshKey(progressed, "c1"));
-    expect(workflowRunRefreshKey(before, "c1", { hasRunningQueue: true })).toBe(before);
+    expect(
+      workflowRunRefreshKey(before, "c1", {
+        heldDetail: {
+          run: cancelled,
+          steps: [step("pool", "queue", at(5), null)],
+          references: [],
+        },
+      }),
+    ).toBe(before);
+
+    const trackedInitial = applyWorkflowLiveChanges(undefined, before);
+    const trackedUnrelated = applyWorkflowLiveChanges(trackedInitial, {
+      _tag: "changed",
+      runs: [],
+      removed: [],
+      questions: [],
+      closed: [],
+      changedRuns: ["other"],
+    });
+    const trackedDirty = applyWorkflowLiveChanges(trackedUnrelated, {
+      _tag: "changed",
+      runs: [],
+      removed: [],
+      questions: [],
+      closed: [],
+      changedRuns: ["c1"],
+    });
+    expect(workflowRunRefreshKey(before, "c1", { changes: trackedInitial })).toBe(
+      workflowRunRefreshKey(unrelated, "c1", { changes: trackedUnrelated }),
+    );
+    expect(workflowRunRefreshKey(unrelated, "c1", { changes: trackedUnrelated })).not.toBe(
+      workflowRunRefreshKey(unrelated, "c1", { changes: trackedDirty }),
+    );
+    // Once `changedRuns` is tracked, a running queue step no longer forces refetches on unrelated frames.
+    expect(
+      workflowRunRefreshKey(unrelated, "c1", {
+        changes: trackedUnrelated,
+        heldDetail: {
+          run: cancelled,
+          steps: [step("pool", "queue", at(5), null)],
+          references: [],
+        },
+      }),
+    ).not.toBe(unrelated);
+    // An unlisted cancelled run with no running steps keeps a stable key on both old and new servers.
+    const unlistedDetail = {
+      run: run("old-cancelled", { status: "cancelled", endedAt: at(2), updatedAt: at(2) }),
+      steps: [step("work", "step", at(1), at(2), { status: "failed", detail: "cancelled" })],
+      references: [],
+    };
+    expect(
+      workflowRunRefreshKey(before, "old-cancelled", {
+        heldDetail: unlistedDetail,
+        changes: trackedInitial,
+      }),
+    ).toBe(
+      workflowRunRefreshKey(unrelated, "old-cancelled", {
+        heldDetail: unlistedDetail,
+        changes: trackedInitial,
+      }),
+    );
+    expect(
+      workflowRunRefreshKey(unrelated, "old-cancelled", {
+        heldDetail: unlistedDetail,
+        changes: trackedUnrelated,
+      }),
+    ).toBe(
+      workflowRunRefreshKey(before, "old-cancelled", {
+        heldDetail: unlistedDetail,
+        changes: trackedInitial,
+      }),
+    );
+    expect(
+      workflowRunRefreshKey(unrelated, "old-cancelled", {
+        heldDetail: unlistedDetail,
+        changes: trackedUnrelated,
+      }),
+    ).not.toBe(
+      workflowRunRefreshKey(unrelated, "old-cancelled", {
+        heldDetail: unlistedDetail,
+        changes: applyWorkflowLiveChanges(trackedUnrelated, {
+          _tag: "changed",
+          runs: [],
+          removed: [],
+          questions: [],
+          closed: [],
+          changedRuns: ["old-cancelled"],
+        }),
+      }),
+    );
+  });
+});
+
+describe("applyWorkflowLiveChanges", () => {
+  it("resets on whole snapshots, ignores omitted changedRuns, and rolls over past the cap", () => {
+    const empty = { workflows: [], runs: [], questions: [] };
+    const initial = applyWorkflowLiveChanges(undefined, empty);
+    expect(initial.whole).toBe(1);
+    expect(initial.tracked).toBe(false);
+
+    const legacy = applyWorkflowLiveChanges(initial, {
+      _tag: "changed",
+      runs: [],
+      removed: [],
+      questions: [],
+      closed: [],
+    });
+    expect(legacy).toBe(initial);
+
+    const tracked = applyWorkflowLiveChanges(initial, {
+      _tag: "changed",
+      runs: [],
+      removed: [],
+      questions: [],
+      closed: [],
+      changedRuns: ["r1"],
+    });
+    expect(tracked.tracked).toBe(true);
+    expect(tracked.runs.get("r1")).toBe(1);
+
+    const reconnected = applyWorkflowLiveChanges(tracked, empty);
+    expect(reconnected.whole).toBe(2);
+    expect(reconnected.runs.size).toBe(0);
+    expect(reconnected.tracked).toBe(false);
+
+    const overflow = applyWorkflowLiveChanges(tracked, {
+      _tag: "changed",
+      runs: [],
+      removed: [],
+      questions: [],
+      closed: [],
+      changedRuns: Array.from({ length: 513 }, (_, index) => `run-${index}`),
+    });
+    expect(overflow.whole).toBe(2);
+    expect(overflow.runs.size).toBe(0);
+    expect(overflow.tracked).toBe(true);
   });
 });
 

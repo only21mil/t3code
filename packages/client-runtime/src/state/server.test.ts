@@ -1142,4 +1142,164 @@ describe("workflowRun live updates after cancellation", () => {
       expect(yield* Ref.get(harness.getCalls)).toBe(callsBefore);
     }),
   );
+
+  it.effect(
+    "refreshes a cancelled run when onEnd fails again within one debounce while an agent stays running",
+    () =>
+      Effect.gen(function* () {
+        const baseRun = makeRun("r-b1", {
+          progress: {
+            done: 0,
+            failed: 1,
+            step: { name: "work", kind: "agent", status: "running", startedAt: at(0, 10) },
+          },
+        });
+        const otherRun = makeRun("other", {
+          status: "running",
+          endedAt: null,
+          updatedAt: at(2),
+        });
+        const harness = yield* makeHarness(
+          { workflows: [], runs: [baseRun, otherRun], questions: [] },
+          makeDetail(baseRun, [
+            makeStep("work", "agent", "running", { threadId: "remote-1" }),
+            makeStep("onEnd", "step", "failed", { attempts: 1, detail: "first error" }),
+          ]),
+        );
+
+        yield* harness.waitForDetail((d) =>
+          d.steps.some((s) => s.name === "onEnd" && s.detail === "first error"),
+        );
+        const callsBeforeUnrelated = yield* Ref.get(harness.getCalls);
+
+        yield* Queue.offer(harness.updates, {
+          _tag: "changed",
+          runs: [{ ...otherRun, updatedAt: at(3) }],
+          removed: [],
+          questions: [],
+          closed: [],
+          changedRuns: ["other"],
+        });
+        yield* settle;
+        expect(yield* Ref.get(harness.getCalls)).toBe(callsBeforeUnrelated);
+
+        yield* Ref.set(
+          harness.currentDetail,
+          makeDetail(baseRun, [
+            makeStep("work", "agent", "running", { threadId: "remote-1" }),
+            makeStep("onEnd", "step", "failed", { attempts: 2, detail: "second error" }),
+          ]),
+        );
+        yield* Queue.offer(harness.updates, {
+          _tag: "changed",
+          runs: [],
+          removed: [],
+          questions: [],
+          closed: [],
+          changedRuns: ["r-b1"],
+        });
+
+        const updated = yield* harness.settleAndRead;
+        const onEnd = updated?.steps.find((s) => s.name === "onEnd");
+        expect(onEnd?.attempts).toBe(2);
+        expect(onEnd?.detail).toBe("second error");
+      }),
+  );
+
+  it.effect(
+    "refreshes a cancelled run without onEnd when an in-flight step overwrites cancelled with its failure",
+    () =>
+      Effect.gen(function* () {
+        const baseRun = makeRun("r-b2", {
+          progress: {
+            done: 0,
+            failed: 1,
+            step: { name: "work", kind: "step", status: "failed", startedAt: at(0, 10) },
+          },
+        });
+        const harness = yield* makeHarness(
+          { workflows: [], runs: [baseRun], questions: [] },
+          makeDetail(baseRun, [makeStep("work", "step", "failed", { detail: "cancelled" })]),
+        );
+
+        yield* harness.waitForDetail((d) =>
+          d.steps.some((s) => s.name === "work" && s.detail === "cancelled"),
+        );
+
+        yield* Ref.set(
+          harness.currentDetail,
+          makeDetail(baseRun, [makeStep("work", "step", "failed", { detail: "disk full" })]),
+        );
+        yield* Queue.offer(harness.updates, {
+          _tag: "changed",
+          runs: [],
+          removed: [],
+          questions: [],
+          closed: [],
+          changedRuns: ["r-b2"],
+        });
+
+        const updated = yield* harness.settleAndRead;
+        expect(updated?.steps.find((s) => s.name === "work")?.detail).toBe("disk full");
+      }),
+  );
+
+  it.effect(
+    "does not refetch an unlisted cancelled run without onEnd on unrelated workflow list updates",
+    () =>
+      Effect.gen(function* () {
+        const oldRun = makeRun("r-unlisted");
+        const otherRun = makeRun("other", {
+          status: "running",
+          endedAt: null,
+          updatedAt: at(2),
+        });
+        const harness = yield* makeHarness(
+          { workflows: [], runs: [otherRun], questions: [] },
+          makeDetail(oldRun, [makeStep("work", "step", "failed", { detail: "cancelled" })]),
+        );
+
+        yield* harness.waitForDetail((d) => d.run.runId === "r-unlisted");
+        const callsBefore = yield* Ref.get(harness.getCalls);
+
+        // Older server frame without `changedRuns`.
+        yield* Queue.offer(harness.updates, {
+          _tag: "changed",
+          runs: [{ ...otherRun, updatedAt: at(3) }],
+          removed: [],
+          questions: [],
+          closed: [],
+        });
+        yield* settle;
+        expect(yield* Ref.get(harness.getCalls)).toBe(callsBefore);
+
+        // Current server frame with unrelated `changedRuns`.
+        yield* Queue.offer(harness.updates, {
+          _tag: "changed",
+          runs: [{ ...otherRun, updatedAt: at(4) }],
+          removed: [],
+          questions: [],
+          closed: [],
+          changedRuns: ["other"],
+        });
+        yield* settle;
+        expect(yield* Ref.get(harness.getCalls)).toBe(callsBefore);
+
+        // Current server frame reporting a change for the unlisted run itself still refreshes.
+        yield* Ref.set(
+          harness.currentDetail,
+          makeDetail(oldRun, [makeStep("work", "step", "failed", { detail: "real error" })]),
+        );
+        yield* Queue.offer(harness.updates, {
+          _tag: "changed",
+          runs: [],
+          removed: [],
+          questions: [],
+          closed: [],
+          changedRuns: ["r-unlisted"],
+        });
+        const updated = yield* harness.settleAndRead;
+        expect(updated?.steps.find((s) => s.name === "work")?.detail).toBe("real error");
+      }),
+  );
 });

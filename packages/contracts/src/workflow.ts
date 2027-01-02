@@ -235,6 +235,11 @@ export const WorkflowRunsChange = Schema.TaggedStruct("changed", {
   closed: Schema.Array(Schema.Struct({ runId: Schema.String, name: Schema.String })),
   /** What the list leaves out now. Absent when it leaves nothing out. */
   unlisted: Schema.optional(WorkflowRunsUnlisted),
+  /**
+   * Runs that wrote changes since the last frame, including unlisted runs and step-only writes
+   * that leave `runs` summaries unchanged. Absent from servers older than this field.
+   */
+  changedRuns: Schema.optional(Schema.Array(Schema.String)),
 });
 
 /**

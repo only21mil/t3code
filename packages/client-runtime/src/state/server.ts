@@ -76,7 +76,9 @@ import { sameData } from "./sameData.ts";
 import { readWrappedThreadHistory } from "./wrappedThreadHistory.ts";
 import {
   allWorkflowRunNodes,
+  applyWorkflowLiveChanges,
   groupWorkflowRuns,
+  type WorkflowLiveChanges,
   type WorkflowRunNode,
   workflowRunIsFinal,
   workflowRunRefreshKey,
@@ -1543,23 +1545,48 @@ export function createServerEnvironmentAtoms<R, E>(
       ),
     );
   });
-  const workflowsLive = createEnvironmentSubscriptionAtomFamily(runtime, {
+  const workflowLiveWhole = new Map<EnvironmentId, number>();
+  const workflowsLiveState = createEnvironmentSubscriptionAtomFamily(runtime, {
     label: "environment-data:server:workflows:live",
     // Asks for what changed after the first list; a server older than that sends whole lists.
-    subscribe: (input: EnvironmentRpcInput<typeof WS_METHODS.workflowsSubscribe>) =>
+    subscribe: (input: EnvironmentRpcInput<typeof WS_METHODS.workflowsSubscribe>, environmentId) =>
       subscribe(WS_METHODS.workflowsSubscribe, { ...input, changes: true }).pipe(
         Stream.mapAccum(
-          (): WorkflowRunsSnapshot | undefined => undefined,
-          (snapshot, update) => {
-            const next = applyWorkflowRunsUpdate(snapshot, update);
+          (): {
+            readonly snapshot: WorkflowRunsSnapshot | undefined;
+            readonly changes: WorkflowLiveChanges | undefined;
+          } => ({ snapshot: undefined, changes: undefined }),
+          (state, update) => {
+            const snapshot = applyWorkflowRunsUpdate(state.snapshot, update);
+            const seed = state.changes ?? {
+              whole: workflowLiveWhole.get(environmentId) ?? 0,
+              runs: new Map(),
+              tracked: false,
+            };
+            const changes = applyWorkflowLiveChanges(seed, update);
+            workflowLiveWhole.set(environmentId, changes.whole);
+            const next = { snapshot, changes };
             return [next, [next]] as const;
           },
         ),
       ),
   });
-  const liveWorkflowSnapshot = (environmentId: EnvironmentId) => {
-    const live = workflowsLive({ environmentId, input: {} });
+  const workflowsLiveFamily = Atom.family((environmentId: EnvironmentId) =>
+    Atom.map(workflowsLiveState({ environmentId, input: {} }), (result) =>
+      AsyncResult.map(result, (state) => state.snapshot),
+    ).pipe(Atom.withLabel(`environment-data:server:workflows:live:${environmentId}`)),
+  );
+  const workflowsLive = (target: {
+    readonly environmentId: EnvironmentId;
+    readonly input: EnvironmentRpcInput<typeof WS_METHODS.workflowsSubscribe>;
+  }) => workflowsLiveFamily(target.environmentId);
+  const liveWorkflowState = (environmentId: EnvironmentId) => {
+    const live = workflowsLiveState({ environmentId, input: {} });
     return (get: Atom.AtomContext) => Option.getOrUndefined(AsyncResult.value(get(live)));
+  };
+  const liveWorkflowSnapshot = (environmentId: EnvironmentId) => {
+    const state = liveWorkflowState(environmentId);
+    return (get: Atom.AtomContext) => state(get)?.snapshot;
   };
   // Keyed by a JSON array of environment ids, like the compaction notice, to read them as one.
   const workflowsLiveAcross = Atom.family((environmentIdsKey: string) => {
@@ -1863,17 +1890,19 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:workflows:run",
       tag: WS_METHODS.workflowsGet,
       refreshTrigger: ({ environmentId, input }, query) => {
-        const snapshot = liveWorkflowSnapshot(environmentId);
+        const state = liveWorkflowState(environmentId);
         return Atom.make((get) => {
+          const live = state(get);
           const held = get.registry.getNodes().get(query)?.valueOption() ?? Option.none();
-          const hasRunningQueue = Option.exists(held, (result) =>
-            Option.exists(
+          const heldDetail = Option.getOrUndefined(
+            Option.flatMap(held, (result) =>
               AsyncResult.value(result as AsyncResult.AsyncResult<WorkflowRunDetail, unknown>),
-              (detail) =>
-                detail.steps.some((step) => step.kind === "queue" && step.status === "running"),
             ),
           );
-          return workflowRunRefreshKey(snapshot(get), input.runId, { hasRunningQueue });
+          return workflowRunRefreshKey(live?.snapshot, input.runId, {
+            ...(heldDetail === undefined ? {} : { heldDetail }),
+            ...(live?.changes === undefined ? {} : { changes: live.changes }),
+          });
         });
       },
       isFinal: workflowRunIsFinal,

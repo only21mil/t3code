@@ -12,6 +12,7 @@ import {
   type WorkflowRunReference,
   type WorkflowRunsAboutInput,
   type WorkflowRunsSnapshot,
+  type WorkflowRunsUpdate,
   type WorkflowRunSubject,
   type WorkflowStep,
   type WorkflowSummary,
@@ -88,21 +89,96 @@ export function readWorkflowQuestion(question: WorkflowQuestion): WorkflowQuesti
   };
 }
 
+export interface WorkflowLiveChanges {
+  /** Bumped on every whole snapshot (initial load or reconnect). */
+  readonly whole: number;
+  /** Per-run revision counters bumped when delta frames report `changedRuns`. */
+  readonly runs: ReadonlyMap<string, number>;
+  /** True once a delta frame has carried `changedRuns` from the server. */
+  readonly tracked: boolean;
+}
+
+const MAX_TRACKED_WORKFLOW_RUN_CHANGES = 512;
+
 /**
- * Refresh key from the live list: active runs watch any change; cancelled runs also watch live
- * `progress` (or the snapshot while a `queue` step runs, since `progress` omits those).
+ * Tracks which runs wrote changes on the live `workflows.subscribe` stream without unbounded
+ * memory growth. Rolling past the cap bumps `whole` once so open runs resync cleanly.
+ */
+export function applyWorkflowLiveChanges(
+  state: WorkflowLiveChanges | undefined,
+  update: WorkflowRunsUpdate,
+): WorkflowLiveChanges {
+  if (!("_tag" in update)) {
+    return {
+      whole: (state?.whole ?? 0) + 1,
+      runs: new Map(),
+      tracked: false,
+    };
+  }
+  if (update.changedRuns === undefined) {
+    return state ?? { whole: 0, runs: new Map(), tracked: false };
+  }
+  if (update.changedRuns.length === 0) {
+    return state?.tracked === true
+      ? state
+      : { whole: state?.whole ?? 0, runs: state?.runs ?? new Map(), tracked: true };
+  }
+  const next = new Map(state?.runs);
+  let whole = state?.whole ?? 0;
+  for (const runId of update.changedRuns) {
+    next.set(runId, (next.get(runId) ?? 0) + 1);
+  }
+  if (next.size > MAX_TRACKED_WORKFLOW_RUN_CHANGES) {
+    whole += 1;
+    next.clear();
+  }
+  return { whole, runs: next, tracked: true };
+}
+
+export interface WorkflowRunRefreshOptions {
+  /** Held detail from the query cache, used for unlisted runs and `queue` steps on older servers. */
+  readonly heldDetail?: WorkflowRunDetail;
+  /** Per-run change counters derived from `changedRuns` on delta frames. */
+  readonly changes?: WorkflowLiveChanges;
+}
+
+/**
+ * Refresh key from the live list: active runs watch any change; cancelled runs watch their live
+ * change counter when the server reports `changedRuns`, or `updatedAt`/`progress` (and held
+ * detail for unlisted runs or running `queue` steps) on older servers.
  */
 export function workflowRunRefreshKey(
   snapshot: WorkflowRunsSnapshot | undefined,
   runId: string,
-  options?: { readonly hasRunningQueue?: boolean },
+  options?: WorkflowRunRefreshOptions,
 ): unknown {
   const run = snapshot?.runs.find((candidate) => candidate.runId === runId);
-  if (run === undefined || run.endedAt === null) return snapshot;
+  const changes = options?.changes;
+  const whole = changes?.whole ?? 0;
+  const revision = changes?.runs.get(runId) ?? 0;
+  const tracked = changes?.tracked === true;
+
+  if (run === undefined) {
+    const held = options?.heldDetail;
+    // Older servers omit `changedRuns`: keep watching while the run is active or still has a
+    // running step, otherwise hold a stable key so unrelated list updates do not storm `workflows.get`.
+    if (!tracked && held !== undefined) {
+      if (held.run.endedAt === null) return snapshot;
+      if (held.run.status === "cancelled" && held.steps.some((step) => step.status === "running")) {
+        return snapshot;
+      }
+    }
+    return JSON.stringify([whole, revision]);
+  }
+  if (run.endedAt === null) return snapshot;
   if (run.status === "cancelled") {
-    return options?.hasRunningQueue === true
-      ? snapshot
-      : JSON.stringify([run.updatedAt, run.progress ?? null]);
+    if (
+      !tracked &&
+      options?.heldDetail?.steps.some((step) => step.kind === "queue" && step.status === "running")
+    ) {
+      return snapshot;
+    }
+    return JSON.stringify([whole, revision, run.updatedAt, run.progress ?? null]);
   }
   return run.updatedAt;
 }

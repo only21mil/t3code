@@ -1161,6 +1161,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       const snapshot = Effect.gen(function* () {
         // The runs this watcher was last sent.
         const sent = [...progressByRun.keys()];
+        const changedRuns = [...dirtyRuns];
         for (const runId of dirtyRuns) progressByRun.delete(runId);
         dirtyRuns.clear();
         const newest = yield* store.runs(undefined, "preview");
@@ -1196,6 +1197,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
         };
         return {
           whole,
+          changedRuns,
           list: {
             workflows: summaries,
             runs,
@@ -1218,7 +1220,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
         // A list with no difference is still sent: a client reads an open run's steps again on it.
         Stream.mapAccum(
           () => undefined as Sent | undefined,
-          (sent, { whole, list: next }) => {
+          (sent, { whole, changedRuns, list: next }) => {
             const now: Sent = {
               runs: new Map(next.runs.map((run) => [run.runId, JSON.stringify(run)])),
               questions: new Map(
@@ -1245,6 +1247,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
                       .filter(([key]) => !now.questions.has(key))
                       .map(([, { runId, name }]) => ({ runId, name })),
                     ...(next.unlisted === undefined ? {} : { unlisted: next.unlisted }),
+                    changedRuns,
                   };
             return [now, [update]] as const;
           },
