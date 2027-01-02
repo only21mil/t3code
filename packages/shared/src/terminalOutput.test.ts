@@ -63,6 +63,13 @@ describe("appendTerminalOutput", () => {
     ],
     ["spacing combining mark takes a column", "நிலை: FAIL\u001b[7GPASS", "நிலை: PASS"],
     ["modified emoji label status redraw", "👍🏽: FAIL\u001b[5GPASS\n", "👍🏽: PASS\n"],
+    ["narrow modified emoji label status redraw", "✌🏽: FAIL\u001b[5GPASS\n", "✌🏽: PASS\n"],
+    [
+      "NFD Korean label status redraw",
+      `${"가나".normalize("NFD")}: FAIL\u001b[7GPASS`,
+      `${"가나".normalize("NFD")}: PASS`,
+    ],
+    ["NFD Korean carriage return redraw", `${"가나".normalize("NFD")} 10%\rdone 20%`, "done 20%"],
     ["mid-line redraw with combining mark", "cafe: 10%\rcafe\u0301: 20%", "cafe\u0301: 20%"],
   ])("shows a %s the same however it is split into chunks", (_name, input, expected) => {
     expect(feed([input]).text).toBe(expected);
@@ -134,6 +141,10 @@ describe("appendTerminalOutput", () => {
     expect(feed(["waiting\rcafe", "\u0301..."]).text).toBe("cafe\u0301...");
     expect(feed(["waiting\rcafe", "\u0301."]).text).toBe("cafe\u0301.ng");
     expect(feed(["waiting\r👍", "\u{1F3FD}: 20%"]).text).toBe("👍\u{1F3FD}: 20%");
+    expect(feed(["waiting\r✌", "\u{1F3FD}: FAIL\u001b[5GPASS\n"]).text).toBe("✌\u{1F3FD}: PASS\n");
+    expect(feed(["a运\r✌\u{1F3FD}"]).text).toBe("✌\u{1F3FD} ");
+    expect(feed(["a运\r✌", "\u{1F3FD}"]).text).toBe("✌\u{1F3FD} ");
+    expect(feed(["👍X\u001b[2G", "\u{1F3FD}"]).text).toBe("👍\u{1F3FD}X");
     expect(feed(["运行: FAIL\u001b[7Ge", "\u0301"]).text).toBe("运行: e\u0301AIL");
     expect(feed(["运行: FAIL\u001b[7G⚠", "\uFE0F"]).text).toBe("运行: ⚠\uFE0FAIL");
     expect(feed(["\u001b[K", "\u0301"]).text).toBe(feed(["\u001b[K\u0301"]).text);
@@ -191,6 +202,11 @@ describe("terminalOutputPlainText", () => {
     expect(terminalOutputPlainText("🚀 ready\rX\n")).toBe("X  ready\n");
     expect(terminalOutputPlainText("நிலை: FAIL\u001b[7GPASS")).toBe("நிலை: PASS");
     expect(terminalOutputPlainText("👍🏽: FAIL\u001b[5GPASS\n")).toBe("👍🏽: PASS\n");
+    expect(terminalOutputPlainText("✌🏽: FAIL\u001b[5GPASS\n")).toBe("✌🏽: PASS\n");
+    expect(terminalOutputPlainText(`${"가나".normalize("NFD")}: FAIL\u001b[7GPASS`)).toBe(
+      `${"가나".normalize("NFD")}: PASS`,
+    );
+    expect(terminalOutputPlainText(`${"가나".normalize("NFD")} 10%\rdone 20%`)).toBe("done 20%");
   });
 });
 

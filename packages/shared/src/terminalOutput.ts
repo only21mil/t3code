@@ -54,7 +54,9 @@ const TAB_WIDTH = 8;
  * later tabs moving the cursor. */
 const REDRAWN = `${ESC}[K`;
 const ZERO_WIDTH =
-  /[\p{Nonspacing_Mark}\p{Enclosing_Mark}\p{Default_Ignorable_Code_Point}\p{Emoji_Modifier}]/u;
+  /[\p{Nonspacing_Mark}\p{Enclosing_Mark}\p{Default_Ignorable_Code_Point}\p{Emoji_Modifier}\u1160-\u11ff\ud7b0-\ud7ff]/u;
+const EMOJI_MODIFIER = /\p{Emoji_Modifier}/u;
+const EMOJI_MODIFIER_BASE = /^\p{Emoji_Modifier_Base}/u;
 // Redraws re-measure the same glyphs on every overwrite; cache non-ASCII lookups.
 const nonAsciiWidths = new Map<number, number>();
 
@@ -147,7 +149,21 @@ function foldLine(raw: string, linePen: Pen) {
         if (width === 0) {
           if (column > 0 && column <= characters.length) {
             const target = characters[column - 1] === "" ? column - 2 : column - 1;
-            if (target >= 0) characters[target] += character;
+            if (target >= 0) {
+              characters[target] += character;
+              // Narrow emoji bases (e.g. ✌) become two columns once a skin-tone modifier attaches.
+              if (
+                target === column - 1 &&
+                characters[column] !== "" &&
+                EMOJI_MODIFIER.test(character) &&
+                EMOJI_MODIFIER_BASE.test(characters[target]!)
+              ) {
+                clearWideHalf(column);
+                characters[column] = "";
+                styles[column] = styles[target]!;
+                column += 1;
+              }
+            }
           }
           continue;
         }

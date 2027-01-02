@@ -81,5 +81,19 @@ describe("applyCommandOutputFrame", () => {
       running: true,
     });
     expect(emojiView.output.text).toBe("👍\u{1F3FD}: PASS\n");
+
+    let narrowEmojiView = applyCommandOutputFrame(EMPTY_COMMAND_OUTPUT, {
+      kind: "replace",
+      text: "waiting\r✌",
+      truncated: false,
+      running: true,
+    });
+    narrowEmojiView = applyCommandOutputFrame(narrowEmojiView, {
+      kind: "append",
+      text: "\u{1F3FD}: FAIL\u001b[5GPASS\n",
+      truncated: false,
+      running: true,
+    });
+    expect(narrowEmojiView.output.text).toBe("✌\u{1F3FD}: PASS\n");
   });
 });
