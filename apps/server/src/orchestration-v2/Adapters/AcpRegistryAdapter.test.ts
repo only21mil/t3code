@@ -41,8 +41,12 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
+import * as Sink from "effect/Sink";
+import * as Stdio from "effect/Stdio";
+import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as AcpClient from "effect-acp/client";
 import type * as EffectAcpSchema from "effect-acp/compat";
 
 import * as DocumentText from "../../provider/DocumentText.ts";
@@ -2541,29 +2545,207 @@ describe("AcpRegistryAdapter", () => {
   );
 
   it.effect(
-    "fails a fresh registry v2 session on running then idle end_turn error without a user echo while ignoring stale idle",
+    "keeps a crossing background wake inside turn 2 until turn 2's user echo and idle arrive",
     () =>
       Effect.gen(function* () {
+        let promptOrdinal = 0;
         const reg = yield* openRegistryHarness({
           runtime: {
-            onPrompt: (_p, _o, ctrl) =>
-              emit(
+            onPrompt: (_p, _o, ctrl) => {
+              const ordinal = ++promptOrdinal;
+              if (ordinal === 1) {
+                return emit(ctrl, ...claudeAccept(1), u.chunk("turn 1"), u.idle("end_turn")).pipe(
+                  Effect.as(END_TURN),
+                );
+              }
+              return emit(
                 ctrl,
-                u.idle("end_turn"),
                 u.state("running"),
-                u.idle("end_turn", { error: { code: -32603, message: "boom" } }),
-              ).pipe(
-                Effect.as({
-                  stopReason: "end_turn",
-                  error: { code: -32603, message: "boom" },
-                }),
-              ),
+                u.chunk("background finished\n"),
+                u.idle("end_turn"),
+                u.user("user-2", "second prompt"),
+                u.state("running"),
+                u.chunk("real answer"),
+                u.idle("end_turn"),
+              ).pipe(Effect.as(END_TURN));
+            },
           },
         });
-        const { terminal } = yield* reg.thread.turn("test prompt");
-        assert.equal(terminal.status, "failed");
-        assert.equal(terminal.failure?.code, "-32603");
-        assert.equal(terminal.failure?.message, "boom");
+        const first = yield* reg.thread.turn("first prompt");
+        assert.equal(first.terminal.status, "completed");
+
+        const second = yield* reg.thread.turn("second prompt", {
+          runOrdinal: 2,
+          providerTurnOrdinal: 2,
+        });
+        assert.equal(second.terminal.status, "completed");
+        assert.equal(reg.offers.length, 0);
+        const turn2AssistantText = reg.harness
+          .eventsOf("message.updated")
+          .filter((event) => event.message.role === "assistant" && event.message.text !== "turn 1")
+          .at(-1)?.message.text;
+        assert.equal(turn2AssistantText, "background finished\nreal answer");
+      }).pipe(Effect.provide(layerTest)),
+  );
+
+  const openRealClientRegistryHarness = Effect.fn("openRealClientRegistryHarness")(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const cwd = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-acp-reg-real-" });
+    const instanceId = ProviderInstanceId.make("acp-registry-real-test");
+    const threadId = ThreadId.make("thread-acp-registry-real-test");
+    const settings = yield* decodeRegistrySettings({ agentId: "claude-acp" });
+    const encoder = new TextEncoder();
+    const decoder = new TextDecoder();
+    const toClient = yield* Queue.unbounded<Uint8Array>();
+    const fromClient = yield* Queue.unbounded<Record<string, unknown>>();
+    const promptReturned = yield* Deferred.make<void>();
+    const sendWire = (message: Record<string, unknown>) =>
+      Queue.offer(toClient, encoder.encode(`${JSON.stringify(message)}\n`)).pipe(Effect.asVoid);
+    const sendUpdate = (update: Record<string, unknown>) =>
+      sendWire({
+        jsonrpc: "2.0",
+        method: "session/update",
+        params: { sessionId: ROOT, update },
+      });
+    const sendPromptAck = (id: unknown) =>
+      sendWire({
+        jsonrpc: "2.0",
+        id,
+        result: { messageId: `user-${String(id)}` },
+      });
+    const acp = yield* AcpClient.make(
+      Stdio.make({
+        args: Effect.succeed([]),
+        stdin: Stream.fromQueue(toClient),
+        stdout: () =>
+          Sink.forEach((chunk: string | Uint8Array) => {
+            const text = typeof chunk === "string" ? chunk : decoder.decode(chunk);
+            return Effect.forEach(
+              text.split("\n").filter(Boolean),
+              (line) => Queue.offer(fromClient, JSON.parse(line) as Record<string, unknown>),
+              { discard: true },
+            );
+          }),
+        stderr: () => Sink.drain,
+      }),
+    );
+    const adapter = yield* makeAcpRegistryAdapter({
+      selfInvocation: yield* resolveSelfInvocation(),
+      instanceId,
+      settings,
+      environment: {},
+      continuationRequests: { offer: () => Effect.void },
+      makeRuntime: (runtimeInput) =>
+        Effect.gen(function* () {
+          const fake = yield* makeFakeAcpRuntime({
+            sessionId: ROOT,
+            initializeResult: CLAUDE_V2_INIT,
+          });
+          const attached = fake.attach(runtimeInput);
+          return {
+            ...attached,
+            handleSessionUpdate: (handler) => acp.handleSessionUpdate(handler),
+            prompt: (payload, promptOptions) =>
+              Effect.gen(function* () {
+                if (promptOptions?.dispatched !== undefined) {
+                  yield* Deferred.succeed(promptOptions.dispatched, undefined);
+                }
+                return yield* acp.agent
+                  .prompt({
+                    sessionId: ROOT,
+                    ...payload,
+                  })
+                  .pipe(Effect.tap(() => Deferred.succeed(promptReturned, undefined)));
+              }),
+          };
+        }),
+    }).pipe(Effect.provide(AcpRegistryRuntimeCoordinator.layer));
+    const harness = yield* AdapterHarness.open(adapter, {
+      threadId,
+      providerSessionId: ProviderSessionId.make("session-acp-registry-real-test"),
+      modelSelection: { instanceId, model: "default" },
+      runtimeMode: "approval-required",
+      cwd,
+    });
+    const thread = yield* harness.ensureThread();
+    const takeRequest = () => Queue.take(fromClient);
+    return { thread, takeRequest, sendUpdate, sendPromptAck, promptReturned };
+  });
+
+  it.effect(
+    "fails a fresh registry v2 session through the real client when prompt ack is followed only by an idle end_turn error",
+    () =>
+      Effect.gen(function* () {
+        const reg = yield* openRealClientRegistryHarness();
+        const appContext = [
+          {
+            key: "mcp_app_item-1",
+            text: "Retry this context after idle failure.",
+            updatedAt: "2026-11-23T14:02:17.000Z",
+          },
+        ];
+        const firstTurn = yield* reg.thread.startTurn("first prompt", { appContext });
+        const firstReq = yield* reg.takeRequest();
+        yield* reg.sendPromptAck(firstReq.id);
+        yield* reg.sendUpdate(u.idle("end_turn", { error: { code: -32603, message: "boom" } }));
+        const firstTerminal = yield* firstTurn.awaitTerminal();
+        assert.equal(firstTerminal.status, "failed");
+        assert.equal(firstTerminal.failure?.code, "-32603");
+        assert.equal(firstTerminal.failure?.message, "boom");
+
+        const retryTurn = yield* reg.thread.startTurn("retry prompt", {
+          appContext,
+          runOrdinal: 2,
+          providerTurnOrdinal: 2,
+        });
+        const retryReq = yield* reg.takeRequest();
+        assert.include(JSON.stringify(retryReq.params), "Retry this context after idle failure.");
+        yield* reg.sendPromptAck(retryReq.id);
+        yield* reg.sendUpdate(u.user("user-2", "retry prompt"));
+        yield* reg.sendUpdate(u.state("running"));
+        yield* reg.sendUpdate(u.idle("end_turn"));
+        assert.equal((yield* retryTurn.awaitTerminal()).status, "completed");
+      }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect(
+    "ignores a stale idle end_turn through the real client and retries appContext after the real idle error",
+    () =>
+      Effect.gen(function* () {
+        const reg = yield* openRealClientRegistryHarness();
+        const appContext = [
+          {
+            key: "mcp_app_item-1",
+            text: "Keep retrying this context.",
+            updatedAt: "2026-11-23T14:02:17.000Z",
+          },
+        ];
+        const firstTurn = yield* reg.thread.startTurn("first prompt", { appContext });
+        const firstReq = yield* reg.takeRequest();
+        yield* reg.sendUpdate(u.idle("end_turn"));
+        yield* reg.sendPromptAck(firstReq.id);
+        yield* Deferred.await(reg.promptReturned);
+        // Let followPrompt's Effect.tap and Effect.flatMap run before the real idle error arrives.
+        for (let i = 0; i < 10; i++) yield* Effect.yieldNow;
+        yield* reg.sendUpdate(u.state("running"));
+        yield* reg.sendUpdate(u.idle("end_turn", { error: { code: -32603, message: "boom" } }));
+        const firstTerminal = yield* firstTurn.awaitTerminal();
+        assert.equal(firstTerminal.status, "failed");
+        assert.equal(firstTerminal.failure?.code, "-32603");
+        assert.equal(firstTerminal.failure?.message, "boom");
+
+        const retryTurn = yield* reg.thread.startTurn("retry prompt", {
+          appContext,
+          runOrdinal: 2,
+          providerTurnOrdinal: 2,
+        });
+        const retryReq = yield* reg.takeRequest();
+        assert.include(JSON.stringify(retryReq.params), "Keep retrying this context.");
+        yield* reg.sendPromptAck(retryReq.id);
+        yield* reg.sendUpdate(u.user("user-2", "retry prompt"));
+        yield* reg.sendUpdate(u.state("running"));
+        yield* reg.sendUpdate(u.idle("end_turn"));
+        assert.equal((yield* retryTurn.awaitTerminal()).status, "completed");
       }).pipe(Effect.provide(layerTest)),
   );
 

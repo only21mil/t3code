@@ -2164,6 +2164,35 @@ interface PendingPromptSteer {
   released: boolean;
 }
 
+interface PendingAcpPromptDelivery {
+  readonly promptParts: {
+    readonly sentInstructions: AcpDeliveredInstructions;
+    readonly compactionMarker: symbol | undefined;
+  } | null;
+  readonly appContext?:
+    | {
+        readonly entries: ReadonlyArray<AcpAppContextEntry>;
+        readonly offered: ReadonlyMap<string, string> | undefined;
+        readonly before: ReadonlyMap<string, string> | undefined;
+        readonly compactionMarker: symbol | undefined;
+        readonly sequence: number;
+      }
+    | undefined;
+  readonly compactSession: AcpAdapterFlavor["compactSession"];
+}
+
+function acpPromptOutcomeLanded(outcome: {
+  readonly stopReason?: EffectAcpSchema.StopReason | null | undefined;
+  readonly error?: EffectAcpSchema.PromptResponse["error"];
+}): boolean {
+  return (
+    outcome.error == null &&
+    (outcome.stopReason === "end_turn" ||
+      outcome.stopReason === "max_tokens" ||
+      outcome.stopReason === "max_turn_requests")
+  );
+}
+
 interface ActiveAcpTurn {
   readonly input: ProviderAdapter.ProviderAdapterTurnInput;
   readonly providerTurnId: OrchestrationV2ProviderTurn["id"];
@@ -2259,6 +2288,8 @@ interface ActiveAcpTurn {
   toolsBeforePrompt: number;
   /** What the opening prompt carried, until the agent rejects that prompt. */
   openingInstructions: AcpDeliveredInstructions | undefined;
+  /** Deliveries awaiting the accepted ACP v2 idle outcome. */
+  readonly pendingPromptDeliveries: Array<PendingAcpPromptDelivery>;
   /** The turn already resent a prompt after a resumable outcome failure. */
   outcomeResumed: boolean;
   /** Clock millis just before `session/prompt` was handed to the runtime. */
@@ -8328,6 +8359,109 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             : makeProviderFailure({ message, code: stopReason, class: "provider_error" });
         };
 
+        const commitAcpAppContext = Effect.fnUntraced(function* (input: {
+          readonly context: ActiveAcpTurn;
+          readonly entries: ReadonlyArray<AcpAppContextEntry>;
+          readonly compactionMarker: symbol | undefined;
+          readonly sequence: number;
+        }) {
+          if (input.entries.length === 0) return;
+          if (
+            (yield* Ref.get(compactionMarkers)).get(input.context.nativeThreadId) !==
+            input.compactionMarker
+          ) {
+            return;
+          }
+          const freshEntries = input.entries.filter(
+            (entry) =>
+              (input.context.appContextCommittedSequence.get(entry.key) ?? 0) < input.sequence,
+          );
+          if (freshEntries.length === 0) return;
+          for (const entry of freshEntries) {
+            input.context.appContextCommittedSequence.set(entry.key, input.sequence);
+          }
+          yield* Ref.update(deliveredAppContext, (current) => {
+            const updated = new Map(current);
+            updated.set(
+              input.context.nativeThreadId,
+              mergeAcpAppContext(current.get(input.context.nativeThreadId), freshEntries),
+            );
+            return updated;
+          });
+        });
+
+        const rollbackOfferedAppContext = (
+          context: ActiveAcpTurn,
+          appContext: PendingAcpPromptDelivery["appContext"],
+        ) => {
+          if (
+            appContext?.offered !== undefined &&
+            context.appContextOffered === appContext.offered
+          ) {
+            context.appContextOffered = appContext.before;
+          }
+        };
+
+        const applyPromptDelivery = Effect.fnUntraced(function* (
+          context: ActiveAcpTurn,
+          delivery: PendingAcpPromptDelivery,
+          outcome: {
+            readonly stopReason?: EffectAcpSchema.StopReason | null | undefined;
+            readonly error?: EffectAcpSchema.PromptResponse["error"];
+          },
+        ) {
+          // Record delivery only for this runtime: a replacement can reuse the session id.
+          // A cancelled prompt may not have landed, refusals discard it, and errors need a retry.
+          // Native compaction sends no prompt, and the compacted session needs the notes.
+          if (delivery.compactSession !== undefined) {
+            yield* markSessionCompacted(context.nativeThreadId);
+          } else if (acpPromptOutcomeLanded(outcome)) {
+            const promptParts = delivery.promptParts;
+            confirmInstructions(promptParts?.sentInstructions);
+            if (
+              !context.interrupted &&
+              !(context.finalized && context.finalizedStatus !== "completed")
+            ) {
+              if (delivery.appContext !== undefined) {
+                yield* commitAcpAppContext({
+                  context,
+                  entries: delivery.appContext.entries,
+                  compactionMarker: delivery.appContext.compactionMarker,
+                  sequence: delivery.appContext.sequence,
+                });
+              }
+            } else {
+              rollbackOfferedAppContext(context, delivery.appContext);
+            }
+            const remindedAfterCompaction = yield* Ref.modify(
+              compactionMarkers,
+              (current): [boolean, Map<string, symbol>] => {
+                const observedMarker = promptParts?.compactionMarker;
+                if (
+                  promptParts?.sentInstructions.instructions === undefined ||
+                  observedMarker === undefined ||
+                  current.get(context.nativeThreadId) !== observedMarker
+                )
+                  return [false, current];
+                const updated = new Map(current);
+                updated.delete(context.nativeThreadId);
+                return [true, updated];
+              },
+            );
+            // The settled turn's closing snapshot still counted the instructions as lost.
+            if (
+              remindedAfterCompaction &&
+              context.finalized &&
+              (yield* Ref.get(activeTurn))?.finalized !== false
+            ) {
+              yield* publishProviderThreadState(context.nativeThreadId, null);
+            }
+          } else {
+            if (delivery.promptParts !== null) yield* rejectOpeningInstructions(context);
+            rollbackOfferedAppContext(context, delivery.appContext);
+          }
+        });
+
         const settleIdleWork = Effect.fnUntraced(function* (
           context: ActiveAcpTurn,
         ): Effect.fn.Return<void> {
@@ -8350,6 +8484,15 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           if (context.workAccepted && work.usage != null) {
             context.promptUsage = addAcpUsage(context.promptUsage, work.usage);
             agentWork = { ...work, usage: null };
+          }
+          const deliveryOutcome = context.interrupted
+            ? { stopReason: "cancelled" as const, error: null }
+            : { stopReason: work.stopReason, error: work.error };
+          const pendingDeliveries = context.pendingPromptDeliveries.splice(0);
+          for (const delivery of acpPromptOutcomeLanded(deliveryOutcome)
+            ? pendingDeliveries
+            : pendingDeliveries.reverse()) {
+            yield* applyPromptDelivery(context, delivery, deliveryOutcome);
           }
           const failure = context.interrupted
             ? undefined
@@ -8610,14 +8753,6 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             if (update.sessionUpdate === "state_update") {
               agentWork = update;
               agentBackgroundWork = update.background ?? null;
-              if (
-                context !== null &&
-                !context.finalized &&
-                update.state === "running" &&
-                (yield* Deferred.isDone(context.promptDispatched))
-              ) {
-                context.workAccepted = true;
-              }
               // An open turn publishes the roster when it completes.
               yield* refreshSettledBackgroundRoster(notification.sessionId);
             }
@@ -8636,6 +8771,15 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               update.sessionUpdate === "state_update" &&
               update.state === "idle"
             ) {
+              if (
+                !context.finalized &&
+                !context.interrupted &&
+                !context.workAccepted &&
+                (yield* Deferred.isDone(context.promptWireSettled)) &&
+                stopReasonFailure(update.stopReason, update.error) !== undefined
+              ) {
+                context.workAccepted = true;
+              }
               yield* settleIdleWork(context);
             } else if (
               context === null &&
@@ -12690,37 +12834,6 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             }),
           );
 
-        const commitAcpAppContext = Effect.fnUntraced(function* (input: {
-          readonly context: ActiveAcpTurn;
-          readonly entries: ReadonlyArray<AcpAppContextEntry>;
-          readonly compactionMarker: symbol | undefined;
-          readonly sequence: number;
-        }) {
-          if (input.entries.length === 0) return;
-          if (
-            (yield* Ref.get(compactionMarkers)).get(input.context.nativeThreadId) !==
-            input.compactionMarker
-          ) {
-            return;
-          }
-          const freshEntries = input.entries.filter(
-            (entry) =>
-              (input.context.appContextCommittedSequence.get(entry.key) ?? 0) < input.sequence,
-          );
-          if (freshEntries.length === 0) return;
-          for (const entry of freshEntries) {
-            input.context.appContextCommittedSequence.set(entry.key, input.sequence);
-          }
-          yield* Ref.update(deliveredAppContext, (current) => {
-            const updated = new Map(current);
-            updated.set(
-              input.context.nativeThreadId,
-              mergeAcpAppContext(current.get(input.context.nativeThreadId), freshEntries),
-            );
-            return updated;
-          });
-        });
-
         /** Whether the turn may end on a blank answer: words are optional, or work goes on. */
         const allowsBlankReply = Effect.fnUntraced(function* (
           context: ActiveAcpTurn,
@@ -12775,13 +12888,17 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           const sequence = ++context.promptSequence;
           context.toolsBeforePrompt = context.tools.size;
           const superseded = () => context.promptSequence !== sequence;
-          const rollbackOfferedAppContext = () => {
-            if (
-              settle.appContext?.offered !== undefined &&
-              context.appContextOffered === settle.appContext.offered
-            ) {
-              context.appContextOffered = settle.appContext.before;
-            }
+          const delivery: PendingAcpPromptDelivery = {
+            promptParts: settle.promptParts,
+            appContext: settle.appContext,
+            compactSession: settle.compactSession,
+          };
+          if (followsAgentWorkState) {
+            context.pendingPromptDeliveries.push(delivery);
+          }
+          const removePendingDelivery = () => {
+            const index = context.pendingPromptDeliveries.indexOf(delivery);
+            if (index !== -1) context.pendingPromptDeliveries.splice(index, 1);
           };
           return Effect.acquireUseRelease(
             Effect.sync(() => {
@@ -12814,62 +12931,34 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               runRuntimeCallbackAtGeneration(
                 settle.generation,
                 Effect.gen(function* () {
-                  // Record delivery only for this runtime: a replacement can reuse the session id.
-                  // A cancelled prompt may not have landed, refusals discard it, and errors need a retry.
-                  // Native compaction sends no prompt, and the compacted session needs the notes.
-                  if (settle.compactSession !== undefined) {
-                    yield* markSessionCompacted(context.nativeThreadId);
-                  } else if (
-                    result.error == null &&
-                    (result.stopReason === "end_turn" ||
-                      result.stopReason === "max_tokens" ||
-                      result.stopReason === "max_turn_requests")
-                  ) {
-                    const promptParts = settle.promptParts;
-                    confirmInstructions(promptParts?.sentInstructions);
+                  if (followsAgentWorkState) {
+                    if (settle.compactSession !== undefined) {
+                      removePendingDelivery();
+                      yield* markSessionCompacted(context.nativeThreadId);
+                      return;
+                    }
                     if (
+                      !context.finalized &&
                       !context.interrupted &&
-                      !(context.finalized && context.finalizedStatus !== "completed")
+                      !context.workAccepted &&
+                      !superseded() &&
+                      stopReasonFailure(result.stopReason, result.error) !== undefined
                     ) {
-                      if (settle.appContext !== undefined) {
-                        yield* commitAcpAppContext({
-                          context,
-                          entries: settle.appContext.entries,
-                          compactionMarker: settle.appContext.compactionMarker,
-                          sequence: settle.appContext.sequence,
-                        });
-                      }
-                    } else {
-                      rollbackOfferedAppContext();
+                      context.workAccepted = true;
+                      agentWork = {
+                        sessionUpdate: "state_update",
+                        state: "idle",
+                        stopReason: result.stopReason,
+                        ...(result.usage === undefined ? {} : { usage: result.usage }),
+                        ...(result.error === undefined ? {} : { error: result.error }),
+                        ...(result._meta === undefined ? {} : { _meta: result._meta }),
+                      };
+                      yield* settleIdleWork(context);
                     }
-                    const remindedAfterCompaction = yield* Ref.modify(
-                      compactionMarkers,
-                      (current): [boolean, Map<string, symbol>] => {
-                        const observedMarker = promptParts?.compactionMarker;
-                        if (
-                          promptParts?.sentInstructions.instructions === undefined ||
-                          observedMarker === undefined ||
-                          current.get(context.nativeThreadId) !== observedMarker
-                        )
-                          return [false, current];
-                        const updated = new Map(current);
-                        updated.delete(context.nativeThreadId);
-                        return [true, updated];
-                      },
-                    );
-                    // The settled turn's closing snapshot still counted the instructions as lost.
-                    if (
-                      remindedAfterCompaction &&
-                      context.finalized &&
-                      (yield* Ref.get(activeTurn))?.finalized !== false
-                    ) {
-                      yield* publishProviderThreadState(context.nativeThreadId, null);
-                    }
-                  } else {
-                    if (settle.promptParts !== null) yield* rejectOpeningInstructions(context);
-                    rollbackOfferedAppContext();
+                    return;
                   }
-                  if (context.finalized || followsAgentWorkState || superseded()) return;
+                  yield* applyPromptDelivery(context, delivery, result);
+                  if (context.finalized || superseded()) return;
                   yield* cancelUnsettledReplyVerification(context);
                   const hasRunningCommands = Effect.gen(function* () {
                     return (
@@ -13059,7 +13148,8 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               runRuntimeCallbackAtGeneration(
                 settle.generation,
                 Effect.gen(function* () {
-                  rollbackOfferedAppContext();
+                  removePendingDelivery();
+                  rollbackOfferedAppContext(context, delivery.appContext);
                   if (context.finalized || superseded()) return;
                   const error = Cause.findError(cause);
                   // Native close rejects prompts cancelled before insertion with -32800.
@@ -13410,6 +13500,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               promptSequence: 0,
               toolsBeforePrompt: 0,
               openingInstructions: promptParts?.sentInstructions,
+              pendingPromptDeliveries: [],
               outcomeResumed: false,
               promptSentAt: null,
               promptStarted,
