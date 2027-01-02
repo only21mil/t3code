@@ -365,19 +365,17 @@ export function evaluatePullRequestWatch(
     const gateGrew = gateNames.some((name) => !told.includes(name));
     // Other checks still pending when required ones passed are owed one wake when all settle.
     // Only those are owed, so later advisory churn never wakes. One turned required is gate news.
-    const owed =
-      !gateFailed && told.length > 0
-        ? [
-            ...new Set(
-              checks.flatMap((check) => {
-                if (check.required === true) return [];
-                if (owedChecks.includes(check.name)) return [check.name];
-                const run = workflowRunOf(check.url);
-                return run !== null && owedChecks.includes(`${run}/`) ? [`${run}/`] : [];
-              }),
-            ),
-          ]
-        : [];
+    const optionalKeys =
+      !gateFailed && told.length > 0 && owedChecks.length > 0
+        ? new Set(
+            checks.flatMap((check) => {
+              if (check.required === true) return [];
+              const run = workflowRunOf(check.url);
+              return run === null ? [check.name] : [check.name, `${run}/`];
+            }),
+          )
+        : null;
+    const owed = optionalKeys ? owedChecks.filter((key) => optionalKeys.has(key)) : [];
     const settled =
       failed.length === 0 &&
       awaitingApproval.length === 0 &&

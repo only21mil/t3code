@@ -804,6 +804,57 @@ describe("evaluatePullRequestWatch", () => {
     assert.deepEqual(settledRun.changes, [{ kind: "checks-passed", count: 2, required: false }]);
     assert.deepEqual(settledRun.next.owedChecks, []);
     assert.deepEqual(evaluatePullRequestWatch(settledRun.next, finishedJob, noRemarks).changes, []);
+
+    // A queued workflow sharing a name with a running job keeps its run URL when that job finishes first.
+    const colliding = detail({
+      checks: [
+        required("build", "success"),
+        { ...check("lint", "pending"), url: `${run(101)}/job/1` },
+        { ...check("lint", "pending"), url: run(202) },
+      ],
+    });
+    const earlyColliding = evaluatePullRequestWatch(watch(), colliding, noRemarks);
+    assert.deepEqual(earlyColliding.changes, [{ kind: "checks-passed", count: 1, required: true }]);
+    assert.deepEqual(earlyColliding.next.owedChecks, ["lint", `${run(202)}/`]);
+
+    const jobDoneQueued = detail({
+      checks: [
+        required("build", "success"),
+        { ...check("lint", "success"), url: `${run(101)}/job/1` },
+        { ...check("lint", "pending"), url: run(202) },
+      ],
+    });
+    const stillQueued = evaluatePullRequestWatch(earlyColliding.next, jobDoneQueued, noRemarks);
+    assert.deepEqual(stillQueued.changes, []);
+    assert.deepEqual(stillQueued.next.owedChecks, ["lint", `${run(202)}/`]);
+
+    const bothRenamed = detail({
+      checks: [
+        required("build", "success"),
+        { ...check("CI / lint", "success"), url: `${run(101)}/job/1` },
+        { ...check("lint / lint", "pending"), url: `${run(202)}/job/2` },
+      ],
+    });
+    const renamedRunning = evaluatePullRequestWatch(stillQueued.next, bothRenamed, noRemarks);
+    assert.deepEqual(renamedRunning.changes, []);
+    assert.deepEqual(renamedRunning.next.owedChecks, [`${run(202)}/`]);
+
+    const bothPassed = detail({
+      checks: [
+        required("build", "success"),
+        { ...check("CI / lint", "success"), url: `${run(101)}/job/1` },
+        { ...check("lint / lint", "success"), url: `${run(202)}/job/2` },
+      ],
+    });
+    const collidingSettled = evaluatePullRequestWatch(renamedRunning.next, bothPassed, noRemarks);
+    assert.deepEqual(collidingSettled.changes, [
+      { kind: "checks-passed", count: 3, required: false },
+    ]);
+    assert.deepEqual(collidingSettled.next.owedChecks, []);
+    assert.deepEqual(
+      evaluatePullRequestWatch(collidingSettled.next, bothPassed, noRemarks).changes,
+      [],
+    );
   });
 
   const checkNotice = (report: ReturnType<typeof evaluate>) =>
