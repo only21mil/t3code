@@ -649,9 +649,14 @@ export function PullRequestDetailPanel({
     setCodeIntentKey(pullRequestKey);
   };
   // Each tab restores the condensed state its own scrolling left behind.
-  const [condensedByTab, setCondensedByTab] = useState<
-    Partial<Record<PullRequestDetailTab, boolean>>
-  >(() => condensedByScopeKey.get(tabScopeKey) ?? {});
+  const [condensedState, setCondensedState] = useState<{
+    readonly key: string;
+    readonly byTab: Partial<Record<PullRequestDetailTab, boolean>>;
+  }>(() => ({ key: tabScopeKey, byTab: condensedByScopeKey.get(tabScopeKey) ?? {} }));
+  const condensedByTab =
+    condensedState.key === tabScopeKey
+      ? condensedState.byTab
+      : (condensedByScopeKey.get(tabScopeKey) ?? {});
   const condensed = condensedByTab[tab] ?? false;
   const scrollerByTab = useRef<Partial<Record<PullRequestDetailTab, HTMLElement | null>>>({});
   // Fresh ref callbacks would detach and reattach every scroller on each render.
@@ -2389,7 +2394,7 @@ export function PullRequestDetailPanel({
           if (next === previous) return;
           const nextByTab = { ...condensedByTab, [tab]: next };
           condensedByScopeKey.set(tabScopeKey, nextByTab);
-          setCondensedByTab(nextByTab);
+          setCondensedState({ key: tabScopeKey, byTab: nextByTab });
         }}
       >
         {detailQuery.error && !detail ? (

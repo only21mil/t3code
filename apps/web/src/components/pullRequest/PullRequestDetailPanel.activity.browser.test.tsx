@@ -308,3 +308,87 @@ it("keeps an open comment editor mounted with its unsaved draft when backgroundi
   await expect.element(screen.getByRole("heading", { name: "Pull request #2" })).toBeVisible();
   await expect.element(screen.getByText("Original comment body")).not.toBeInTheDocument();
 });
+
+it("resets header condensed state when reused for a different PR without changing the React key", async () => {
+  harness.activityCalls = [];
+  harness.detailAtoms.clear();
+  harness.activityAtoms.clear();
+  harness.command.mockReset();
+
+  const longBody = Array.from({ length: 80 }, (_, index) => `Summary line ${index + 1}`).join(
+    "\n\n",
+  );
+  harness.detailAtoms.set(
+    11,
+    Atom.make<AsyncResult.AsyncResult<PullRequestDetail, unknown>>(
+      AsyncResult.success({ ...makeDetail(11), body: longBody }),
+    ),
+  );
+  harness.detailAtoms.set(
+    12,
+    Atom.make<AsyncResult.AsyncResult<PullRequestDetail, unknown>>(
+      AsyncResult.success({ ...makeDetail(12), body: longBody }),
+    ),
+  );
+
+  const renderSizedPanel = (number: number) => (
+    <div style={{ height: 420, display: "flex", flexDirection: "column" }}>
+      {renderPanel(number, false)}
+    </div>
+  );
+
+  await using screen = await render(renderSizedPanel(11));
+  const heading11 = screen.getByRole("heading", { name: "Pull request #11" });
+  await expect.element(heading11).toBeVisible();
+
+  const scroller = screen.container.querySelector<HTMLElement>(
+    "[data-pull-request-summary-scroll]",
+  );
+  expect(scroller).not.toBeNull();
+  await expect.element(screen.getByText("Summary line 80")).toBeInTheDocument();
+  scroller!.style.height = "200px";
+  scroller!.style.overflowY = "auto";
+  await expect.poll(() => scroller!.scrollHeight).toBeGreaterThan(scroller!.clientHeight + 300);
+  let scrollCount = 0;
+  scroller!.addEventListener("scroll", () => {
+    scrollCount += 1;
+  });
+  await act(() => {
+    scroller!.scrollTop = 600;
+    scroller!.dispatchEvent(new Event("scroll", { bubbles: false }));
+  });
+  await expect
+    .poll(() =>
+      screen.container
+        .querySelector<HTMLElement>("h1")
+        ?.closest("[data-workspace-scroll-swap]")
+        ?.hasAttribute("inert"),
+    )
+    .toBe(true);
+  // Let the scroll compensation's programmatic scrollTop event finish on PR #11.
+  await expect.poll(() => scrollCount).toBeGreaterThanOrEqual(2);
+
+  await screen.rerender(renderSizedPanel(12));
+  await expect
+    .poll(() => screen.container.querySelector<HTMLElement>("h1")?.textContent)
+    .toContain("Pull request #12");
+  expect(
+    screen.container
+      .querySelector<HTMLElement>("h1")
+      ?.closest("[data-workspace-scroll-swap]")
+      ?.hasAttribute("inert"),
+  ).toBe(false);
+  await expect.element(screen.getByRole("heading", { name: "Pull request #12" })).toBeVisible();
+
+  // Switching back to PR #11 restores its saved condensed state.
+  await screen.rerender(renderSizedPanel(11));
+  await expect
+    .poll(() => screen.container.querySelector<HTMLElement>("h1")?.textContent)
+    .toContain("Pull request #11");
+  expect(
+    screen.container
+      .querySelector<HTMLElement>("h1")
+      ?.closest("[data-workspace-scroll-swap]")
+      ?.hasAttribute("inert"),
+  ).toBe(true);
+});
