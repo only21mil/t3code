@@ -13,6 +13,7 @@ import {
   INLINE_CODE_FILE_LINK_REGEX,
   inlineCodeFileLinkRegexFor,
   isInlineCodeFileLink,
+  isTableDelimiter,
   markdownLinkDestinationScanner,
   maskMultilineCodeSpans,
   normalizeMarkdownLinkDestination,
@@ -1168,6 +1169,73 @@ function mediaMarkdown(alt: string, destination: string, kind: "image" | "link")
   return `${kind === "image" ? "!" : ""}[${escapedAlt}](<${destination}>)`;
 }
 
+function tableRowContext(rawLine: string): { readonly scope: string; readonly content: string } {
+  const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
+  let pos = 0;
+  let quotes = 0;
+  let indent = 0;
+  while (pos < line.length) {
+    let spaces = 0;
+    while (pos < line.length && (line[pos] === " " || line[pos] === "\t")) {
+      spaces += line[pos] === "\t" ? 4 - ((indent + spaces) % 4) : 1;
+      pos += 1;
+    }
+    if (line[pos] === ">") {
+      quotes += 1;
+      indent = 0;
+      pos += 1;
+      if (line[pos] === " ") pos += 1;
+      continue;
+    }
+    indent += spaces;
+    const marker = /^(?:[-+*]|\d{1,9}[.)])([ \t]+)/.exec(line.slice(pos));
+    if (marker !== null && spaces < 4) {
+      let markerCols = 0;
+      for (const ch of marker[0]) {
+        markerCols += ch === "\t" ? 4 - ((indent + markerCols) % 4) : 1;
+      }
+      indent += markerCols;
+      pos += marker[0].length;
+      continue;
+    }
+    break;
+  }
+  return { scope: `${quotes}:${indent}`, content: line.slice(pos).trimEnd() };
+}
+
+function collectTableLineStarts(scan: string): Set<number> {
+  const tableStarts = new Set<number>();
+  let prev: { readonly start: number; readonly scope: string; readonly content: string } | null =
+    null;
+  let tableScope: string | null = null;
+  let expectedNextStart = 0;
+  visitMarkdownLines(scan, (line, start, code, boundary) => {
+    if (start !== expectedNextStart) {
+      prev = null;
+      tableScope = null;
+    }
+    expectedNextStart = start + line.length + 1;
+    if (code || boundary === "around") {
+      prev = null;
+      tableScope = null;
+      return;
+    }
+    const { scope, content } = tableRowContext(line);
+    if (prev !== null && prev.scope === scope && isTableDelimiter(prev.content, content)) {
+      tableStarts.add(prev.start);
+      tableStarts.add(start);
+      tableScope = scope;
+      prev = null;
+    } else if (tableScope !== null && tableScope === scope && content.includes("|")) {
+      tableStarts.add(start);
+    } else {
+      tableScope = null;
+      prev = content.includes("|") ? { start, scope, content } : null;
+    }
+  });
+  return tableStarts;
+}
+
 /**
  * Rewrites image destinations using `replacements`
  * (e.g. substituting local host paths in lists/tables/blockquotes with signed server asset URLs),
@@ -1186,7 +1254,12 @@ export function rewriteInlineMarkdownImageUrls(
   const definitions = markdown.includes("]:")
     ? collectReferenceDefinitions(scan.split(/\r?\n/))
     : new Map<string, string>();
-  const rewriteLine = (line: string, source: string, inContainer: boolean) => {
+  let tableLines: Set<number> | undefined;
+  const isTableLine = (lineStart: number) => {
+    tableLines ??= collectTableLineStarts(scan);
+    return tableLines.has(lineStart);
+  };
+  const rewriteLine = (line: string, source: string, inContainer: boolean, lineStart: number) => {
     if (videos?.size) {
       // The same URL can also have a standalone player at the end of this line.
       const inline =
@@ -1233,7 +1306,11 @@ export function rewriteInlineMarkdownImageUrls(
               out += parsed.angled ? destination : `<${destination}>`;
               cursor = parsed.destEnd;
             } else {
-              const escapedAlt = parsed.image.alt.replace(/[\\[\]|]/g, "\\$&");
+              const escapePipe = parsed.image.alt.includes("|") && isTableLine(lineStart);
+              const escapedAlt = parsed.image.alt.replace(
+                escapePipe ? /[\\[\]|]/g : /[\\[\]]/g,
+                "\\$&",
+              );
               out += source.slice(cursor, parsed.start);
               out += `![${escapedAlt}](<${destination}>)`;
               cursor = parsed.end;
@@ -1265,7 +1342,7 @@ export function rewriteInlineMarkdownImageUrls(
   visitMarkdownLines(scan, (line, start, code, _boundary, containerLine) => {
     if (code || (!line.includes("![") && !/<img\b/i.test(line))) return;
     const source = scan === markdown ? line : markdown.slice(start, start + line.length);
-    const rewritten = rewriteLine(line, source, containerLine !== undefined);
+    const rewritten = rewriteLine(line, source, containerLine !== undefined, start);
     if (rewritten === source) return;
     out += markdown.slice(cursor, start) + rewritten;
     cursor = start + line.length;

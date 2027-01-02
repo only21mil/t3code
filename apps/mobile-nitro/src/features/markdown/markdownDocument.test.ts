@@ -548,28 +548,88 @@ describe("inline markdown image extraction and rewriting", () => {
       `| ![a\\|b](<${escaped}>) |`,
     );
 
-    // Reference replacement escapes the destination and protects pipes/brackets in alt text
-    // while keeping literal ampersands intact (Android renders image alt text verbatim).
+    // Reference replacement escapes the destination and protects pipes/brackets only in table
+    // rows, preserving literal pipes in lists/paragraphs and literal ampersands everywhere
+    // (Android renders non-table image alt text verbatim).
     expect(
       rewriteInlineMarkdownImageUrls(
-        "| ![a|b][img] | ![c&d][img] | ![e\\|f][img] |\n\n[img]: ./img.png",
+        "| A | B | C |\n| --- | --- | --- |\n| ![a|b][img] | ![c&d][img] | ![e\\|f][img] |\n\n[img]: ./img.png",
         replacements,
       ),
     ).toBe(
-      `| ![a\\|b](<${escaped}>) | ![c&d](<${escaped}>) | ![e\\|f](<${escaped}>) |\n\n[img]: ./img.png`,
+      `| A | B | C |\n| --- | --- | --- |\n| ![a\\|b](<${escaped}>) | ![c&d](<${escaped}>) | ![e\\|f](<${escaped}>) |\n\n[img]: ./img.png`,
     );
     expect(
       rewriteInlineMarkdownImageUrls(
-        "| ![R&D][img] |\n\n[img]: ./img.png",
+        "\n| ![a\\|b][img] |\n| --- |\n| ok |\n\n[img]: ./img.png",
         new Map([["./img.png", "https://host/signed"]]),
       ),
-    ).toBe("| ![R&D](<https://host/signed>) |\n\n[img]: ./img.png");
+    ).toBe("\n| ![a\\|b](<https://host/signed>) |\n| --- |\n| ok |\n\n[img]: ./img.png");
+    expect(
+      rewriteInlineMarkdownImageUrls(
+        "> | Col |\n> | --- |\n> | ![a\\|b][img] |\n\n[img]: ./img.png",
+        new Map([["./img.png", "https://host/signed"]]),
+      ),
+    ).toBe("> | Col |\n> | --- |\n> | ![a\\|b](<https://host/signed>) |\n\n[img]: ./img.png");
+    expect(
+      rewriteInlineMarkdownImageUrls(
+        "| ![R&D][img] |\n| --- |\n| ![a\\|b][img] |\n\n[img]: ./img.png",
+        new Map([["./img.png", "https://host/signed"]]),
+      ),
+    ).toBe(
+      "| ![R&D](<https://host/signed>) |\n| --- |\n| ![a\\|b](<https://host/signed>) |\n\n[img]: ./img.png",
+    );
+
+    // Non-table reference images preserve literal pipes while still escaping destinations.
+    expect(
+      rewriteInlineMarkdownImageUrls(
+        "- ![A|B][img]\n\n[img]: ./img.png",
+        new Map([["./img.png", "https://host/signed"]]),
+      ),
+    ).toBe("- ![A|B](<https://host/signed>)\n\n[img]: ./img.png");
+    expect(rewriteInlineMarkdownImageUrls("- ![A|B][img]\n\n[img]: ./img.png", replacements)).toBe(
+      `- ![A|B](<${escaped}>)\n\n[img]: ./img.png`,
+    );
+    expect(
+      rewriteInlineMarkdownImageUrls(
+        "- ![A|B][img] | note\n\n[img]: ./img.png",
+        new Map([["./img.png", "https://host/signed"]]),
+      ),
+    ).toBe("- ![A|B](<https://host/signed>) | note\n\n[img]: ./img.png");
     expect(
       rewriteInlineMarkdownImageUrls(
         "| ![a|b][img] |\n\n[img]: ./img.png",
         new Map([["./img.png", "https://host/signed"]]),
       ),
-    ).toBe("| ![a\\|b](<https://host/signed>) |\n\n[img]: ./img.png");
+    ).toBe("| ![a|b](<https://host/signed>) |\n\n[img]: ./img.png");
+    expect(
+      rewriteInlineMarkdownImageUrls(
+        "- ![A|B][img]\n\n| Col |\n| --- |\n| ![C\\|D][img] |\n\n[img]: ./img.png",
+        new Map([["./img.png", "https://host/signed"]]),
+      ),
+    ).toBe(
+      "- ![A|B](<https://host/signed>)\n\n| Col |\n| --- |\n| ![C\\|D](<https://host/signed>) |\n\n[img]: ./img.png",
+    );
+    expect(
+      rewriteInlineMarkdownImageUrls(
+        "| Col |\n| --- |\n| val |\n- ![A|B][img]\n\n[img]: ./img.png",
+        new Map([["./img.png", "https://host/signed"]]),
+      ),
+    ).toBe("| Col |\n| --- |\n| val |\n- ![A|B](<https://host/signed>)\n\n[img]: ./img.png");
+    expect(
+      rewriteInlineMarkdownImageUrls(
+        "- ![A\\|B][img]\n\n[img]: ./img.png",
+        new Map([["./img.png", "https://host/signed"]]),
+      ),
+    ).toBe("- ![A|B](<https://host/signed>)\n\n[img]: ./img.png");
+    expect(
+      rewriteInlineMarkdownImageUrls(
+        "- ![A|B][img]\r\n\r\n| Col |\r\n| --- |\r\n| ![C\\|D][img] |\r\n\r\n[img]: ./img.png",
+        new Map([["./img.png", "https://host/signed"]]),
+      ),
+    ).toBe(
+      "- ![A|B](<https://host/signed>)\r\n\r\n| Col |\r\n| --- |\r\n| ![C\\|D](<https://host/signed>) |\r\n\r\n[img]: ./img.png",
+    );
   });
 });
 
