@@ -1,5 +1,8 @@
 import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
-import type { PullRequestReviewThread } from "@t3tools/contracts/pullRequest";
+import type {
+  PullRequestReviewThread,
+  PullRequestThreadCommentsResult,
+} from "@t3tools/contracts/pullRequest";
 import { expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 
@@ -187,4 +190,178 @@ it("keeps a reply typed while the previous one was sending", async () => {
   expect(onReply.mock.calls).toEqual([["First"], ["Second"]]);
   expect(savedReplies()).toEqual([]);
   await expect.element(reply()).not.toBeInTheDocument();
+});
+
+it("keeps the last page cursor open when a reply finishes before a terminal read", async () => {
+  const reads: Array<(page: PullRequestThreadCommentsResult | null) => void> = [];
+  const onLoadMore = vi.fn(
+    () => new Promise<PullRequestThreadCommentsResult | null>((resolve) => reads.push(resolve)),
+  );
+  const onReply = vi.fn(async () => true);
+  await using screen = await render(
+    <ReviewThreadCard
+      thread={{
+        ...thread,
+        id: "stale-terminal-read",
+        commentCount: 11,
+        nextCommentsCursor: "after-10",
+      }}
+      workspaceRoot="/workspace"
+      canReply
+      canResolve={false}
+      canReact={false}
+      environmentId={EnvironmentId.make("environment")}
+      reference={{ projectId: ProjectId.make("project"), repository: "owner/repo", number: 1 }}
+      completionScope={null}
+      pending={false}
+      onReply={onReply}
+      onLoadMore={onLoadMore}
+      canEditComment={() => false}
+      onEditComment={async () => false}
+      onToggleResolved={() => {}}
+      onReacted={() => {}}
+    />,
+  );
+  const loadMore = () => screen.getByRole("button", { name: "Load more comments" });
+  await loadMore().click();
+  expect(onLoadMore.mock.calls).toEqual([["after-10"]]);
+
+  await screen.getByRole("button", { name: "Reply", exact: true }).click();
+  await screen.getByRole("textbox", { name: "Reply to this conversation" }).fill("Reply 12");
+  await userEvent.keyboard("{Control>}{Enter}{/Control}");
+  expect(onReply).toHaveBeenCalledExactlyOnceWith("Reply 12");
+  // Wait for the reply command to settle before resolving the stale terminal read.
+  await expect
+    .element(screen.getByRole("textbox", { name: "Reply to this conversation" }))
+    .not.toBeInTheDocument();
+
+  await act(() =>
+    reads[0]?.({
+      comments: [
+        {
+          id: "comment-11",
+          author: { login: "reviewer", name: null, avatarUrl: null },
+          body: "Comment 11",
+          createdAt: "2026-09-01T00:01:00Z",
+          url: null,
+        },
+      ],
+      nextCursor: null,
+    }),
+  );
+  await expect.element(screen.getByText("Comment 11")).toBeInTheDocument();
+  await expect.element(loadMore()).toBeInTheDocument();
+
+  await loadMore().click();
+  expect(onLoadMore.mock.calls).toEqual([["after-10"], ["after-10"]]);
+  await act(() =>
+    reads[1]?.({
+      comments: [
+        {
+          id: "comment-11",
+          author: { login: "reviewer", name: null, avatarUrl: null },
+          body: "Comment 11",
+          createdAt: "2026-09-01T00:01:00Z",
+          url: null,
+        },
+        {
+          id: "comment-12",
+          author: { login: "reviewer", name: null, avatarUrl: null },
+          body: "Reply 12",
+          createdAt: "2026-09-01T00:02:00Z",
+          url: null,
+        },
+      ],
+      nextCursor: null,
+    }),
+  );
+  await expect.element(screen.getByText("Reply 12")).toBeInTheDocument();
+  await expect.element(loadMore()).not.toBeInTheDocument();
+});
+
+it("reopens the terminal page cursor instead of restarting from the first page", async () => {
+  const onLoadMore = vi
+    .fn<(_cursor: string) => Promise<PullRequestThreadCommentsResult | null>>()
+    .mockResolvedValueOnce({
+      comments: [
+        {
+          id: "comment-110",
+          author: { login: "reviewer", name: null, avatarUrl: null },
+          body: "Comment 110",
+          createdAt: "2026-09-01T00:10:00Z",
+          url: null,
+        },
+      ],
+      nextCursor: "after-110",
+    })
+    .mockResolvedValueOnce({
+      comments: [
+        {
+          id: "comment-111",
+          author: { login: "reviewer", name: null, avatarUrl: null },
+          body: "Comment 111",
+          createdAt: "2026-09-01T00:11:00Z",
+          url: null,
+        },
+      ],
+      nextCursor: null,
+    })
+    .mockResolvedValueOnce({
+      comments: [
+        {
+          id: "comment-111",
+          author: { login: "reviewer", name: null, avatarUrl: null },
+          body: "Comment 111",
+          createdAt: "2026-09-01T00:11:00Z",
+          url: null,
+        },
+        {
+          id: "comment-112",
+          author: { login: "reviewer", name: null, avatarUrl: null },
+          body: "Reply 112",
+          createdAt: "2026-09-01T00:12:00Z",
+          url: null,
+        },
+      ],
+      nextCursor: null,
+    });
+  const onReply = vi.fn(async () => true);
+  await using screen = await render(
+    <ReviewThreadCard
+      thread={{
+        ...thread,
+        id: "reopen-terminal-cursor",
+        commentCount: 111,
+        nextCommentsCursor: "after-10",
+      }}
+      workspaceRoot="/workspace"
+      canReply
+      canResolve={false}
+      canReact={false}
+      environmentId={EnvironmentId.make("environment")}
+      reference={{ projectId: ProjectId.make("project"), repository: "owner/repo", number: 1 }}
+      completionScope={null}
+      pending={false}
+      onReply={onReply}
+      onLoadMore={onLoadMore}
+      canEditComment={() => false}
+      onEditComment={async () => false}
+      onToggleResolved={() => {}}
+      onReacted={() => {}}
+    />,
+  );
+  const loadMore = () => screen.getByRole("button", { name: "Load more comments" });
+  await loadMore().click();
+  await loadMore().click();
+  await expect.element(loadMore()).not.toBeInTheDocument();
+
+  await screen.getByRole("button", { name: "Reply", exact: true }).click();
+  await screen.getByRole("textbox", { name: "Reply to this conversation" }).fill("Reply 112");
+  await userEvent.keyboard("{Control>}{Enter}{/Control}");
+  await expect.element(loadMore()).toBeInTheDocument();
+
+  await loadMore().click();
+  expect(onLoadMore.mock.calls).toEqual([["after-10"], ["after-110"], ["after-110"]]);
+  await expect.element(screen.getByText("Reply 112")).toBeInTheDocument();
+  await expect.element(loadMore()).not.toBeInTheDocument();
 });

@@ -88,7 +88,10 @@ function Discussion({ params }: { params: PullRequestParams & { readonly discuss
     support: detail.data?.capabilities ?? null,
   });
   const [extra, setExtra] = useState<readonly PullRequestThreadComment[]>([]);
-  const [cursor, setCursor] = useState<string | null | undefined>();
+  const [pagination, setPagination] = useState<{
+    readonly cursor: string | null | undefined;
+    readonly lastCursor: string | null;
+  }>({ cursor: undefined, lastCursor: null });
   const [busy, setBusy] = useState(false);
   const pending = useRef(false);
   const [error, setError] = useState<string | null>(null);
@@ -101,7 +104,7 @@ function Discussion({ params }: { params: PullRequestParams & { readonly discuss
     if (!extraEdited.current) return;
     extraEdited.current = false;
     setExtra([]);
-    setCursor(undefined);
+    setPagination({ cursor: undefined, lastCursor: null });
   });
   const operation = async (run: () => Promise<AtomCommandResult<unknown, unknown> | undefined>) => {
     if (pending.current) return;
@@ -133,8 +136,10 @@ function Discussion({ params }: { params: PullRequestParams & { readonly discuss
       store.update((draft) => (draft.comment === submitted ? { ...draft, comment: "" } : draft));
       void store.flush();
       setNotice(gt`Reply posted.`);
-      // Replies return no comment and refresh only the first page, so reopen an exhausted cursor.
-      setCursor((current) => (current === null ? undefined : current));
+      // Replies return no comment and refresh only the first page, so reopen the last page.
+      setPagination((current) =>
+        current.cursor === null ? { ...current, cursor: current.lastCursor ?? undefined } : current,
+      );
       refresh();
       return response;
     });
@@ -148,17 +153,19 @@ function Discussion({ params }: { params: PullRequestParams & { readonly discuss
       if (AsyncResult.isSuccess(response)) refresh();
       return response;
     });
-  const nextCursor = cursor === undefined ? thread?.nextCommentsCursor : cursor;
+  const nextCursor =
+    pagination.cursor === undefined ? thread?.nextCommentsCursor : pagination.cursor;
   const more = () =>
     operation(async () => {
       if (!thread || !nextCursor) return undefined;
+      const requestedCursor = nextCursor;
       const response = await loadMore({
         ...target,
-        input: { ...target.input, threadId: thread.id, cursor: nextCursor },
+        input: { ...target.input, threadId: thread.id, cursor: requestedCursor },
       });
       if (AsyncResult.isFailure(response)) return response;
       setExtra((comments) => [...comments, ...response.value.comments]);
-      setCursor(response.value.nextCursor);
+      setPagination({ cursor: response.value.nextCursor, lastCursor: requestedCursor });
       return response;
     });
   const comments = [
