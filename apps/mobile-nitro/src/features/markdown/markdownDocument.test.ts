@@ -548,15 +548,22 @@ describe("inline markdown image extraction and rewriting", () => {
       `| ![a\\|b](<${escaped}>) |`,
     );
 
-    // Reference replacement escapes both destination and alt text (matching HTML <img> rewriting).
+    // Reference replacement escapes the destination and protects pipes/brackets in alt text
+    // while keeping literal ampersands intact (Android renders image alt text verbatim).
     expect(
       rewriteInlineMarkdownImageUrls(
         "| ![a|b][img] | ![c&d][img] | ![e\\|f][img] |\n\n[img]: ./img.png",
         replacements,
       ),
     ).toBe(
-      `| ![a\\|b](<${escaped}>) | ![c\\&d](<${escaped}>) | ![e\\|f](<${escaped}>) |\n\n[img]: ./img.png`,
+      `| ![a\\|b](<${escaped}>) | ![c&d](<${escaped}>) | ![e\\|f](<${escaped}>) |\n\n[img]: ./img.png`,
     );
+    expect(
+      rewriteInlineMarkdownImageUrls(
+        "| ![R&D][img] |\n\n[img]: ./img.png",
+        new Map([["./img.png", "https://host/signed"]]),
+      ),
+    ).toBe("| ![R&D](<https://host/signed>) |\n\n[img]: ./img.png");
     expect(
       rewriteInlineMarkdownImageUrls(
         "| ![a|b][img] |\n\n[img]: ./img.png",

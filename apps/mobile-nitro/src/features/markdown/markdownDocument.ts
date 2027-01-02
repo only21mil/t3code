@@ -1233,8 +1233,9 @@ export function rewriteInlineMarkdownImageUrls(
               out += parsed.angled ? destination : `<${destination}>`;
               cursor = parsed.destEnd;
             } else {
+              const escapedAlt = parsed.image.alt.replace(/[\\[\]|]/g, "\\$&");
               out += source.slice(cursor, parsed.start);
-              out += mediaMarkdown(parsed.image.alt, destination, "image");
+              out += `![${escapedAlt}](<${destination}>)`;
               cursor = parsed.end;
             }
           }
