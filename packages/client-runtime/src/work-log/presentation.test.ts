@@ -259,6 +259,47 @@ describe("resolveWorkEntryToolPresentation", () => {
     ]);
     expect(group.summary).toBe("Did not watch 1 pull request");
   });
+  it("reports zero when unlink_pull_requests matches no pull requests", () => {
+    const unlinkBatch = (output: Record<string, unknown>) =>
+      resolveWorkEntryToolPresentation({
+        label: "mcp__t3-code__unlink_pull_requests",
+        toolLifecycleStatus: "completed",
+        toolData: {
+          input: { threadId: "thread-1", states: ["merged"] },
+          output: compactDynamicToolOutput(output, "unlink_pull_requests"),
+        },
+      })?.displayName;
+    expect(unlinkBatch({ unlinked: [], unlinkedCount: 0, remaining: 1 })).toBe(
+      "Unlinked 0 pull requests",
+    );
+    expect(
+      unlinkBatch({
+        unlinked: [
+          {
+            host: "github.com",
+            repository: "pingdotgg/t3code",
+            state: "merged",
+            numbers: [12, 14],
+          },
+        ],
+        unlinkedCount: 2,
+        remaining: 0,
+      }),
+    ).toBe("Unlinked pull requests by state");
+    expect(
+      resolveWorkEntryToolPresentation({
+        label: "mcp__t3-code__unlink_pull_request",
+        toolLifecycleStatus: "completed",
+        toolData: {
+          input: { url: "https://github.com/pingdotgg/t3code/pull/12" },
+          output: compactDynamicToolOutput(
+            { host: "github.com", repository: "pingdotgg/t3code", number: 12, wasLinked: true },
+            "unlink_pull_request",
+          ),
+        },
+      })?.displayName,
+    ).toBe("Unlinked PR #12");
+  });
   it.each(["mcp__t3-code__preview_click", "T3-code.preview_click"])(
     "recognizes browser tool names across providers: %s",
     (label) => {
