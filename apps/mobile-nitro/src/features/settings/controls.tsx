@@ -175,7 +175,7 @@ export function ChoiceRow(props: {
   return props.disabled === true ? body : <Pressable onPress={props.onPress}>{body}</Pressable>;
 }
 
-/** A row with a switch. `null` reads as mixed or unknown. */
+/** A row with a switch. `null` disables it while the value is unknown; use `ScopedToggleRow` for mixed scopes. */
 export function ToggleRow(props: {
   readonly icon?: string;
   readonly title: string;
@@ -220,10 +220,12 @@ export function ScopedToggleRow(props: {
   readonly icon?: string;
   readonly title: string;
   /**
-   * What the setting is for, in one line; the state's own note replaces it. Longer text belongs in
-   * the section's footer.
+   * What the setting is for; the state's own note replaces it. Longer text belongs in the
+   * section's footer unless `oneLine` is false.
    */
   readonly description?: string;
+  /** Keeps the description to one line while there is no state note (default true). */
+  readonly oneLine?: boolean;
   readonly state: ScopedSwitch;
   /**
    * `state` already has the new value. The row keeps its look, ignores taps, and swaps its icon for
@@ -244,7 +246,7 @@ export function ScopedToggleRow(props: {
       busy={slow}
       title={title}
       {...(description === undefined ? {} : { description })}
-      oneLine
+      oneLine={state.note !== null || props.oneLine !== false}
       trailing={
         <View layout={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
           {details === null ? null : (

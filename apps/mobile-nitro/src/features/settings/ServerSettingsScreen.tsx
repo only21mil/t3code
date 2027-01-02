@@ -37,7 +37,7 @@ import {
   MIN_SIDEBAR_AUTO_SETTLE_AFTER_DAYS,
 } from "@t3tools/contracts/settings";
 import { msg, part, plural, type Msg } from "gt-i18n";
-import { type ReactNode, useState } from "react";
+import { useState } from "react";
 import { useNavigation, useRoute } from "nitro-ui-navigation";
 import type { StackNavigationProp } from "nitro-ui-navigation";
 import { Text, View } from "nitro-ui-renderer";
@@ -58,7 +58,6 @@ import {
   ScopedToggleRow,
   SETTINGS_SECTION_GAP,
   SettingsPage,
-  ToggleRow,
   ValueRow,
 } from "./controls.tsx";
 import { type SettingsTarget, SettingsFilterBar } from "./EnvironmentPicker.tsx";
@@ -69,7 +68,7 @@ import { DatabaseStorageNotice } from "./DatabaseStorageNotice.tsx";
 import { saveEnvironmentSetting, saveSettings } from "./settingsWrites.ts";
 import { SettingSwitch } from "./SettingSwitch.tsx";
 import { SourceControlWritingSections } from "./SourceControlWriting.tsx";
-import { useScopedSettingsTargets } from "./useScopedSettingsTargets.ts";
+import { type ScopedSettings, useScopedSettingsTargets } from "./useScopedSettingsTargets.ts";
 import { SourceControlProviderList } from "./SourceControlProviderList.tsx";
 import { IssueTrackerList } from "./IssueTrackerList.tsx";
 import { SaveTextsOnLeave, useWorktreeTexts } from "./useWorktreeTexts.ts";
@@ -464,17 +463,6 @@ export function ServerSettingsScreen() {
       />
     );
   };
-
-  const toggle = (key: BooleanSettingKey, title: string, description: string) => (
-    <ToggleRow
-      title={title}
-      description={description}
-      note={availability([key]).note}
-      value={uniform(key)}
-      disabled={disabledFor(key)}
-      onChange={(value) => void write({ [key]: value } as ServerSettingsPatch)}
-    />
-  );
 
   const switchRow = (
     setting: BooleanSettingKey,
@@ -925,8 +913,8 @@ export function ServerSettingsScreen() {
 
         {page === "maintenance" ? (
           <MaintenanceSections
+            page={settingsPage}
             projectSelected={projectSelected}
-            toggle={toggle}
             onOpenEnvironment={(environmentId) => navigation.push("Environment", { environmentId })}
             targets={selectedTargets}
           />
@@ -939,16 +927,9 @@ export function ServerSettingsScreen() {
 const footerOf = (footer: string | undefined) => (footer === undefined ? {} : { footer });
 
 function MaintenanceSections(props: {
+  readonly page: ScopedSettings;
   readonly projectSelected: boolean;
   readonly targets: ReadonlyArray<SettingsTarget>;
-  readonly toggle: (
-    key:
-      | "enableProviderUpdateChecks"
-      | "continueThreadsAfterServerUpdate"
-      | "keepAwakeWhileAgentsWork",
-    title: string,
-    description: string,
-  ) => ReactNode;
   readonly onOpenEnvironment: (environmentId: SettingsTarget["environmentId"]) => void;
 }) {
   const m = useMessages();
@@ -981,30 +962,39 @@ function MaintenanceSections(props: {
           ))}
         </GroupedSection>
       )}
-      <GroupedSection title={m(msg("Updates"))}>
-        {props.toggle(
-          "enableProviderUpdateChecks",
-          m(msg("Check provider updates")),
-          m(
+      <GroupedSection separated title={m(msg("Updates"))}>
+        <SettingSwitch
+          page={props.page}
+          setting="enableProviderUpdateChecks"
+          icon="arrow.clockwise"
+          title={m(msg("Check provider updates"))}
+          description={m(
             msg(
               "Check installed provider CLIs for newer versions and fetch model catalog updates. When off, new models may not appear.",
             ),
-          ),
-        )}
-        {props.toggle(
-          "continueThreadsAfterServerUpdate",
-          m(msg("Continue after restart")),
-          m(msg("Resume interrupted threads after an update or restart.")),
-        )}
-        {props.toggle(
-          "keepAwakeWhileAgentsWork",
-          m(msg("Keep awake while agents work")),
-          m(
+          )}
+          oneLine={false}
+        />
+        <SettingSwitch
+          page={props.page}
+          setting="continueThreadsAfterServerUpdate"
+          icon="arrow.uturn.forward"
+          title={m(msg("Continue after restart"))}
+          description={m(msg("Resume interrupted threads after an update or restart."))}
+          oneLine={false}
+        />
+        <SettingSwitch
+          page={props.page}
+          setting="keepAwakeWhileAgentsWork"
+          icon="bolt.circle"
+          title={m(msg("Keep awake while agents work"))}
+          description={m(
             msg(
               "Stop the computer from sleeping while agents work. Closing a laptop lid still sleeps it.",
             ),
-          ),
-        )}
+          )}
+          oneLine={false}
+        />
       </GroupedSection>
       {feedback.map((entry) => (
         <AgentFeedbackSection

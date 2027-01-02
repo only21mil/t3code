@@ -147,12 +147,25 @@ vi.mock("./components/SettingsSwitchRow", () => ({
 vi.mock("../../components/ui/ScopedSwitchRow", () => ({
   ScopedSwitchRow: (props: {
     label: string;
-    state: { disabled: boolean; value: boolean };
+    oneLine?: boolean;
+    saving: boolean;
+    state: {
+      value: boolean;
+      mixed: boolean;
+      disabled: boolean;
+      note: string | null;
+      details: string | null;
+    };
     onChange: (on: boolean) => void;
   }) => (
     <button
       role="switch"
-      disabled={props.state.disabled}
+      aria-checked={props.state.value}
+      data-mixed={String(props.state.mixed)}
+      data-note={props.state.note ?? ""}
+      data-details={props.state.details ?? ""}
+      data-one-line={String(props.oneLine ?? true)}
+      disabled={props.state.disabled || props.saving}
       onClick={() => props.onChange(!props.state.value)}
     >
       {props.label}
@@ -196,6 +209,7 @@ vi.mock("./settings-environment-filter", () => ({
 }));
 
 import {
+  SettingsEnvironmentMaintenanceRouteScreen,
   SettingsThreadsRouteScreen,
   SettingsWorktreesRouteScreen,
 } from "./SettingsServerControlsRouteScreen";
@@ -213,6 +227,7 @@ function environment(environmentId: string, label: string) {
         sidebarAutoSettleOnMerge: false,
       },
       environment: {
+        platform: { os: "darwin", arch: "arm64", machine: "laptop" },
         capabilities: { projectSettingsOverrides: true, threadAutoSettlement: true },
       },
     },
@@ -370,6 +385,99 @@ describe("SettingsServerControlsRouteScreen", () => {
     expect(mocks.updateSettings).toHaveBeenCalledWith({
       environmentId: "remote",
       input: { patch: { revokeCodexMcpToolApprovals: [schedule] } },
+    });
+  });
+
+  it("keeps Maintenance switches interactive when environments disagree and writes all writable targets", async () => {
+    const local = environment("local", "Local");
+    const remote = environment("remote", "Remote");
+    local.serverConfig.settings.enableProviderUpdateChecks = true;
+    local.serverConfig.settings.continueThreadsAfterServerUpdate = true;
+    local.serverConfig.settings.keepAwakeWhileAgentsWork = true;
+    remote.serverConfig.settings.enableProviderUpdateChecks = false;
+    remote.serverConfig.settings.continueThreadsAfterServerUpdate = false;
+    remote.serverConfig.settings.keepAwakeWhileAgentsWork = false;
+    mocks.targets = [local, remote];
+
+    act(() => root.render(<SettingsEnvironmentMaintenanceRouteScreen />));
+
+    const switches = [...container.querySelectorAll<HTMLButtonElement>('[role="switch"]')];
+    expect(switches.map((button) => button.textContent)).toEqual([
+      "Check provider updates",
+      "Continue after restart",
+      "Keep awake while agents work",
+    ]);
+    for (const button of switches) {
+      expect(button.disabled).toBe(false);
+      expect(button.getAttribute("aria-checked")).toBe("false");
+      expect(button.dataset.mixed).toBe("true");
+      expect(button.dataset.note).toBe("Mixed · off on Remote");
+      expect(button.dataset.details).toBe("Local: On\nRemote: Off");
+      expect(button.dataset.oneLine).toBe("false");
+    }
+
+    const keepAwake = switches.find(
+      (button) => button.textContent === "Keep awake while agents work",
+    )!;
+    await act(async () => keepAwake.click());
+
+    expect(mocks.updateSettings).toHaveBeenCalledTimes(2);
+    expect(mocks.updateSettings).toHaveBeenCalledWith({
+      environmentId: "local",
+      input: { patch: { keepAwakeWhileAgentsWork: true } },
+    });
+    expect(mocks.updateSettings).toHaveBeenCalledWith({
+      environmentId: "remote",
+      input: { patch: { keepAwakeWhileAgentsWork: true } },
+    });
+  });
+
+  it("handles mixed project checkouts for Continue after restart and skips read-only environments", async () => {
+    const local = environment("local", "Local");
+    const remote = environment("remote", "Remote");
+    local.serverConfig.settings.projectSettingsOverrides = {
+      [ProjectId.make("project")]: { continueThreadsAfterServerUpdate: true },
+      [ProjectId.make("second-checkout")]: { continueThreadsAfterServerUpdate: false },
+    };
+    remote.serverConfig.settings.projectSettingsOverrides = {
+      [ProjectId.make("project")]: { continueThreadsAfterServerUpdate: false },
+      [ProjectId.make("second-checkout")]: { continueThreadsAfterServerUpdate: false },
+    };
+    mocks.targets = [local, remote];
+    mocks.readOnly = new Set(["remote"]);
+    mocks.projectSelected = true;
+
+    act(() => root.render(<SettingsEnvironmentMaintenanceRouteScreen />));
+
+    const byLabel = (label: string) =>
+      [...container.querySelectorAll<HTMLButtonElement>('[role="switch"]')].find(
+        (button) => button.textContent === label,
+      )!;
+
+    expect(byLabel("Check provider updates").disabled).toBe(true);
+    expect(byLabel("Check provider updates").dataset.note).toBe("Select All projects to change");
+    expect(byLabel("Keep awake while agents work").disabled).toBe(true);
+    expect(byLabel("Keep awake while agents work").dataset.note).toBe(
+      "Select All projects to change",
+    );
+
+    const continueAfterRestart = byLabel("Continue after restart");
+    expect(continueAfterRestart.disabled).toBe(false);
+    expect(continueAfterRestart.dataset.mixed).toBe("true");
+    expect(continueAfterRestart.dataset.note).toBe("Mixed · off on second-checkout · Local");
+
+    await act(async () => continueAfterRestart.click());
+
+    expect(mocks.updateSettings).toHaveBeenCalledExactlyOnceWith({
+      environmentId: "local",
+      input: {
+        patch: {
+          projectSettingsOverrides: {
+            project: { continueThreadsAfterServerUpdate: true },
+            "second-checkout": { continueThreadsAfterServerUpdate: true },
+          },
+        },
+      },
     });
   });
 });

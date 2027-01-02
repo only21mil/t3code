@@ -13,7 +13,10 @@ type BooleanSettingKey = {
 
 /** One setting of a settings page, for everything the Settings filter selects. */
 export function SettingSwitch(
-  props: Pick<ComponentProps<typeof ScopedSwitchRow>, "icon" | "label" | "description"> & {
+  props: Pick<
+    ComponentProps<typeof ScopedSwitchRow>,
+    "icon" | "label" | "description" | "oneLine"
+  > & {
     readonly page: ScopedSettings;
   } & (
       | { readonly setting: BooleanSettingKey }
@@ -41,6 +44,7 @@ export function SettingSwitch(
       icon={props.icon}
       label={props.label}
       description={props.description}
+      {...(props.oneLine === undefined ? {} : { oneLine: props.oneLine })}
       state={state}
       saving={false}
       onChange={(on) =>

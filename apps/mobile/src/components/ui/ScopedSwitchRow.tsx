@@ -14,10 +14,12 @@ export function ScopedSwitchRow(props: {
   readonly icon?: AppSymbolName;
   readonly label: string;
   /**
-   * What the setting is for, in one line; the state's own note replaces it. Longer text belongs in
-   * the section's footer.
+   * What the setting is for; the state's own note replaces it. Longer text belongs in the
+   * section's footer unless `oneLine` is false.
    */
   readonly description?: string;
+  /** Keeps the row to one line while there is no state note (default true). */
+  readonly oneLine?: boolean;
   readonly state: ScopedSwitch;
   /**
    * `state` already has the new value. The row keeps its look, ignores taps, and swaps its icon for
@@ -38,7 +40,7 @@ export function ScopedSwitchRow(props: {
         : { icon: props.icon })}
       label={label}
       description={description}
-      oneLine
+      oneLine={state.note !== null || props.oneLine !== false}
       accessory={
         <View className="flex-row items-center gap-2">
           {details === null ? null : (
