@@ -20,6 +20,7 @@ import {
   workflowFlowFocus,
   workflowPausedBeat,
   workflowRunInvolves,
+  workflowRunIsFinal,
   workflowRunLists,
   workflowRunNow,
   workflowRunRefreshKey,
@@ -255,6 +256,75 @@ describe("workflowRunRefreshKey", () => {
     const after = snapshot([ended, run("busy", { updatedAt: at(7) })]);
     expect(workflowRunRefreshKey(before, "old")).toBe(workflowRunRefreshKey(after, "old"));
     expect(workflowRunRefreshKey(before, "busy")).not.toBe(workflowRunRefreshKey(after, "busy"));
+  });
+
+  it("tracks live progress for cancelled runs and ignores unrelated updates", () => {
+    const snapshot = (runs: ReadonlyArray<WorkflowRun>) => ({ workflows: [], runs, questions: [] });
+    const cancelled = run("c1", {
+      status: "cancelled",
+      endedAt: at(5),
+      updatedAt: at(5),
+      progress: {
+        done: 0,
+        failed: 1,
+        step: { name: "onEnd", kind: "step", status: "running", startedAt: at(5) },
+      },
+    });
+    const before = snapshot([cancelled, run("other", { updatedAt: at(6) })]);
+    const unrelated = snapshot([{ ...cancelled }, run("other", { updatedAt: at(7) })]);
+    const progressed = snapshot([
+      {
+        ...cancelled,
+        progress: {
+          done: 1,
+          failed: 1,
+          step: { name: "onEnd", kind: "step", status: "completed", startedAt: at(5) },
+        },
+      },
+    ]);
+    expect(workflowRunRefreshKey(before, "c1")).toBe(workflowRunRefreshKey(unrelated, "c1"));
+    expect(workflowRunRefreshKey(before, "c1")).not.toBe(workflowRunRefreshKey(progressed, "c1"));
+    expect(workflowRunRefreshKey(before, "c1", { hasRunningQueue: true })).toBe(before);
+  });
+});
+
+describe("workflowRunIsFinal", () => {
+  it("keeps cancelled runs open until no steps are running and onEnd completed", () => {
+    const detail = (overrides: Partial<WorkflowRun>, steps: ReadonlyArray<WorkflowStep>) => ({
+      run: run("r", overrides),
+      steps,
+      references: [],
+    });
+    expect(workflowRunIsFinal(detail({ status: "running", endedAt: null }, []))).toBe(false);
+    expect(workflowRunIsFinal(detail({ status: "completed", endedAt: at(5) }, []))).toBe(true);
+    expect(
+      workflowRunIsFinal(
+        detail({ status: "cancelled", endedAt: at(5) }, [step("onEnd", "step", at(5), null)]),
+      ),
+    ).toBe(false);
+    expect(
+      workflowRunIsFinal(
+        detail({ status: "cancelled", endedAt: at(5) }, [
+          step("onEnd", "step", at(5), at(6), { status: "failed" }),
+        ]),
+      ),
+    ).toBe(false);
+    expect(
+      workflowRunIsFinal(
+        detail({ status: "cancelled", endedAt: at(5) }, [
+          step("work", "agent", at(4), null),
+          step("onEnd", "step", at(5), at(6), { status: "completed" }),
+        ]),
+      ),
+    ).toBe(false);
+    expect(
+      workflowRunIsFinal(
+        detail({ status: "cancelled", endedAt: at(5) }, [
+          step("work", "agent", at(4), at(5), { status: "failed" }),
+          step("onEnd", "step", at(5), at(6), { status: "completed" }),
+        ]),
+      ),
+    ).toBe(true);
   });
 });
 

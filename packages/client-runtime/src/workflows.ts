@@ -89,15 +89,35 @@ export function readWorkflowQuestion(question: WorkflowQuestion): WorkflowQuesti
 }
 
 /**
- * What a run's detail is read again on, out of the live list: the run's last change once it has
- * ended. Steps do not move a run's `updatedAt`, so one under way is read again on any change.
+ * Refresh key from the live list: active runs watch any change; cancelled runs also watch live
+ * `progress` (or the snapshot while a `queue` step runs, since `progress` omits those).
  */
 export function workflowRunRefreshKey(
   snapshot: WorkflowRunsSnapshot | undefined,
   runId: string,
+  options?: { readonly hasRunningQueue?: boolean },
 ): unknown {
   const run = snapshot?.runs.find((candidate) => candidate.runId === runId);
-  return run === undefined || run.endedAt === null ? snapshot : run.updatedAt;
+  if (run === undefined || run.endedAt === null) return snapshot;
+  if (run.status === "cancelled") {
+    return options?.hasRunningQueue === true
+      ? snapshot
+      : JSON.stringify([run.updatedAt, run.progress ?? null]);
+  }
+  return run.updatedAt;
+}
+
+/**
+ * Whether a fetched run detail can no longer change. Cancelled runs still stop in-flight steps
+ * and run or retry `onEnd` after `endedAt` is set.
+ */
+export function workflowRunIsFinal(detail: WorkflowRunDetail): boolean {
+  if (detail.run.endedAt === null) return false;
+  if (detail.run.status !== "cancelled") return true;
+  return (
+    !detail.steps.some((step) => step.status === "running") &&
+    detail.steps.some((step) => step.name === "onEnd" && step.status === "completed")
+  );
 }
 
 /**

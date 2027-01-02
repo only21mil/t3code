@@ -1,8 +1,17 @@
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { WS_METHODS } from "@t3tools/contracts/rpc";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ServerConfig, ServerConfigStreamEvent } from "@t3tools/contracts/server";
 import { UsageDay, type UsageSummary } from "@t3tools/contracts/usage";
+import type {
+  WorkflowRun,
+  WorkflowRunDetail,
+  WorkflowRunsSnapshot,
+  WorkflowRunsUpdate,
+  WorkflowStep,
+} from "@t3tools/contracts/workflow";
 import { describe, expect, it } from "@effect/vitest";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -750,4 +759,387 @@ describe("usage summary revision deduplication", () => {
       missingRevisionReply,
     );
   });
+});
+
+describe("workflowRun live updates after cancellation", () => {
+  const at = (minute: number, second = 0) =>
+    `2026-11-01T00:${String(minute).padStart(2, "0")}:${String(second).padStart(2, "0")}.000Z`;
+  const makeRun = (runId: string, fields: Partial<WorkflowRun> = {}): WorkflowRun => ({
+    runId,
+    workflow: "cleanup-flow",
+    version: 1,
+    title: runId,
+    status: "cancelled",
+    detail: "cancelled by user",
+    result: null,
+    pauses: 0,
+    retired: false,
+    resumesAt: null,
+    parentRunId: null,
+    parentStep: null,
+    startedAt: at(0),
+    updatedAt: at(1),
+    endedAt: at(1),
+    ...fields,
+  });
+  const makeStep = (
+    name: string,
+    kind: WorkflowStep["kind"],
+    status: WorkflowStep["status"],
+    fields: Partial<WorkflowStep> = {},
+  ): WorkflowStep => ({
+    name,
+    kind,
+    status,
+    attempts: 1,
+    detail: null,
+    threadId: null,
+    environmentId: null,
+    result: null,
+    said: null,
+    startedAt: at(1),
+    endedAt: status === "running" ? null : at(1, 5),
+    ...fields,
+  });
+  const makeDetail = (run: WorkflowRun, steps: ReadonlyArray<WorkflowStep>): WorkflowRunDetail => ({
+    run,
+    steps: [...steps],
+    references: [],
+  });
+  const makeHarness = Effect.fn("workflowRunCancelHarness")(function* (
+    initialSnapshot: WorkflowRunsSnapshot,
+    initialDetail: WorkflowRunDetail,
+  ) {
+    const updates = yield* Queue.unbounded<WorkflowRunsUpdate>();
+    const currentDetail = yield* Ref.make(initialDetail);
+    const getCalls = yield* Ref.make(0);
+    const session = {
+      initialConfig: Effect.succeed(CONFIG),
+      client: {
+        [WS_METHODS.workflowsSubscribe]: () =>
+          Stream.concat(Stream.succeed(initialSnapshot), Stream.fromQueue(updates)),
+        [WS_METHODS.workflowsGet]: () =>
+          Ref.updateAndGet(getCalls, (count) => count + 1).pipe(
+            Effect.andThen(Ref.get(currentDetail)),
+          ),
+      },
+    };
+    const supervisorState = yield* SubscriptionRef.make({
+      desired: true,
+      network: "online",
+      phase: "connected",
+      attempt: 1,
+      generation: 1,
+    });
+    const supervisorSession = yield* SubscriptionRef.make(Option.some(session));
+    const supervisor = {
+      target: {
+        environmentId: ENVIRONMENT_ID,
+        label: "Test",
+        httpBaseUrl: "http://localhost:0",
+        wsBaseUrl: "ws://localhost:0",
+      },
+      state: supervisorState,
+      session: supervisorSession,
+      prepared: yield* SubscriptionRef.make(Option.none()),
+      connect: Effect.void,
+      disconnect: Effect.void,
+      retryNow: Effect.void,
+    };
+    const run: EnvironmentRegistry.EnvironmentRegistry["Service"]["run"] = (_envId, effect) =>
+      Effect.provideService(
+        effect,
+        EnvironmentSupervisor.EnvironmentSupervisor,
+        supervisor as never,
+      );
+    const followStream: EnvironmentRegistry.EnvironmentRegistry["Service"]["followStream"] = (
+      _envId,
+      stream,
+    ) =>
+      Stream.provideService(
+        stream,
+        EnvironmentSupervisor.EnvironmentSupervisor,
+        supervisor as never,
+      );
+    const environmentRegistry = {
+      entries: yield* SubscriptionRef.make(
+        new Map([[ENVIRONMENT_ID, { target: supervisor.target }]]),
+      ),
+      run,
+      followStream,
+      stateChanges: () => SubscriptionRef.changes(supervisorState),
+    } as unknown as EnvironmentRegistry.EnvironmentRegistry["Service"];
+    const runtime = Atom.runtime(
+      Layer.mergeAll(
+        Layer.succeed(EnvironmentServers.EnvironmentServers, {
+          projection: () => Stream.empty,
+          workspaceSnapshots: () => Stream.empty,
+        } as unknown as EnvironmentServers.EnvironmentServers["Service"]),
+        Layer.succeed(EnvironmentRegistry.EnvironmentRegistry, environmentRegistry),
+        cacheOf({}),
+      ),
+    );
+    const atoms = createServerEnvironmentAtoms(runtime, {
+      initialConfigValueAtom: () => Atom.make(null),
+    });
+    const registry = AtomRegistry.make();
+    yield* Effect.addFinalizer(() => Effect.sync(() => registry.dispose()));
+    const queryAtom = atoms.workflowRun({
+      environmentId: ENVIRONMENT_ID,
+      input: { runId: initialDetail.run.runId },
+    });
+    const unmount = registry.mount(queryAtom);
+    yield* Effect.addFinalizer(() => Effect.sync(unmount));
+    const waitForDetail = (predicate: (detail: WorkflowRunDetail) => boolean) =>
+      Effect.callback<WorkflowRunDetail>((resume) => {
+        const check = (result: AsyncResult.AsyncResult<WorkflowRunDetail, unknown>) => {
+          const value = Option.getOrUndefined(AsyncResult.value(result));
+          if (value !== undefined && predicate(value)) {
+            unsub();
+            resume(Effect.succeed(value));
+          }
+        };
+        const unsub = registry.subscribe(queryAtom, check, { immediate: true });
+        return Effect.sync(unsub);
+      });
+    return {
+      updates,
+      currentDetail,
+      getCalls,
+      registry,
+      queryAtom,
+      waitForDetail,
+      settleAndRead: settle.pipe(
+        Effect.map(() => Option.getOrUndefined(AsyncResult.value(registry.get(queryAtom)))),
+      ),
+    };
+  });
+
+  const settle = Effect.gen(function* () {
+    for (let i = 0; i < 6; i += 1) {
+      yield* Effect.promise(() => Promise.resolve());
+      yield* Effect.yieldNow;
+    }
+  });
+
+  it.effect("refreshes a cancelled run when onEnd finishes after cancellation", () =>
+    Effect.gen(function* () {
+      const baseRun = makeRun("r1", {
+        progress: {
+          done: 0,
+          failed: 1,
+          step: { name: "onEnd", kind: "step", status: "running", startedAt: at(1) },
+        },
+      });
+      const harness = yield* makeHarness(
+        { workflows: [], runs: [baseRun], questions: [] },
+        makeDetail(baseRun, [
+          makeStep("ask", "ask", "failed", { detail: "cancelled" }),
+          makeStep("onEnd", "step", "running"),
+        ]),
+      );
+
+      const initial = yield* harness.waitForDetail((d) =>
+        d.steps.some((s) => s.name === "onEnd" && s.status === "running"),
+      );
+      expect(initial.steps.find((s) => s.name === "onEnd")?.status).toBe("running");
+
+      const finishedRun = {
+        ...baseRun,
+        progress: {
+          done: 1,
+          failed: 1,
+          step: { name: "onEnd", kind: "step", status: "completed", startedAt: at(1) },
+        },
+      };
+      yield* Ref.set(
+        harness.currentDetail,
+        makeDetail(baseRun, [
+          makeStep("ask", "ask", "failed", { detail: "cancelled" }),
+          makeStep("onEnd", "step", "completed"),
+        ]),
+      );
+      yield* Queue.offer(harness.updates, {
+        _tag: "changed",
+        runs: [finishedRun],
+        removed: [],
+        questions: [],
+        closed: [],
+      });
+
+      const updated = yield* harness.settleAndRead;
+      expect(updated?.steps.find((s) => s.name === "onEnd")?.status).toBe("completed");
+    }),
+  );
+
+  it.effect("refreshes a cancelled run when a failed onEnd retries and succeeds", () =>
+    Effect.gen(function* () {
+      const baseRun = makeRun("r-retry", {
+        progress: {
+          done: 0,
+          failed: 2,
+          step: { name: "onEnd", kind: "step", status: "failed", startedAt: at(1) },
+        },
+      });
+      const harness = yield* makeHarness(
+        { workflows: [], runs: [baseRun], questions: [] },
+        makeDetail(baseRun, [
+          makeStep("ask", "ask", "failed", { detail: "cancelled" }),
+          makeStep("onEnd", "step", "failed", { attempts: 1, detail: "boom" }),
+        ]),
+      );
+
+      yield* harness.waitForDetail((d) =>
+        d.steps.some((s) => s.name === "onEnd" && s.status === "failed"),
+      );
+
+      const retriedRun = {
+        ...baseRun,
+        progress: {
+          done: 1,
+          failed: 1,
+          step: { name: "onEnd", kind: "step", status: "completed", startedAt: at(6) },
+        },
+      };
+      yield* Ref.set(
+        harness.currentDetail,
+        makeDetail(baseRun, [
+          makeStep("ask", "ask", "failed", { detail: "cancelled" }),
+          makeStep("onEnd", "step", "completed", { attempts: 2 }),
+        ]),
+      );
+      yield* Queue.offer(harness.updates, {
+        _tag: "changed",
+        runs: [retriedRun],
+        removed: [],
+        questions: [],
+        closed: [],
+      });
+
+      const updated = yield* harness.settleAndRead;
+      expect(updated?.steps.find((s) => s.name === "onEnd")?.status).toBe("completed");
+    }),
+  );
+
+  it.effect("refreshes a cancelled run when a running agent step stops", () =>
+    Effect.gen(function* () {
+      const baseRun = makeRun("r-agent", {
+        progress: {
+          done: 0,
+          failed: 0,
+          step: { name: "work", kind: "agent", status: "running", startedAt: at(0, 10) },
+        },
+      });
+      const harness = yield* makeHarness(
+        { workflows: [], runs: [baseRun], questions: [] },
+        makeDetail(baseRun, [makeStep("work", "agent", "running", { threadId: "thread-1" })]),
+      );
+
+      yield* harness.waitForDetail((d) =>
+        d.steps.some((s) => s.name === "work" && s.status === "running"),
+      );
+
+      const stoppedRun = {
+        ...baseRun,
+        progress: {
+          done: 0,
+          failed: 1,
+          step: { name: "work", kind: "agent", status: "failed", startedAt: at(0, 10) },
+        },
+      };
+      yield* Ref.set(
+        harness.currentDetail,
+        makeDetail(baseRun, [
+          makeStep("work", "agent", "failed", { threadId: "thread-1", detail: "cancelled" }),
+        ]),
+      );
+      yield* Queue.offer(harness.updates, {
+        _tag: "changed",
+        runs: [stoppedRun],
+        removed: [],
+        questions: [],
+        closed: [],
+      });
+
+      const updated = yield* harness.settleAndRead;
+      expect(updated?.steps.find((s) => s.name === "work")?.status).toBe("failed");
+    }),
+  );
+
+  it.effect(
+    "refreshes a cancelled run when a running queue step closes without progress change",
+    () =>
+      Effect.gen(function* () {
+        const baseRun = makeRun("r-queue", {
+          progress: {
+            done: 0,
+            failed: 0,
+            step: { name: "prepare", kind: "step", status: "completed", startedAt: at(0) },
+          },
+        });
+        const harness = yield* makeHarness(
+          { workflows: [], runs: [baseRun], questions: [] },
+          makeDetail(baseRun, [makeStep("pool", "queue", "running")]),
+        );
+
+        yield* harness.waitForDetail((d) =>
+          d.steps.some((s) => s.name === "pool" && s.status === "running"),
+        );
+
+        yield* Ref.set(
+          harness.currentDetail,
+          makeDetail(baseRun, [makeStep("pool", "queue", "failed", { detail: "cancelled" })]),
+        );
+        yield* Queue.offer(harness.updates, {
+          _tag: "changed",
+          runs: [],
+          removed: [],
+          questions: [],
+          closed: [],
+        });
+
+        const updated = yield* harness.settleAndRead;
+        expect(updated?.steps.find((s) => s.name === "pool")?.status).toBe("failed");
+      }),
+  );
+
+  it.effect("does not refetch a cancelled run on unrelated workflow list updates", () =>
+    Effect.gen(function* () {
+      const baseRun = makeRun("r-quiet", {
+        progress: {
+          done: 1,
+          failed: 1,
+          step: { name: "onEnd", kind: "step", status: "completed", startedAt: at(1) },
+        },
+      });
+      const otherRun = makeRun("other", {
+        status: "running",
+        endedAt: null,
+        updatedAt: at(2),
+      });
+      const harness = yield* makeHarness(
+        { workflows: [], runs: [baseRun, otherRun], questions: [] },
+        makeDetail(baseRun, [
+          makeStep("ask", "ask", "failed", { detail: "cancelled" }),
+          makeStep("onEnd", "step", "completed"),
+        ]),
+      );
+
+      yield* harness.waitForDetail((d) =>
+        d.steps.some((s) => s.name === "onEnd" && s.status === "completed"),
+      );
+      const callsBefore = yield* Ref.get(harness.getCalls);
+
+      yield* Queue.offer(harness.updates, {
+        _tag: "changed",
+        runs: [{ ...otherRun, updatedAt: at(3) }],
+        removed: [],
+        questions: [],
+        closed: [],
+      });
+      yield* settle;
+
+      expect(yield* Ref.get(harness.getCalls)).toBe(callsBefore);
+    }),
+  );
 });

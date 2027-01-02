@@ -31,6 +31,7 @@ import {
 } from "@t3tools/contracts/usage";
 import {
   applyWorkflowRunsUpdate,
+  type WorkflowRunDetail,
   type WorkflowRunsAboutInput,
   type WorkflowRunsSnapshot,
 } from "@t3tools/contracts/workflow";
@@ -77,6 +78,7 @@ import {
   allWorkflowRunNodes,
   groupWorkflowRuns,
   type WorkflowRunNode,
+  workflowRunIsFinal,
   workflowRunRefreshKey,
 } from "../workflows.ts";
 import {
@@ -1860,11 +1862,21 @@ export function createServerEnvironmentAtoms<R, E>(
     workflowRun: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:server:workflows:run",
       tag: WS_METHODS.workflowsGet,
-      refreshTrigger: ({ environmentId, input }) => {
+      refreshTrigger: ({ environmentId, input }, query) => {
         const snapshot = liveWorkflowSnapshot(environmentId);
-        return Atom.make((get) => workflowRunRefreshKey(snapshot(get), input.runId));
+        return Atom.make((get) => {
+          const held = get.registry.getNodes().get(query)?.valueOption() ?? Option.none();
+          const hasRunningQueue = Option.exists(held, (result) =>
+            Option.exists(
+              AsyncResult.value(result as AsyncResult.AsyncResult<WorkflowRunDetail, unknown>),
+              (detail) =>
+                detail.steps.some((step) => step.kind === "queue" && step.status === "running"),
+            ),
+          );
+          return workflowRunRefreshKey(snapshot(get), input.runId, { hasRunningQueue });
+        });
       },
-      isFinal: (detail) => detail.run.endedAt !== null,
+      isFinal: workflowRunIsFinal,
     }),
     workflowRunsAbout,
     workflowRunsAboutEverywhere,
