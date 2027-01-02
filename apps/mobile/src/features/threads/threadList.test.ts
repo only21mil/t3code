@@ -755,6 +755,117 @@ describe("getThreadListOrderedSection", () => {
       expect(tops!.get(`${environmentId}:${source.id}`)).toBe(120);
       expect(tops!.get(`${environmentId}:active-ord`)).toBe(176);
     }
+
+    // In Working mode, auto-sorted cross-section drops project thread.unsettle (unsettledAt = now)
+    // onto settled sources while leaving snoozed sources untouched.
+    const workingNow = "2026-06-15T12:00:00.000Z";
+    const runAt = (id: string, at: string) => ({
+      runId: RunId.make(id),
+      status: "completed" as const,
+      requestedAt: at,
+      startedAt: at,
+      completedAt: at,
+      assistantMessageId: null,
+    });
+    const a1 = makeThread({
+      id: ThreadId.make("a1"),
+      title: "A1",
+      createdAt: "2026-06-10T09:00:00.000Z",
+      unsettledAt: null,
+      latestRun: runAt("run-a1", "2026-06-15T09:00:00.000Z"),
+    });
+    const a2 = makeThread({
+      id: ThreadId.make("a2"),
+      title: "A2",
+      createdAt: "2026-06-10T08:00:00.000Z",
+      unsettledAt: null,
+      latestRun: runAt("run-a2", "2026-06-14T09:00:00.000Z"),
+    });
+    const settledOld = makeThread({
+      id: ThreadId.make("s-old"),
+      title: "Settled old",
+      createdAt: "2026-06-01T09:00:00.000Z",
+      settledOverride: "settled",
+      settledAt: "2026-06-02T09:00:00.000Z",
+      unsettledAt: null,
+      latestRun: runAt("run-s-old", "2026-06-01T10:00:00.000Z"),
+    });
+    const snoozedOld = makeThread({
+      id: ThreadId.make("z-old"),
+      title: "Snoozed old",
+      createdAt: "2026-06-01T09:00:00.000Z",
+      snoozedUntil: "2026-06-16T09:00:00.000Z",
+      snoozedAt: "2026-06-15T08:00:00.000Z",
+      unsettledAt: null,
+      latestRun: runAt("run-z-old", "2026-06-01T10:00:00.000Z"),
+    });
+    const settledWorkingTops = threadArrangementPreviewTops({
+      sections: { arrangeablePinned: [], followers: [], active: [a1, a2] },
+      threads: [a1, a2, settledOld],
+      source: settledOld,
+      section: "active",
+      keys: new Map(),
+      now: workingNow,
+      boringSidebarEnabled: false,
+      workingShelfEnabled: true,
+      returnedAt: () => undefined,
+      headerHeight: 32,
+      rowHeight: 56,
+    });
+    expect(settledWorkingTops?.get(`${environmentId}:s-old`)).toBe(64);
+    expect(settledWorkingTops?.get(`${environmentId}:a1`)).toBe(120);
+    expect(settledWorkingTops?.get(`${environmentId}:a2`)).toBe(176);
+
+    const snoozedWorkingTops = threadArrangementPreviewTops({
+      sections: { arrangeablePinned: [], followers: [], active: [a1, a2] },
+      threads: [a1, a2, snoozedOld],
+      source: snoozedOld,
+      section: "active",
+      keys: new Map(),
+      now: workingNow,
+      boringSidebarEnabled: false,
+      workingShelfEnabled: true,
+      returnedAt: () => undefined,
+      headerHeight: 32,
+      rowHeight: 56,
+    });
+    expect(snoozedWorkingTops?.get(`${environmentId}:a1`)).toBe(64);
+    expect(snoozedWorkingTops?.get(`${environmentId}:a2`)).toBe(120);
+    expect(snoozedWorkingTops?.get(`${environmentId}:z-old`)).toBe(176);
+
+    const activeCaptainNew = makeThread({
+      id: ThreadId.make("cap-new"),
+      title: "Cap new",
+      createdAt: "2026-06-14T09:00:00.000Z",
+      activeOrderKey: null,
+      unsettledAt: null,
+      captain,
+    });
+    const settledCaptainOld = makeThread({
+      id: ThreadId.make("cap-old"),
+      title: "Cap old",
+      createdAt: "2026-06-01T09:00:00.000Z",
+      activeOrderKey: null,
+      unsettledAt: null,
+      settledOverride: "settled",
+      settledAt: "2026-06-02T09:00:00.000Z",
+      captain,
+    });
+    const settledCaptainWorkingTops = threadArrangementPreviewTops({
+      sections: { arrangeablePinned: [], followers: [], active: [activeCaptainNew] },
+      threads: [activeCaptainNew, settledCaptainOld],
+      source: settledCaptainOld,
+      section: "active",
+      keys: new Map(),
+      now: workingNow,
+      boringSidebarEnabled: false,
+      workingShelfEnabled: true,
+      returnedAt: () => undefined,
+      headerHeight: 32,
+      rowHeight: 56,
+    });
+    expect(settledCaptainWorkingTops?.get(`${environmentId}:cap-old`)).toBe(64);
+    expect(settledCaptainWorkingTops?.get(`${environmentId}:cap-new`)).toBe(120);
   });
 });
 

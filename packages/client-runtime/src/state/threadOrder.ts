@@ -496,7 +496,16 @@ export function threadArrangementPreviewTops(input: {
   const active = reorderingPins ? [] : sections.active.filter((thread) => thread !== source);
   active.push(...sections.followers);
   if (section === "pinned") pins.push({ ...source, pinnedAt: source.pinnedAt ?? input.now });
-  else if (section === "active") active.push({ ...source, pinnedAt: null, pinOrderKey: null });
+  else if (section === "active")
+    active.push({
+      ...source,
+      pinnedAt: null,
+      pinOrderKey: null,
+      // Dropping a settled row into Active runs thread.unsettle, which stamps unsettledAt = now.
+      ...(source.settledOverride === "settled"
+        ? { settledOverride: "active" as const, settledAt: null, unsettledAt: input.now }
+        : {}),
+    });
 
   const ordered =
     section === "pinned" ? orderPinsAfterMove(pins, keys) : sortPinnedThreadsByOrderKey(pins);
