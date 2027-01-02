@@ -53,6 +53,31 @@ describe("GitHub change request URLs", () => {
         webUrl: "https://github.com/pull/1",
       }),
     ).toBe("https://github.com/pull/1/pull/43");
+    expect(
+      definition.changeRequestUrl({
+        host: "ssh.github.com",
+        repository: "pingdotgg/t3code",
+        number: 1,
+        remoteUrl: "ssh://git@ssh.github.com:443/pingdotgg/t3code.git",
+        webUrl: undefined,
+      }),
+    ).toBe("https://github.com/pingdotgg/t3code/pull/1");
+    expect(
+      definition.changeRequestUrl({
+        host: "SSH.GitHub.COM",
+        repository: "pingdotgg/t3code",
+        number: 1,
+        remoteUrl: "git@ssh.github.com:pingdotgg/t3code.git",
+      }),
+    ).toBe("https://github.com/pingdotgg/t3code/pull/1");
+    expect(
+      definition.changeRequestUrl({
+        host: "ssh.github.com",
+        repository: "pingdotgg/t3code",
+        number: 1,
+        remoteUrl: "https://ssh.github.com:8443/pingdotgg/t3code.git",
+      }),
+    ).toBe("https://github.com/pingdotgg/t3code/pull/1");
   });
 
   it("turns GitHub's shared issue route into a pull request candidate", () => {
@@ -86,6 +111,27 @@ describe("GitHub commit URLs", () => {
       expect(parseCommit(url), url).toBeNull();
     }
   });
+
+  it("links ssh.github.com commits on github.com", () => {
+    const sha = "0123456789abcdef0123456789abcdef01234567";
+    expect(
+      definition.commitUrl({
+        host: "ssh.github.com",
+        repository: "pingdotgg/t3code",
+        sha,
+        remoteUrl: "ssh://git@ssh.github.com:443/pingdotgg/t3code.git",
+        webUrl: undefined,
+      }),
+    ).toBe(`https://github.com/pingdotgg/t3code/commit/${sha}`);
+    expect(
+      definition.commitUrl({
+        host: "SSH.GitHub.COM",
+        repository: "pingdotgg/t3code",
+        sha,
+        remoteUrl: "git@ssh.github.com:pingdotgg/t3code.git",
+      }),
+    ).toBe(`https://github.com/pingdotgg/t3code/commit/${sha}`);
+  });
 });
 
 describe("GitHub CLI commands", () => {
@@ -115,6 +161,16 @@ describe("GitHub remotes", () => {
     expect(recognize("https://github.example.com:8443/owner/repo.git")?.baseUrl).toBe(
       "https://github.example.com:8443",
     );
+    expect(recognize("ssh://git@ssh.github.com:443/pingdotgg/t3code.git")).toEqual({
+      kind: "github",
+      name: "GitHub",
+      baseUrl: "https://github.com",
+    });
+    expect(recognize("git@ssh.github.com:pingdotgg/t3code.git")).toEqual({
+      kind: "github",
+      name: "GitHub",
+      baseUrl: "https://github.com",
+    });
   });
 });
 

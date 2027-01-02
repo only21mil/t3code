@@ -62,6 +62,10 @@ function isGitHubHost(hostname: string): boolean {
   return host === "github.com" || host.endsWith(".ghe.com") || host.split(".").includes("github");
 }
 
+function webHost(host: string): string {
+  return host.toLowerCase() === "ssh.github.com" ? "github.com" : host;
+}
+
 function isRepositoryPath(repository: string): boolean {
   const segments = repository.split("/");
   return (
@@ -117,13 +121,18 @@ export const definition = defineSourceControl({
     if (webUrl) return changeRequestUrlBelow(webUrl, `pull/${number}`);
     if (!isRepositoryPath(repository)) return null;
     try {
-      return new URL(`/${repository}/pull/${number}`, remoteWebOrigin(host, remoteUrl)).toString();
+      return new URL(
+        `/${repository}/pull/${number}`,
+        remoteWebOrigin(webHost(host), remoteUrl),
+      ).toString();
     } catch {
       return null;
     }
   },
   commitUrl: (input) =>
-    isRepositoryPath(input.repository) ? buildCommitUrl(input, "commit") : null,
+    isRepositoryPath(input.repository)
+      ? buildCommitUrl({ ...input, host: webHost(input.host) }, "commit")
+      : null,
   // A known project's host can be any GitHub Enterprise Server name.
   parseCommitUrl: (url, known) =>
     known || isGitHubHost(url.hostname) ? parseCommitPath(url, COMMIT_PATH) : null,
@@ -182,15 +191,18 @@ export const definition = defineSourceControl({
   isChangeRequestReference: (url) => CHANGE_REQUEST_REFERENCE.test(url),
   checkoutChangeRequestHost: (identity) => projectChangeRequestHost(identity, KIND),
   changeRequestHeadRef: (number) => `refs/pull/${number}/head`,
-  // `*.ghe.com` is GitHub Enterprise Cloud with data residency, one subdomain per enterprise.
+  // GitHub.com serves SSH on port 443 from `ssh.github.com`; `*.ghe.com` is GitHub Enterprise
+  // Cloud with data residency, one subdomain per enterprise.
   recognizeRemote: ({ host, hostname }) =>
-    isGitHubHost(hostname)
-      ? {
-          kind: KIND,
-          name: hostname === "github.com" ? "GitHub" : "GitHub Self-Hosted",
-          baseUrl: `https://${host}`,
-        }
-      : null,
+    hostname === "ssh.github.com"
+      ? { kind: KIND, name: "GitHub", baseUrl: "https://github.com" }
+      : isGitHubHost(hostname)
+        ? {
+            kind: KIND,
+            name: hostname === "github.com" ? "GitHub" : "GitHub Self-Hosted",
+            baseUrl: `https://${host}`,
+          }
+        : null,
   isChangeRequestInRepository: (identity, link) =>
     isChangeRequestInProjectRepository(projectChangeRequestHost(identity, KIND), identity, link),
   canReadChangeRequestOnHost: (identity, link) =>
