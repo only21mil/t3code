@@ -75,9 +75,32 @@ const makeMachine = Effect.fn(function* (
     readonly database: Context.Context<SqlClient.SqlClient>;
     readonly linking: Context.Context<Layer.Success<ReturnType<typeof layerLinkingEnvironment>>>;
   },
+  options?: {
+    readonly fetch?:
+      | ((
+          real: typeof globalThis.fetch,
+          input: Parameters<typeof globalThis.fetch>[0],
+          init?: RequestInit,
+        ) => Promise<Response>)
+      | undefined;
+  },
 ) {
+  const layerFetch =
+    options?.fetch === undefined
+      ? FetchHttpClient.layer
+      : FetchHttpClient.layer.pipe(
+          Layer.provide(
+            Layer.succeed(FetchHttpClient.Fetch, (input, init) =>
+              options.fetch!(globalThis.fetch, input, init),
+            ),
+          ),
+        );
   const database = kept?.database ?? (yield* SqlitePersistence.layerMemory.pipe(Layer.build));
-  const linking = kept?.linking ?? (yield* layerLinkingEnvironment(descriptor).pipe(Layer.build));
+  const linking =
+    kept?.linking ??
+    (yield* layerLinkingEnvironment(descriptor, undefined, undefined, undefined, layerFetch).pipe(
+      Layer.build,
+    ));
   const layerDatabase = Layer.succeedContext(database);
   const layerThreads = ThreadManagement.layer.pipe(
     Layer.provideMerge(CommandReceiptStore.layer.pipe(Layer.provide(layerDatabase))),
@@ -199,6 +222,43 @@ const makeMachine = Effect.fn(function* (
     });
     return runId;
   });
+  /** Writes a running turn with a provider thread so thread.stop emits run_interrupt_request. */
+  const startActiveRun = Effect.fn(function* (threadId: ThreadId) {
+    const runId = yield* setRun(threadId, "running");
+    const now = yield* DateTime.now;
+    yield* Context.get(context, EventSink.EventSinkV2).write({
+      commandId: CommandId.make(`command:run:${threadId}:provider-thread`),
+      events: [
+        {
+          id: EventId.make(`event:run:${threadId}:provider-thread`),
+          type: "run.updated",
+          threadId,
+          runId,
+          nodeId: NodeId.make(`node:${threadId}`),
+          providerInstanceId: instanceId,
+          occurredAt: now,
+          payload: {
+            id: runId,
+            threadId,
+            ordinal: 1,
+            providerInstanceId: instanceId,
+            modelSelection,
+            providerThreadId: ProviderThreadId.make(`provider-thread:${threadId}`),
+            userMessageId: MessageId.make(`message:${threadId}`),
+            rootNodeId: NodeId.make(`node:${threadId}`),
+            activeAttemptId: null,
+            status: "running",
+            requestedAt: now,
+            startedAt: now,
+            completedAt: null,
+            checkpointId: null,
+            contextHandoffId: null,
+          },
+        },
+      ],
+    });
+    return runId;
+  });
   return {
     context,
     kept: { database, linking },
@@ -206,6 +266,7 @@ const makeMachine = Effect.fn(function* (
     read,
     addThread,
     setRun,
+    startActiveRun,
     links: Context.get(linking, PeerLinks.PeerLinks),
     orchestrator: Context.get(context, Orchestrator.OrchestratorV2),
     claims: Context.get(context, CaptainClaims.CaptainClaims),
@@ -217,8 +278,15 @@ type Machine = Effect.Success<ReturnType<typeof makeMachine>>;
 const setup = Effect.fn(function* (options?: {
   readonly access?: "auto" | "full-access" | null;
   readonly box?: ExecutionEnvironmentDescriptor;
+  readonly fetch?:
+    | ((
+        real: typeof globalThis.fetch,
+        input: Parameters<typeof globalThis.fetch>[0],
+        init?: RequestInit,
+      ) => Promise<Response>)
+    | undefined;
 }) {
-  const here = yield* makeMachine(laptop);
+  const here = yield* makeMachine(laptop, undefined, { fetch: options?.fetch });
   const there = yield* makeMachine(box);
   const served = yield* servePeer(
     options?.box ?? box,
@@ -410,47 +478,25 @@ live(
     yield* move(here, "take");
     assert.lengthOf(yield* tasks(here), 0);
     // Start work on the claimed lead directly on that machine while the captain is idle.
-    const runId = yield* there.setRun(loginId, "running");
-    const now = yield* DateTime.now;
-    yield* Context.get(there.context, EventSink.EventSinkV2).write({
-      commandId: CommandId.make("command:run:thread:login:provider-thread"),
-      events: [
-        {
-          id: EventId.make("event:run:thread:login:provider-thread"),
-          type: "run.updated",
-          threadId: loginId,
-          runId,
-          nodeId: NodeId.make(`node:${loginId}`),
-          providerInstanceId: instanceId,
-          occurredAt: now,
-          payload: {
-            id: runId,
-            threadId: loginId,
-            ordinal: 1,
-            providerInstanceId: instanceId,
-            modelSelection,
-            providerThreadId: ProviderThreadId.make(`provider-thread:${loginId}`),
-            userMessageId: MessageId.make(`message:${loginId}`),
-            rootNodeId: NodeId.make(`node:${loginId}`),
-            activeAttemptId: null,
-            status: "running",
-            requestedAt: now,
-            startedAt: now,
-            completedAt: null,
-            checkpointId: null,
-            contextHandoffId: null,
-          },
-        },
-      ],
-    });
-    yield* here.threads.stopDelegatedTasks({
-      threadId: captainId,
+    yield* there.startActiveRun(loginId);
+    yield* here.threads.dispatch({
+      type: "thread.stop",
       commandId: CommandId.make("command:stop-captain-claim-only"),
-      reason: undefined,
-      stoppedBy: undefined,
+      threadId: captainId,
     });
-    const { turnItems } = yield* there.threads.getThreadRecords(loginId, ["turnItems"]);
-    assert.isTrue(turnItems.some((item) => item.type === "run_interrupt_request"));
+    yield* until(
+      there,
+      loginId,
+      there.threads.getThreadRecords(loginId, ["turnItems"]),
+      ({ turnItems }) => turnItems.some((item) => item.type === "run_interrupt_request"),
+    );
+    const captain = yield* until(
+      here,
+      captainId,
+      here.read(captainId),
+      (thread) => thread.linkedThreads?.[0]?.stoppedThere === true,
+    );
+    assert.strictEqual(captain.linkedThreads?.[0]?.stopCount, 1);
   }),
 );
 
@@ -469,23 +515,217 @@ live(
       threadId: loginId,
       captainThreadId: null,
     });
-    yield* there.setRun(loginId, "running");
+    yield* there.startActiveRun(loginId);
+    yield* here.threads.dispatch({
+      type: "thread.stop",
+      commandId: CommandId.make("command:stop-captain-stale-claim"),
+      threadId: captainId,
+    });
+    yield* until(
+      here,
+      captainId,
+      here.read(captainId),
+      (thread) => (thread.linkedThreads ?? []).length === 0,
+    );
+    const { runs, turnItems } = yield* there.threads.getThreadRecords(loginId, [
+      "runs",
+      "turnItems",
+    ]);
+    assert.isFalse(turnItems.some((item) => item.type === "run_interrupt_request"));
+    assert.strictEqual(runs[0]?.status, "running");
+  }),
+);
+
+live(
+  "stopping a captain settles without waiting on an unanswered claim stop and still stops finished remote tasks",
+  Effect.gen(function* () {
+    const releaseInterrupt = Promise.withResolvers<void>();
+    const interruptStarted = Promise.withResolvers<void>();
+    const { here, there } = yield* setup({
+      fetch: async (real, input, init) => {
+        const body = init?.body instanceof Uint8Array ? new TextDecoder().decode(init.body) : "";
+        if (body.includes('"t3_thread_interrupt"')) {
+          interruptStarted.resolve();
+          await releaseInterrupt.promise;
+        }
+        return real(input, init);
+      },
+    });
+    yield* here.remote.start();
+    yield* move(here, "take");
+    const captainRunId = yield* here.setRun(captainId, "running");
+    const otherThreadId = ThreadId.make("thread:finished-remote");
+    yield* here.threads.dispatch({
+      type: "delegated_task.remote.request",
+      commandId: CommandId.make("command:create-finished-remote"),
+      parentThreadId: captainId,
+      parentRunId: captainRunId,
+      parentNodeId: NodeId.make(`node:${captainId}`),
+      task: "Finished task",
+      driver,
+      modelSelection,
+      remoteChild: {
+        environmentId: box.environmentId,
+        threadId: otherThreadId,
+        label: "Box",
+        title: "finished-remote",
+      },
+    });
+    const [created] = yield* tasks(here);
+    assert.isDefined(created);
+    yield* here.threads.dispatch({
+      type: "delegated_task.remote.complete",
+      commandId: CommandId.make("command:complete-finished-remote"),
+      parentThreadId: captainId,
+      taskId: created!.id,
+      status: "completed",
+      result: "Done.",
+      stoppedThere: "ran-out",
+    });
+    yield* there.startActiveRun(loginId);
+    // Both thread.stop and stopDelegatedTasks return immediately while the remote interrupt hangs.
+    const stopCommandId = CommandId.make("command:stop-captain-hanging-peer");
+    yield* here.threads.dispatch({
+      type: "thread.stop",
+      commandId: stopCommandId,
+      threadId: captainId,
+      stopDelegatedTasks: false,
+    });
     yield* here.threads.stopDelegatedTasks({
       threadId: captainId,
-      commandId: CommandId.make("command:stop-captain-stale-claim"),
+      commandId: stopCommandId,
       reason: undefined,
       stoppedBy: undefined,
     });
-    const sql = Context.get(there.kept.database, SqlClient.SqlClient);
-    const receipts = yield* sql<{ readonly command_type: string }>`
-      SELECT command_type
-      FROM orchestration_v2_command_receipts
-      WHERE thread_id = ${loginId} AND command_type = 'thread.stop'
-    `;
-    assert.lengthOf(receipts, 0);
-    const { runs } = yield* there.threads.getThreadRecords(loginId, ["runs"]);
+    // The finished remote task still received its local durable stop command.
+    const [afterStop] = yield* tasks(here);
+    assert.strictEqual(afterStop?.remoteChild?.stopCount, 1);
+    assert.strictEqual(afterStop?.remoteChild?.stoppedThere, false);
+    // The claim-only stop is queued locally and sent in the background.
+    assert.strictEqual((yield* here.read(captainId)).linkedThreads?.[0]?.stoppedThere, false);
+    yield* Effect.promise(() => interruptStarted.promise);
+    releaseInterrupt.resolve();
+    yield* until(
+      there,
+      loginId,
+      there.threads.getThreadRecords(loginId, ["turnItems"]),
+      ({ turnItems }) => turnItems.some((item) => item.type === "run_interrupt_request"),
+    );
+    yield* until(
+      here,
+      captainId,
+      here.read(captainId),
+      (thread) => thread.linkedThreads?.[0]?.stoppedThere === true,
+    );
+  }),
+);
+
+live(
+  "retrying a stop does not stop a claim-only remote thread added afterward",
+  Effect.gen(function* () {
+    const { here, there } = yield* setup();
+    yield* here.remote.start();
+    yield* move(here, "take");
+    const stopCommandId = CommandId.make("command:stop-captain-replay");
+    yield* here.threads.dispatch({
+      type: "thread.stop",
+      commandId: stopCommandId,
+      threadId: captainId,
+      stopDelegatedTasks: false,
+    });
+    yield* here.threads.stopDelegatedTasks({
+      threadId: captainId,
+      commandId: stopCommandId,
+      reason: undefined,
+      stoppedBy: undefined,
+    });
+    yield* until(
+      here,
+      captainId,
+      here.read(captainId),
+      (thread) => thread.linkedThreads?.[0]?.stoppedThere === true,
+    );
+    const laterId = ThreadId.make("thread:later");
+    yield* there.addThread(laterId);
+    yield* here.claims.move({
+      captainThreadId: captainId,
+      environmentId: box.environmentId,
+      threadId: laterId,
+      move: "take",
+    });
+    yield* there.startActiveRun(laterId);
+    // Replay the original stop receipt and delegated-task walk.
+    yield* here.threads.dispatch({
+      type: "thread.stop",
+      commandId: stopCommandId,
+      threadId: captainId,
+      stopDelegatedTasks: false,
+    });
+    yield* here.threads.stopDelegatedTasks({
+      threadId: captainId,
+      commandId: stopCommandId,
+      reason: undefined,
+      stoppedBy: undefined,
+    });
+    const laterClaim = (yield* here.read(captainId)).linkedThreads?.find(
+      (claim) => claim.threadId === laterId,
+    );
+    assert.isUndefined(laterClaim?.stoppedThere);
+    assert.isUndefined(laterClaim?.stopCount);
+    const { runs, turnItems } = yield* there.threads.getThreadRecords(laterId, [
+      "runs",
+      "turnItems",
+    ]);
+    assert.isFalse(turnItems.some((item) => item.type === "run_interrupt_request"));
     assert.strictEqual(runs[0]?.status, "running");
-    assert.lengthOf((yield* here.read(captainId)).linkedThreads ?? [], 0);
+  }),
+);
+
+live(
+  "stopping a captain stops a claim-only remote thread whose id exceeds the request id limit",
+  Effect.gen(function* () {
+    let seenClientRequestId: string | undefined;
+    const { here, there } = yield* setup({
+      fetch: async (real, input, init) => {
+        const body = init?.body instanceof Uint8Array ? new TextDecoder().decode(init.body) : "";
+        if (body.includes('"t3_thread_interrupt"')) {
+          const parsed = JSON.parse(body) as {
+            params?: { arguments?: { clientRequestId?: string } };
+          };
+          seenClientRequestId = parsed.params?.arguments?.clientRequestId;
+        }
+        return real(input, init);
+      },
+    });
+    yield* here.remote.start();
+    const longId = ThreadId.make(`thread:mcp:${"a".repeat(180)}`);
+    yield* there.addThread(longId);
+    yield* here.claims.move({
+      captainThreadId: captainId,
+      environmentId: box.environmentId,
+      threadId: longId,
+      move: "take",
+    });
+    yield* there.startActiveRun(longId);
+    yield* here.threads.dispatch({
+      type: "thread.stop",
+      commandId: CommandId.make("command:stop-captain-long-thread-id"),
+      threadId: captainId,
+    });
+    yield* until(
+      there,
+      longId,
+      there.threads.getThreadRecords(longId, ["turnItems"]),
+      ({ turnItems }) => turnItems.some((item) => item.type === "run_interrupt_request"),
+    );
+    yield* until(
+      here,
+      captainId,
+      here.read(captainId),
+      (thread) => thread.linkedThreads?.[0]?.stoppedThere === true,
+    );
+    assert.isDefined(seenClientRequestId);
+    assert.isAtMost(seenClientRequestId!.length, 256);
   }),
 );
 

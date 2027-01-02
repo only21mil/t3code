@@ -653,6 +653,11 @@ export const OrchestrationV2LinkedThreadClaim = Schema.Struct({
   label: Schema.String,
   title: TrimmedNonEmptyString,
   modelSelection: ModelSelection,
+  /** True once the latest stop owed to this claim settled; false while a stop is owed. */
+  stoppedThere: Schema.optional(Schema.Boolean),
+  /** Generation of the latest stop owed to this claim, so an ack never clears a newer stop. */
+  stopCount: Schema.optional(NonNegativeInt),
+  stopReason: Schema.optional(Schema.String),
 });
 export type OrchestrationV2LinkedThreadClaim = typeof OrchestrationV2LinkedThreadClaim.Type;
 
@@ -4626,6 +4631,14 @@ const OrchestrationV2InternalCommand = Schema.Union([
       }),
       Schema.Struct({ type: Schema.Literal("remove"), claimId: TrimmedNonEmptyString }),
     ]),
+  }),
+  /** Records that the owed stop of generation `stopCount` reached (or cannot reach) this claim. */
+  Schema.Struct({
+    type: Schema.Literal("thread.linked-thread.stopped"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    claimId: TrimmedNonEmptyString,
+    stopCount: NonNegativeInt,
   }),
   /**
    * Sets where a thread is in a move to a linked environment, or clears it
