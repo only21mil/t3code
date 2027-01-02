@@ -13,6 +13,7 @@ import {
   sharedCaptainModel,
   type CaptainRequest,
 } from "@t3tools/client-runtime/state/captain";
+import { threadKey } from "@t3tools/client-runtime/state/entities";
 import { scopeThreadShell, type EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import type { SubagentWorkflowGroup } from "@t3tools/client-runtime/state/subagentRuntime";
 import {
@@ -529,6 +530,7 @@ export function ThreadAgentsScreen(props?: { readonly inspector?: ThreadAgentsIn
 
   useMountThreadFamily(threadRef, "sheet");
   const excludedChildIds = useAtomValue(environmentThreadShells.excludedSubagentIdsAtom(threadRef));
+  const hiddenKeys = useAtomValue(environmentThreadShells.hiddenThreadKeysAtom);
 
   const subagentsSource = useAtomValue(environmentThreadDetails.subagentsSourceAtom(threadRef));
   const descendantShells = useAtomValue(environmentThreadShells.descendantSubagentsAtom(threadRef));
@@ -563,10 +565,20 @@ export function ThreadAgentsScreen(props?: { readonly inspector?: ThreadAgentsIn
         currentThreadId: threadRef.threadId,
         projection: subagentsSource,
         shells: descendantShells,
+        isThreadHidden: (id) =>
+          hiddenKeys.has(threadKey({ environmentId: threadRef.environmentId, threadId: id })),
         excludedChildIds,
         resolve: m,
       }),
-    [descendantShells, excludedChildIds, m, subagentsSource, threadRef.threadId],
+    [
+      descendantShells,
+      excludedChildIds,
+      hiddenKeys,
+      m,
+      subagentsSource,
+      threadRef.environmentId,
+      threadRef.threadId,
+    ],
   );
   const requests = useAtomValue(
     isCaptain ? captainRequestsAtom(threadRef) : NO_CAPTAIN_REQUESTS_ATOM,

@@ -15,6 +15,7 @@ import {
   sharedCaptainModel,
   type CaptainRequest,
 } from "@t3tools/client-runtime/state/captain";
+import { threadKey } from "@t3tools/client-runtime/state/entities";
 import { scopeThreadShell, type EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import {
   deriveThreadSubagentsOverview,
@@ -313,6 +314,7 @@ export function ThreadAgentsSheet(props: ThreadAgentsSheetProps) {
 
   useMountThreadFamily(target, "sheet");
   const excludedChildIds = useAtomValue(environmentThreadShells.excludedSubagentIdsAtom(target));
+  const hiddenKeys = useAtomValue(environmentThreadShells.hiddenThreadKeysAtom);
 
   const subagentsSource = useAtomValue(environmentThreadDetails.subagentsSourceAtom(target));
   const descendantShells = useAtomValue(environmentThreadShells.descendantSubagentsAtom(target));
@@ -344,6 +346,8 @@ export function ThreadAgentsSheet(props: ThreadAgentsSheetProps) {
     currentThreadId: target.threadId,
     projection: subagentsSource,
     shells: descendantShells,
+    isThreadHidden: (id) =>
+      hiddenKeys.has(threadKey({ environmentId: target.environmentId, threadId: id })),
     excludedChildIds,
     resolve: messages,
   });
