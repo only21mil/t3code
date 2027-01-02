@@ -259,6 +259,7 @@ export interface HoistedSubagentMetadataContext {
   readonly projectsById: ReadonlyMap<ProjectId, OrchestrationProjectShell>;
   /** The screen names the model once, for all its rows. The segments then bring their separator. */
   readonly modelNamedOnce?: boolean;
+  readonly remotePinnedKeys?: ReadonlySet<string>;
 }
 
 /** Provider, model and workspace, as segments of a metadata line the caller lays out. */
@@ -279,6 +280,7 @@ export function SubagentMetadataSegments(props: {
       ? (hoisted.projectsById.get(hoisted.childShell.projectId) ?? null)
       : null,
     modelNamedOnce: hoisted.modelNamedOnce === true,
+    remotePinnedKeys: hoisted.remotePinnedKeys,
   };
   // A linked environment's task runs a provider of that environment, outside the screen's lookup.
   return subagent.remoteChild === undefined ? (
@@ -348,6 +350,7 @@ function ResolvedSubagentMetadataSegments(props: {
   readonly parentProject: OrchestrationProjectShell | null;
   readonly childProject: OrchestrationProjectShell | null;
   readonly modelNamedOnce?: boolean;
+  readonly remotePinnedKeys?: ReadonlySet<string>;
 }) {
   const { subagent, subagentProvider, parent, child, parentProject, childProject } = props;
   const theme = useTheme();
@@ -369,7 +372,7 @@ function ResolvedSubagentMetadataSegments(props: {
   const branchLabel = m(msg({ context: "field label" })`Branch`);
   const effort = formatSubagentEffort({ modelSlug, modelSelection: selection, provider });
   const leadKind = parent?.captain
-    ? captainRowLeadKind({ childShell: child ?? null, subagent })
+    ? captainRowLeadKind({ childShell: child ?? null, subagent }, props.remotePinnedKeys)
     : null;
   return (
     <>

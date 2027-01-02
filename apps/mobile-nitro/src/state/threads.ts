@@ -13,6 +13,7 @@ import {
   type EnvironmentProject,
 } from "@t3tools/client-runtime/state/shell";
 import {
+  createCaptainRemotePinnedKeysAtom,
   createCaptainRequestAtoms,
   createRunningCaptainAtom,
 } from "@t3tools/client-runtime/state/captain";
@@ -291,6 +292,9 @@ export const { captainRequestThreadsAtom, captainRequestsAtom, shownCaptainReque
     quietThreadAtom: environmentThreadDetails.quietThreadAtom,
     assistantMessageTextAtom: environmentThreadDetails.assistantMessageTextAtom,
   });
+export const captainRemotePinnedKeysAtom = createCaptainRemotePinnedKeysAtom(
+  environmentThreadShells.quietThreadShellAtom,
+);
 export const runningCaptainAtom = createRunningCaptainAtom({
   threadShellAtom: environmentThreadShells.quietThreadShellAtom,
 });

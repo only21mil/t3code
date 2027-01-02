@@ -2,6 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
   CAPTAIN_THREAD_GROUPS,
+  captainRemoteThreadRefs,
   captainRequestsByThread,
   captainRequestText,
   captainRowLeadKind,
@@ -64,6 +65,7 @@ import { useLinkedThreadOpener } from "~/state/linkedThreadView";
 import { useEnvironmentScope } from "~/state/session";
 import {
   environmentThreadShells,
+  captainRemotePinnedKeysAtom,
   captainRequestsAtom,
   captainRequestThreadsAtom,
   threadEnvironment,
@@ -285,7 +287,15 @@ export function CaptainThreadsPanel({ threadRef }: { readonly threadRef: ScopedT
     excludedChildIds: useAtomValue(environmentThreadShells.excludedSubagentIdsAtom(threadRef)),
     resolve: m,
   });
-  const listed = groupCaptainThreads(overview.rows, requestThreads, environmentId);
+  const remotePinnedKeys = useAtomValue(
+    captainRemotePinnedKeysAtom(captainRemoteThreadRefs(overview.rows)),
+  );
+  const listed = groupCaptainThreads(
+    overview.rows,
+    requestThreads,
+    environmentId,
+    remotePinnedKeys,
+  );
   let threadCount = 0;
   const models = new Map<string, CaptainThreadModel | null>();
   for (const members of listed.values()) {
@@ -491,7 +501,7 @@ export function CaptainThreadsPanel({ threadRef }: { readonly threadRef: ScopedT
                     group === "needsYou"
                       ? requestByThread.get(captainRowThreadKey(row, environmentId) ?? "")
                       : undefined;
-                  const leadKind = captainRowLeadKind(row);
+                  const leadKind = captainRowLeadKind(row, remotePinnedKeys);
                   const detail =
                     request !== undefined
                       ? captainRequestText(request, m)
