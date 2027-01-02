@@ -3057,17 +3057,22 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
             }),
         },
       });
-      const error = yield* runStackedAction(manager, {
-        cwd: repoDir,
-        action: "commit_push",
-        expectedBranch: "main",
-      }).pipe(Effect.flip);
+      for (const action of ["commit", "commit_push"] as const) {
+        const error = yield* runStackedAction(manager, {
+          cwd: repoDir,
+          action,
+          expectedBranch: "main",
+        }).pipe(Effect.flip);
 
-      expect(error.message).toContain(`main is no longer checked out at ${repoDir}.`);
-      for (const branch of ["main", "feature/moved"]) {
-        expect((yield* runGit(repoDir, ["rev-parse", branch])).stdout.trim()).toBe(tip);
+        expect(error.message).toContain(`main is no longer checked out at ${repoDir}.`);
+        for (const branch of ["main", "feature/moved"]) {
+          expect((yield* runGit(repoDir, ["rev-parse", branch])).stdout.trim()).toBe(tip);
+        }
+        expect((yield* runGit(repoDir, ["diff", "--cached", "--name-only"])).stdout.trim()).toBe(
+          "",
+        );
+        yield* runGit(repoDir, ["switch", "--quiet", "main"]);
       }
-      expect((yield* runGit(repoDir, ["diff", "--cached", "--name-only"])).stdout.trim()).toBe("");
     }),
   );
 

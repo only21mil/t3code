@@ -538,7 +538,12 @@ export async function runThreadGitActionWithPrompt(
     return;
   }
   returnToThread(navigation, git.target);
-  await runThreadGitAction(git.target, input, navigation);
+  const expectedBranch = input.expectedBranch ?? (branchName || undefined);
+  await runThreadGitAction(
+    git.target,
+    { ...input, ...(expectedBranch !== undefined ? { expectedBranch } : {}) },
+    navigation,
+  );
 }
 
 /**

@@ -241,7 +241,11 @@ function useThreadGitControlModel(props: ThreadGitMenuProps) {
       return;
     }
 
-    await onRunAction(input);
+    const expectedBranch = input.expectedBranch ?? (branchName || undefined);
+    await onRunAction({
+      ...input,
+      ...(expectedBranch !== undefined ? { expectedBranch } : {}),
+    });
   };
 
   const runQuickAction = async () => {

@@ -1330,12 +1330,14 @@ function CheckoutGitActionsControl({
     let createdBranch: string | undefined;
     if (submittedSelection) setFeatureCommitSelection(submittedSelection);
 
+    const actionExpectedBranch =
+      expectedBranch !== undefined ? expectedBranch : actionBranch || undefined;
     const result = await runImmediateGitAction.run({
       actionId,
       action,
       ...(commitMessage ? { commitMessage } : {}),
       ...(featureBranch ? { featureBranch } : {}),
-      ...(expectedBranch !== undefined ? { expectedBranch } : {}),
+      ...(actionExpectedBranch !== undefined ? { expectedBranch: actionExpectedBranch } : {}),
       ...(filePaths ? { filePaths } : {}),
       ...(owner?.threadId ? { threadId: owner.threadId } : {}),
       ...(owner?.projectId ? { projectId: owner.projectId } : {}),

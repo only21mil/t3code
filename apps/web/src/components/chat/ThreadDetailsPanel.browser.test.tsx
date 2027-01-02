@@ -30,6 +30,7 @@ const state = vi.hoisted(() => ({
   statusAtom: null as unknown,
   refsAtom: null as unknown,
   commitHook: Promise.withResolvers<{ createdBranch?: string }>(),
+  stackedActionInputs: [] as Record<string, unknown>[],
 }));
 
 // The read of t3.json is a cache: a re-read is the only way to see what is on disk now.
@@ -195,8 +196,9 @@ vi.mock(import("~/state/vcs"), async (importOriginal) => {
       ...actual.vcsActionManager,
       runStackedAction: () => ({
         label: "commit",
-        run: (_registry, input) =>
-          Effect.promise(() => state.commitHook.promise).pipe(
+        run: (_registry, input) => {
+          state.stackedActionInputs.push(input as unknown as Record<string, unknown>);
+          return Effect.promise(() => state.commitHook.promise).pipe(
             Effect.tap((created) =>
               Effect.sync(() =>
                 input.onProgress?.({
@@ -211,7 +213,8 @@ vi.mock(import("~/state/vcs"), async (importOriginal) => {
               ),
             ),
             Effect.andThen(Effect.fail("Rejected by hook")),
-          ),
+          );
+        },
       }),
     },
   };
@@ -245,7 +248,7 @@ function setup(input: {
   issues?: ThreadIssueLink[];
   configLoaded?: boolean;
   hasServerThread?: boolean;
-  repo?: { currentBranch: string; refs: readonly VcsRef[] };
+  repo?: { currentBranch: string; refs: readonly VcsRef[]; hasPrimaryRemote?: boolean };
   workingTree?: { insertions: number; deletions: number; files?: readonly string[] };
   draftId?: DraftId;
 }) {
@@ -273,7 +276,7 @@ function setup(input: {
     ? Atom.make(
         AsyncResult.success({
           isRepo: true,
-          hasPrimaryRemote: true,
+          hasPrimaryRemote: input.repo.hasPrimaryRemote ?? true,
           isDefaultRef: false,
           refName: input.repo.currentBranch,
           hasWorkingTreeChanges: input.workingTree !== undefined,
@@ -307,6 +310,7 @@ function setup(input: {
       )
     : null;
   state.commitHook = Promise.withResolvers();
+  state.stackedActionInputs = [];
   useRightPanelStore.setState({ threadPanelVisibilityByThreadKey: {} });
   const anchor = document.createElement("div");
   document.body.append(anchor);
@@ -566,6 +570,32 @@ it("keeps the message and left-out files of a commit that fails after you left t
   await expect.element(message).not.toBeInTheDocument();
   await openCommitDialog();
   await expect.element(message).toHaveValue("");
+});
+
+it("binds the displayed branch when starting a one-click commit without a remote", async () => {
+  const folder = "/work/quick-commit-branch";
+  using _fixture = setup({
+    workspaceRoot: folder,
+    folder,
+    repo: { currentBranch: "topic", refs: [], hasPrimaryRemote: false },
+    workingTree: { insertions: 1, deletions: 0, files: ["tracked.txt"] },
+  });
+  await using _screen = await render(
+    <RegistryContext.Provider value={appAtomRegistry}>
+      <GitActionsControl
+        target={{ key: folder, cwd: folder, name: "repo" }}
+        threadRef={threadRef}
+      />
+    </RegistryContext.Provider>,
+  );
+
+  await page.getByRole("button", { name: "Commit", exact: true }).click();
+  await vi.waitFor(() => expect(state.stackedActionInputs).toHaveLength(1));
+  expect(state.stackedActionInputs[0]).toMatchObject({
+    action: "commit",
+    expectedBranch: "topic",
+  });
+  state.commitHook.resolve({});
 });
 
 it("lists a linked issue when the project root is not a repository", async () => {
