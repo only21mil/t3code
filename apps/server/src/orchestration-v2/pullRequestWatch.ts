@@ -102,6 +102,17 @@ const approvalKey = (check: PullRequestCheck) => {
   if (run === null) return check.name;
   return isRunJob(check) ? `${run} ${check.name}` : `${run}/`;
 };
+// Key queued workflow runs by run URL so their jobs keep the obligation even if names change.
+const owedKey = (check: PullRequestCheck) => {
+  const run = workflowRunOf(check.url);
+  return run !== null && !isRunJob(check) ? `${run}/` : check.name;
+};
+const matchesOwed = (check: PullRequestCheck, key: string, checkNames: ReadonlySet<string>) => {
+  if (key === check.name) return true;
+  const run = workflowRunOf(key);
+  if (run !== null && key === `${run}/`) return workflowRunOf(check.url) === run;
+  return !checkNames.has(key) && check.name.endsWith(` / ${key}`);
+};
 
 const runningReview = Schema.Struct({
   status: Schema.Literal("running"),
@@ -363,17 +374,17 @@ export function evaluatePullRequestWatch(
     const checkNames = new Set(checks.map((check) => check.name));
     const owed =
       !gateFailed && told.length > 0
-        ? checks
-            .filter(
-              (check) =>
-                check.required !== true &&
-                owedChecks.some(
-                  (name) =>
-                    name === check.name ||
-                    (!checkNames.has(name) && check.name.endsWith(` / ${name}`)),
-                ),
-            )
-            .map((check) => check.name)
+        ? [
+            ...new Set(
+              checks
+                .filter(
+                  (check) =>
+                    check.required !== true &&
+                    owedChecks.some((key) => matchesOwed(check, key, checkNames)),
+                )
+                .map(owedKey),
+            ),
+          ]
         : [];
     const settled =
       failed.length === 0 &&
@@ -394,7 +405,7 @@ export function evaluatePullRequestWatch(
       }
       owedChecks =
         required.length > 0
-          ? unfinished.filter((check) => check.required !== true).map((check) => check.name)
+          ? [...new Set(unfinished.filter((check) => check.required !== true).map(owedKey))]
           : [];
     } else if (settled && owed.length > 0) {
       changes.push({ kind: "checks-passed", count: checks.length, required: false });
@@ -417,15 +428,17 @@ export function evaluatePullRequestWatch(
         gateFailed
           ? owedBefore.length > 0 || rerun || (toldFailed && failed.length < checks.length)
           : owed.some((name) => !failedBefore.includes(name) || !failedChecks.includes(name)) ||
-            newlyFailed.some((check) => owed.includes(check.name))
+            newlyFailed.some((check) => owed.includes(owedKey(check)))
       ) {
         changes.push({
           kind: "checks-finished",
           passed: checks.filter((check) => check.status === "success").length,
           failing: failed,
         });
-        // Keep still-failing owed optional checks so a rerun that recovers can wake with checks-passed.
-        owedChecks = owed.filter((name) => failedChecks.includes(name));
+        // Keep still-failing optional checks so a rerun that recovers can wake with checks-passed.
+        owedChecks = (gateFailed ? [] : failed)
+          .filter((check) => check.required !== true)
+          .map((check) => check.name);
       }
     }
     passed = passedNow;
