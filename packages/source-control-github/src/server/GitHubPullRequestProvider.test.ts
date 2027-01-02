@@ -549,6 +549,68 @@ it.effect("shows deployment reviewer holds without adding fork workflow approval
   ),
 );
 
+it.effect("marks checks incomplete when the unfinished workflow run lookup fails", () =>
+  Effect.gen(function* () {
+    const provider = yield* make;
+    const input = { cwd: "/w", repository: "acme/web", host: "github.com", number: 7 };
+    const checks = [{ name: "build", status: "success" as const, description: null, url: null }];
+    const detail = yield* provider.getChangeRequest(input);
+    expect(detail.workflowApprovalsRequired).toBe(0);
+    expect(detail.checks).toEqual([
+      ...checks,
+      {
+        name: "Workflow run status",
+        status: "pending",
+        description: "GitHub could not determine whether workflow runs are still unfinished.",
+        url: null,
+        placeholder: true,
+      },
+    ]);
+    const refreshed = yield* provider.getChangeRequestChecks!(input);
+    expect(refreshed).toEqual({
+      state: "open",
+      checks: detail.checks,
+      workflowApprovalsRequired: 0,
+    });
+  }).pipe(
+    Effect.provide(
+      mockApi({
+        revalidateChecks: (_input, read) => read,
+        getPullRequestDetail: () =>
+          Effect.succeed({
+            ...openDetail,
+            isCrossRepository: false,
+            checks: [{ name: "build", status: "success", description: null, url: null }],
+          }),
+        getPullRequestChecks: () =>
+          Effect.succeed({
+            ...openDetail,
+            isCrossRepository: false,
+            checks: [{ name: "build", status: "success", description: null, url: null }],
+          }),
+        listUnfinishedWorkflowRuns: () =>
+          Effect.fail(
+            new GitHubRequestPolicy.GitHubApiResponseError({
+              host: "github.com",
+              operation: "listUnfinishedWorkflowRuns",
+              status: 500,
+            }),
+          ),
+        listWorkflowRunsRequiringApproval: () => Effect.succeed([]),
+        getViewerAccess: () =>
+          Effect.succeed({
+            canWrite: true,
+            canTriage: true,
+            canUpdate: true,
+            didAuthor: false,
+            mergeCapabilities: { merge: true, squash: true, rebase: true },
+            autoMergeAllowed: true,
+          }),
+      }),
+    ),
+  ),
+);
+
 describe("getViewerPermissions", () => {
   const layerWithDetail = (
     detail: Effect.Effect<GitHubPullRequestCore, GitHubPullRequestApi.GitHubPullRequestApiError>,

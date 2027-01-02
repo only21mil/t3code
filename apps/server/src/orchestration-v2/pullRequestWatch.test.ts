@@ -1131,6 +1131,131 @@ describe("evaluatePullRequestWatch", () => {
     assert.deepEqual(jumped.next.owedChecks, []);
   });
 
+  it("defers completion on a failed unfinished-run lookup between a queued run and its job", () => {
+    const build = { ...check("build", "success"), required: true };
+    const queuedCi = { ...check("CI", "pending"), required: false, url: run(202) };
+    const unavailableRunStatus: PullRequestCheck = {
+      name: "Workflow run status",
+      status: "pending",
+      description: "GitHub could not determine whether workflow runs are still unfinished.",
+      url: null,
+      placeholder: true,
+    };
+    const smokePending = {
+      ...check("smoke", "pending"),
+      required: false,
+      url: `${run(202)}/job/4`,
+    };
+    const smokeDone = { ...smokePending, status: "success" as const };
+
+    // (a) Green case: required build passed while optional CI is queued.
+    const greenStart = evaluatePullRequestWatch(
+      watch(),
+      detail({ checks: [build, queuedCi] }),
+      noRemarks,
+    );
+    assert.deepEqual(greenStart.changes, [{ kind: "checks-passed", count: 1, required: true }]);
+    assert.deepEqual(greenStart.next.owedChecks, [`${run(202)}/`]);
+    assert.isTrue(greenStart.next.checksPending);
+
+    const greenUnread = evaluatePullRequestWatch(
+      greenStart.next,
+      detail({ checks: [build, unavailableRunStatus] }),
+      noRemarks,
+    );
+    assert.deepEqual(greenUnread.changes, []);
+    assert.deepEqual(greenUnread.next.owedChecks, [`${run(202)}/`]);
+    assert.isTrue(greenUnread.next.checksPending);
+    assert.isTrue(
+      pullRequestWatchWillWake({ source: "agent", snapshot: null, watch: greenUnread.next }),
+    );
+
+    const greenSmoke = evaluatePullRequestWatch(
+      greenUnread.next,
+      detail({ checks: [build, smokePending] }),
+      noRemarks,
+    );
+    assert.deepEqual(greenSmoke.changes, []);
+    const greenFinished = evaluatePullRequestWatch(
+      greenSmoke.next,
+      detail({ checks: [build, smokeDone] }),
+      noRemarks,
+    );
+    assert.deepEqual(greenFinished.changes, [{ kind: "checks-passed", count: 2, required: false }]);
+    assert.deepEqual(greenFinished.next.owedChecks, []);
+    assert.isFalse(greenFinished.next.checksPending);
+
+    // (b) Optional failure case: build passed, optional lint failed, CI queued.
+    const lint = { ...check("lint", "failure"), required: false, attemptId: "CR_1" };
+    const failStart = evaluatePullRequestWatch(
+      watch(),
+      detail({ checks: [build, lint, queuedCi] }),
+      noRemarks,
+    );
+    assert.deepEqual(failStart.changes, [
+      { kind: "checks-failed", failed: [lint] },
+      { kind: "checks-passed", count: 1, required: true },
+    ]);
+    assert.deepEqual(failStart.next.owedChecks, [`${run(202)}/`]);
+
+    const failUnread = evaluatePullRequestWatch(
+      failStart.next,
+      detail({ checks: [build, lint, unavailableRunStatus] }),
+      noRemarks,
+    );
+    assert.deepEqual(failUnread.changes, []);
+    assert.deepEqual(failUnread.next.owedChecks, [`${run(202)}/`]);
+    assert.isTrue(failUnread.next.checksPending);
+    assert.isTrue(
+      pullRequestWatchWillWake({ source: "agent", snapshot: null, watch: failUnread.next }),
+    );
+
+    const failSmoke = evaluatePullRequestWatch(
+      failUnread.next,
+      detail({ checks: [build, lint, smokePending] }),
+      noRemarks,
+    );
+    assert.deepEqual(failSmoke.changes, []);
+    const failFinished = evaluatePullRequestWatch(
+      failSmoke.next,
+      detail({ checks: [build, lint, smokeDone] }),
+      noRemarks,
+    );
+    assert.deepEqual(failFinished.changes, [
+      { kind: "checks-finished", passed: 2, failing: [lint] },
+    ]);
+    assert.deepEqual(failFinished.next.owedChecks, []);
+    assert.isFalse(failFinished.next.checksPending);
+
+    // (c) Rerun case: failed lint disappears into a queued run, lookup fails, then lint finishes.
+    const lintDone = { ...lint, status: "success" as const, attemptId: "CR_2" };
+    const rerunQueued = evaluatePullRequestWatch(
+      evaluatePullRequestWatch(watch(), detail({ checks: [build, lint] }), noRemarks).next,
+      detail({ checks: [build, queuedCi] }),
+      noRemarks,
+    );
+    assert.deepEqual(rerunQueued.next.owedChecks, ["lint"]);
+    const rerunUnread = evaluatePullRequestWatch(
+      rerunQueued.next,
+      detail({ checks: [build, unavailableRunStatus] }),
+      noRemarks,
+    );
+    assert.deepEqual(rerunUnread.changes, []);
+    assert.deepEqual(rerunUnread.next.owedChecks, ["lint"]);
+    assert.isTrue(rerunUnread.next.checksPending);
+    const rerunDone = evaluatePullRequestWatch(
+      evaluatePullRequestWatch(
+        rerunUnread.next,
+        detail({ checks: [build, { ...lintDone, status: "pending" }] }),
+        noRemarks,
+      ).next,
+      detail({ checks: [build, lintDone] }),
+      noRemarks,
+    );
+    assert.deepEqual(rerunDone.changes, [{ kind: "checks-passed", count: 2, required: false }]);
+    assert.deepEqual(rerunDone.next.owedChecks, []);
+  });
+
   it("wakes when the first read of an optional rerun has an unavailable approval status", () => {
     const build = { ...check("build", "success"), required: true };
     const placeholder = { ...check("Workflow approval status", "pending"), placeholder: true };

@@ -75,6 +75,7 @@ export const makeChecksRevalidator = Effect.gen(function* () {
     read: Effect.Effect<
       Pick<GitHubPullRequestDetail, "state" | "checks" | "headSha"> & {
         workflowApprovalsRequired?: number;
+        unfinishedRunsUnavailable?: boolean;
         checksMergeSha?: string;
       },
       GitHubPullRequestApiError
@@ -205,6 +206,7 @@ export const makeChecksRevalidator = Effect.gen(function* () {
           entry.value =
             fresh.checksMergeSha === undefined &&
             fresh.workflowApprovalsRequired !== undefined &&
+            fresh.unfinishedRunsUnavailable !== true &&
             fresh.headSha === head.head.sha
               ? value
               : null;

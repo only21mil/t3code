@@ -284,10 +284,10 @@ export function evaluatePullRequestWatch(
   let toldFailed = false;
   if (checks.length > 0) {
     // A run awaiting approval waits on a person, like a review, so only running checks count.
-    // An unfinished baseline read keeps the seed below for the next one.
+    // An incomplete read cannot show that running checks finished.
     checksPending =
       checks.some((check) => check.status === "pending") ||
-      (checksBaseline && unread && watch.checksPending === true);
+      (unread && watch.checksPending === true);
     // The baseline hides failures from before the watch, but CI running at the start can fail
     // before the first read.
     toldFailed = newlyFailed.length > 0 && (!checksBaseline || watch.checksPending === true);

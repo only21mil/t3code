@@ -2934,6 +2934,22 @@ layer("GitHubPullRequestApi.layer", (it) => {
       yield* revalidate(pullRequestInput, read);
       expect(reads).toBe(3);
       expect(lastKnownRuns?.[0]).toBe(cachedRun);
+
+      // A failed unfinished-run lookup must not be cached across unchanged 304 responses.
+      const unavailableRead = Effect.sync(() => {
+        reads++;
+        return {
+          state: "open" as const,
+          checks: [],
+          headSha: sha,
+          workflowApprovalsRequired: 0,
+          ...(reads === 4 ? { unfinishedRunsUnavailable: true } : {}),
+        };
+      });
+      checkRunsVersion = 2;
+      yield* revalidate(pullRequestInput, unavailableRead);
+      yield* revalidate(pullRequestInput, unavailableRead);
+      expect(reads).toBe(5);
     }).pipe(
       Effect.provideService(GitHubRequestPolicy.PinnedGitHubCredential, {
         host: "github.com",
