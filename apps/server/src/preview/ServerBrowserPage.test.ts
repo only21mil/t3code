@@ -612,6 +612,115 @@ describe("server browser element refs", () => {
     ).toEqual({ label: "Room  1", changed: 1 });
   });
 
+  it("keeps the resolved value when a same-label option is prepended before retry", async () => {
+    await page.setContent(`
+      <select disabled>
+        <option value="eu" label="Room  1">A</option>
+        <option value="eu" label="Room 1">B</option>
+      </select>
+      <script>
+        window.changes = [];
+        const select = document.querySelector("select");
+        select.addEventListener("change", () => {
+          window.changes.push(Array.from(select.selectedOptions, (option) => option.value));
+        });
+        const options = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "options").get;
+        let prepended = false;
+        Object.defineProperty(select, "options", {
+          get() {
+            const list = options.call(this);
+            if (!prepended) {
+              prepended = true;
+              setTimeout(() => {
+                const injected = document.createElement("option");
+                injected.value = "us";
+                injected.label = "Room  1";
+                injected.textContent = "Injected";
+                select.insertBefore(injected, list[0]);
+                select.disabled = false;
+              });
+            }
+            return list;
+          },
+        });
+      </script>`);
+    await expect(
+      ServerBrowserPage.select(page, { selector: "select", values: ["Room  1"] }),
+    ).resolves.toEqual({ selected: ["eu"] });
+    expect(await page.evaluate("window.changes")).toEqual([["eu"]]);
+  });
+
+  it.each([
+    [
+      "aria-disabled select",
+      '<select aria-disabled="true"><option value="eu" label="Room 1">A</option><option value="eu" label="Room  1">B</option></select>',
+    ],
+    [
+      "aria-disabled option",
+      '<select><option value="eu" label="Room 1">A</option><option value="eu" label="Room  1" aria-disabled="true">B</option></select>',
+    ],
+    [
+      "aria-disabled optgroup",
+      '<select><optgroup aria-disabled="true"><option value="eu" label="Room 1">A</option><option value="eu" label="Room  1">B</option></optgroup></select>',
+    ],
+    [
+      "aria-disabled shadow host",
+      '<div id="host" aria-disabled="true"></div><script>document.getElementById("host").attachShadow({ mode: "open" }).innerHTML = \'<select><option value="eu" label="Room 1">A</option><option value="eu" label="Room  1">B</option></select>\';</script>',
+    ],
+  ])("waits instead of selecting a %s on a whitespace collision", async (_label, markup) => {
+    await page.setContent(`
+      ${markup}
+      <script>
+        window.events = [];
+        const select =
+          document.querySelector("select") ??
+          document.getElementById("host").shadowRoot.querySelector("select");
+        select.selectedIndex = -1;
+        for (const type of ["input", "change"]) {
+          select.addEventListener(type, () => window.events.push(type));
+        }
+      </script>`);
+    await expect(
+      ServerBrowserPage.select(page, { selector: "select", values: ["Room  1"], timeoutMs: 250 }),
+    ).rejects.toThrow(/Waited 250ms/);
+    expect(
+      await page.evaluate(`(() => {
+        const select =
+          document.querySelector("select") ??
+          document.getElementById("host").shadowRoot.querySelector("select");
+        return { selectedIndex: select.selectedIndex, events: window.events };
+      })()`),
+    ).toEqual({ selectedIndex: -1, events: [] });
+  });
+
+  it("allows aria-disabled=false to override an aria-disabled ancestor on a whitespace collision", async () => {
+    await page.setContent(
+      '<div aria-disabled="true"><select aria-disabled="false"><option value="eu" label="Room 1">A</option><option value="eu" label="Room  1">B</option></select></div>',
+    );
+    await expect(
+      ServerBrowserPage.select(page, { selector: "select", values: ["Room  1"], timeoutMs: 500 }),
+    ).resolves.toEqual({ selected: ["eu"] });
+    expect(await page.evaluate("document.querySelector('select').selectedIndex")).toBe(1);
+  });
+
+  it("matches each explicit value once in a multi-select alongside a whitespace collision", async () => {
+    await page.setContent(`
+      <select multiple>
+        <option value="eu" label="Room  1">A</option>
+        <option value="eu" label="Room 1">B</option>
+        <option value="us" label="Boston">C</option>
+        <option value="us" label="Denver">D</option>
+      </select>`);
+    await expect(
+      ServerBrowserPage.select(page, { selector: "select", values: ["Room  1", "us"] }),
+    ).resolves.toEqual({ selected: ["eu", "us"] });
+    expect(
+      await page.evaluate(
+        "Array.from(document.querySelector('select').selectedOptions, (option) => option.index)",
+      ),
+    ).toEqual([0, 2]);
+  });
+
   it("keeps a resolved option exact while waiting for another that loads later", async () => {
     // The option list adds "late" only once it has been read, so the lookup always misses it.
     await page.setContent(`

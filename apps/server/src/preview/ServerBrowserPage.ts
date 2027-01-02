@@ -1599,67 +1599,108 @@ const normalizeSelectLabel = (label: string) =>
 const NOT_SELECT_MESSAGE =
   "This element is not a <select>. Click a custom dropdown, then click its option.";
 
-// Revalidates exact labels, visibility, and enabled state atomically inside the page so reorders
-// or label edits between read and selection cannot match a whitespace-normalized look-alike.
+type SelectTarget =
+  | { readonly value: string; readonly label: string }
+  | { readonly value: string }
+  | { readonly raw: string };
+
+// Revalidates resolved targets, visibility, and enabled state atomically inside the page so
+// reorders, prepends, or label edits between read and selection cannot match a look-alike.
 const selectExactOptions = async (
   locator: Locator,
-  entries: ReadonlyArray<string>,
+  targets: ReadonlyArray<SelectTarget>,
   timeoutMs: number,
   deadline: number,
-  remaining: () => number,
 ): Promise<ReadonlyArray<string>> => {
-  type SelectOptionElement = {
+  type SelectCheckElement = {
+    getAttribute: (name: string) => string | null;
+    matches: (selector: string) => boolean;
+    parentElement: SelectCheckElement | null;
+    getRootNode: () => { nodeType: number; host?: SelectCheckElement | null };
+  };
+  type SelectOptionElement = SelectCheckElement & {
     value: string;
     label: string;
     selected: boolean;
-    matches: (selector: string) => boolean;
   };
+  const timeoutError = () =>
+    new ServerBrowserOperationError({
+      tag: "PreviewAutomationTimeoutError",
+      message: `Waited ${timeoutMs}ms for the requested <select> option(s) to become selectable.`,
+    });
   for (;;) {
-    const result = await locator.evaluate(
-      (element, requested) => {
-        if (element.tagName !== "SELECT") return { status: "not-select" as const };
-        const select = element as unknown as {
-          multiple: boolean;
-          options: ArrayLike<SelectOptionElement>;
-          matches: (selector: string) => boolean;
-          closest: (selector: string) => { getAttribute: (name: string) => string | null } | null;
-          checkVisibility: (options?: { visibilityProperty?: boolean }) => boolean;
-          getBoundingClientRect: () => { width: number; height: number };
-          dispatchEvent: (event: Event) => boolean;
-        };
-        const rect = select.getBoundingClientRect();
-        if (
-          select.matches(":disabled") ||
-          select.closest("[aria-disabled]")?.getAttribute("aria-disabled")?.toLowerCase() ===
-            "true" ||
-          !select.checkVisibility({ visibilityProperty: true }) ||
-          rect.width === 0 ||
-          rect.height === 0
-        ) {
-          return { status: "retry" as const };
-        }
-        const options = Array.from(select.options);
-        const matched = new Set<SelectOptionElement>();
-        for (const entry of requested) {
-          const match =
-            options.find((option) => option.value === entry) ??
-            options.find((option) => option.label === entry) ??
-            options.find((option) => option.label.trim() === entry.trim());
-          if (!match || match.matches(":disabled")) return { status: "retry" as const };
-          matched.add(match);
-        }
-        const selected = options.filter((option) => matched.has(option));
-        const finalSelection = select.multiple ? selected : selected.slice(0, 1);
-        for (const option of options) option.selected = false;
-        for (const option of finalSelection) option.selected = true;
-        const values = finalSelection.map((option) => option.value);
-        select.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
-        select.dispatchEvent(new Event("change", { bubbles: true }));
-        return { status: "selected" as const, selected: values };
-      },
-      [...entries],
-      { timeout: remaining() },
-    );
+    const leftBefore = deadline - Date.now();
+    if (leftBefore <= 0) throw timeoutError();
+    const result = await locator
+      .evaluate(
+        (element, requested) => {
+          if (element.tagName !== "SELECT") return { status: "not-select" as const };
+          const select = element as unknown as SelectCheckElement & {
+            multiple: boolean;
+            options: ArrayLike<SelectOptionElement>;
+            checkVisibility: (options?: { visibilityProperty?: boolean }) => boolean;
+            getBoundingClientRect: () => { width: number; height: number };
+            dispatchEvent: (event: Event) => boolean;
+          };
+          const isDisabled = (node: SelectCheckElement) => {
+            if (node.matches(":disabled")) return true;
+            for (let current: SelectCheckElement | null = node; current;) {
+              const ariaDisabled = current.getAttribute("aria-disabled")?.toLowerCase();
+              if (ariaDisabled === "true") return true;
+              if (ariaDisabled === "false") return false;
+              const root = current.getRootNode();
+              current =
+                current.parentElement ?? (root.nodeType === 11 ? (root.host ?? null) : null);
+            }
+            return false;
+          };
+          const rect = select.getBoundingClientRect();
+          if (
+            isDisabled(select) ||
+            !select.checkVisibility({ visibilityProperty: true }) ||
+            rect.width === 0 ||
+            rect.height === 0
+          ) {
+            return { status: "retry" as const };
+          }
+          const options = Array.from(select.options);
+          const matchTarget = (target: SelectTarget): SelectOptionElement | undefined => {
+            if ("label" in target)
+              return options.find(
+                (option) => option.value === target.value && option.label === target.label,
+              );
+            if ("value" in target) return options.find((option) => option.value === target.value);
+            return (
+              options.find((option) => option.value === target.raw) ??
+              options.find((option) => option.label === target.raw) ??
+              options.find((option) => option.label.trim() === target.raw.trim())
+            );
+          };
+          const matched = new Set<SelectOptionElement>();
+          for (const target of requested) {
+            const match = matchTarget(target);
+            if (select.multiple && (!match || isDisabled(match)))
+              return { status: "retry" as const };
+            if (match) matched.add(match);
+          }
+          const selected = options.filter((option) => matched.has(option));
+          const finalSelection = select.multiple ? selected : selected.slice(0, 1);
+          if (!select.multiple && (!finalSelection[0] || isDisabled(finalSelection[0])))
+            return { status: "retry" as const };
+          for (const option of options) option.selected = false;
+          for (const option of finalSelection) option.selected = true;
+          const values = finalSelection.map((option) => option.value);
+          select.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
+          select.dispatchEvent(new Event("change", { bubbles: true }));
+          return { status: "selected" as const, selected: values };
+        },
+        [...targets],
+        { timeout: leftBefore },
+      )
+      .catch((error: unknown) => {
+        if (error instanceof Error && error.name === "TimeoutError") throw timeoutError();
+        throw error;
+      });
     if (result.status === "not-select")
       throw new ServerBrowserOperationError({
         tag: "PreviewAutomationTargetNotEditableError",
@@ -1667,11 +1708,7 @@ const selectExactOptions = async (
       });
     if (result.status === "selected") return result.selected;
     const left = deadline - Date.now();
-    if (left <= 0)
-      throw new ServerBrowserOperationError({
-        tag: "PreviewAutomationTimeoutError",
-        message: `Waited ${timeoutMs}ms for the requested <select> option(s) to become selectable.`,
-      });
+    if (left <= 0) throw timeoutError();
     await new Promise((resolve) => setTimeout(resolve, Math.min(WAIT_POLL_MS, left)));
   }
 };
@@ -1705,12 +1742,12 @@ export const select = async (
   // whitespace-normalized, so either alone can pick an earlier option. On a collision, select
   // atomically inside the page so a reorder or edit after this read cannot hit a look-alike.
   let hasCollision = false;
-  const choices = input.values.map((entry) => {
+  const targets: SelectTarget[] = input.values.map((entry) => {
     if (options.some((option) => option.value === entry)) return { value: entry };
     const option =
       options.find((option) => option.label === entry) ??
       options.find((option) => option.label.trim() === entry.trim());
-    if (!option) return undefined;
+    if (!option) return { raw: entry };
     const normalized = normalizeSelectLabel(option.label);
     if (
       options.some(
@@ -1726,16 +1763,18 @@ export const select = async (
   });
   if (hasCollision) {
     return {
-      selected: await selectExactOptions(locator, input.values, timeoutMs, deadline, remaining),
+      selected: await selectExactOptions(locator, targets, timeoutMs, deadline),
     };
   }
-  const resolved = choices.filter((choice) => choice !== undefined);
+  const resolved = targets.filter(
+    (target): target is Exclude<SelectTarget, { readonly raw: string }> => !("raw" in target),
+  );
   // Playwright takes all strings or all objects, so an option not loaded yet sends resolved ones as values.
   return {
     selected: await locator.selectOption(
-      resolved.length === choices.length
+      resolved.length === targets.length
         ? resolved
-        : choices.map((choice, index) => choice?.value ?? input.values[index]!),
+        : targets.map((target) => ("raw" in target ? target.raw : target.value)),
       { timeout: remaining() },
     ),
   };
