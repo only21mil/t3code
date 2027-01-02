@@ -639,6 +639,45 @@ describe("server browser element refs", () => {
     },
   );
 
+  it.each([
+    ["option.value = 'USA'", "USA"],
+    ["option.value = 'other'; option.textContent = 'USA'", "other"],
+  ])(
+    "keeps unmatched single-select alternatives eligible while Playwright waits (%s)",
+    async (mutate, expected) => {
+      await page.setContent(`
+        <select disabled><option value="">Pick</option><option value="US">United States</option></select>
+        <script>
+          const select = document.querySelector("select");
+          const options = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "options").get;
+          let mutated = false;
+          Object.defineProperty(select, "options", {
+            get() {
+              const list = options.call(this);
+              if (!mutated) {
+                mutated = true;
+                const option = list[1];
+                queueMicrotask(() => {
+                  ${mutate};
+                });
+                setTimeout(() => {
+                  select.disabled = false;
+                }, 100);
+              }
+              return list;
+            },
+          });
+        </script>`);
+      await expect(
+        ServerBrowserPage.select(page, {
+          selector: "select",
+          values: ["US", "USA"],
+          timeoutMs: 1_500,
+        }),
+      ).resolves.toEqual({ selected: [expected] });
+    },
+  );
+
   it("keeps a resolved label match when a later option adds a matching value", async () => {
     await page.setContent(`
       <select multiple><option value="0">1</option></select>

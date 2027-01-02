@@ -1669,12 +1669,19 @@ export const select = async (
       });
     // A label match passes value and label: options can share a value, and Playwright matches labels
     // whitespace-normalized, so either alone can pick an earlier option. Keep still-valid matches
-    // across polls and wait for missing options on <select multiple> rather than sending bare values.
+    // across polls; single selects keep unmatched alternatives eligible while Playwright waits.
     choices = resolveSelectChoices(state.options, input.values, choices);
     const resolved = choices.filter((choice) => choice !== undefined);
     if (resolved.length === choices.length || (!state.multiple && resolved.length > 0)) {
+      const optionsToSelect = state.multiple
+        ? resolved
+        : choices.flatMap<{ readonly value?: string; readonly label?: string }>((choice, index) => {
+            if (choice !== undefined) return [choice];
+            const entry = input.values[index]!;
+            return [{ value: entry }, { label: entry }];
+          });
       return {
-        selected: await locator.selectOption(resolved, { timeout: remaining() }),
+        selected: await locator.selectOption(optionsToSelect, { timeout: remaining() }),
       };
     }
     const waitMs = Math.min(attempt === 0 ? 20 : WAIT_POLL_MS, deadline - Date.now());
