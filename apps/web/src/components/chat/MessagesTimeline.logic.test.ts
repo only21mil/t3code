@@ -1445,6 +1445,61 @@ describe("deriveMessagesTimelineRows", () => {
 
     const blank = searchEntry("search-blank", "   ");
     expect(workEntryDisplayLabel(blank, undefined)).toBe("Searched foo");
+
+    const dynamicEntry = (
+      id: string,
+      toolName: string,
+      title: string | null,
+      input: Record<string, unknown>,
+    ) => {
+      const source: OrchestrationV2ProjectedTurnItem = {
+        ...fixture.visibleTurnItems[0]!,
+        sourceItemId: TurnItemId.make(id),
+        item: {
+          id: TurnItemId.make(id),
+          threadId: fixture.threadId,
+          runId: fixture.runId,
+          nodeId: null,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 1,
+          startedAt: DateTime.makeUnsafe(fixture.time(1)),
+          completedAt: DateTime.makeUnsafe(fixture.time(1)),
+          updatedAt: DateTime.makeUnsafe(fixture.time(1)),
+          type: "dynamic_tool",
+          toolName,
+          title,
+          input,
+          status: "completed",
+        },
+      };
+      const [entry] = deriveTimelineEntriesFromVisibleTurnItems({
+        visibleTurnItems: [source],
+        optimisticMessages: [],
+      });
+      if (entry?.kind !== "work") throw new Error("Expected a dynamic_tool work entry");
+      return entry.entry;
+    };
+
+    const readStructured = dynamicEntry("read-structured", "Read", "Read /work/a.ts", {
+      path: "/work/a.ts ",
+    });
+    expect(readStructured.label).toBe("Read /work/a.ts ");
+    expect(workEntryDisplayLabel(readStructured, undefined)).toBe("Read /work/a.ts ");
+
+    const readTitleOnly = dynamicEntry("read-title-only", "Read", "Read  trailing.ts ", {});
+    expect(readTitleOnly.label).toBe("Read  trailing.ts ");
+    expect(readTitleOnly.toolTitle).toBe("Read  trailing.ts ");
+    expect(workEntryDisplayLabel(readTitleOnly, undefined)).toBe("Read  trailing.ts ");
+
+    const searchDynamic = dynamicEntry("search-dynamic", "grep", "Searched foo in dir ", {
+      pattern: "foo",
+      path: "dir ",
+    });
+    expect(searchDynamic.label).toBe("Searched foo in dir ");
+    expect(searchDynamic.toolTitle).toBe("Searched foo in dir ");
   });
 });
 

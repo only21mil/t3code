@@ -15622,4 +15622,40 @@ describe("ClaudeAdapter subagents, workflows & native goals", () => {
       }).pipe(Effect.provide(layerAdapterTest)),
     );
   });
+
+  it.effect("preserves leading and trailing whitespace in Claude Read tool titles", () =>
+    Effect.gen(function* () {
+      const h = yield* makeClaudeHarness();
+      yield* h.startTurn("Read the spaced file");
+      yield* h.claude.emitAll([
+        F.assistantToolUse({
+          id: "toolu-read-space",
+          name: "Read",
+          input: { file_path: " trailing.ts " },
+        }),
+        F.raw({
+          type: "user",
+          message: {
+            role: "user",
+            content: [
+              {
+                type: "tool_result",
+                tool_use_id: "toolu-read-space",
+                content: "contents",
+                is_error: false,
+              },
+            ],
+          },
+        }),
+        F.result({ result: "Done." }),
+      ]);
+      assert.equal((yield* h.awaitTerminal(1)).status, "completed");
+      const readItem = h.harness
+        .eventsOf("turn_item.updated")
+        .map((e) => e.turnItem)
+        .find((item) => item.type === "dynamic_tool" && item.toolName === "Read");
+      assert.isDefined(readItem);
+      assert.equal(readItem?.title, "Read  trailing.ts ");
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
 });

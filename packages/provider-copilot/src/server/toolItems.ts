@@ -237,7 +237,10 @@ export function copilotToolItem(
         : { results: [{ ...(url === undefined ? {} : { url }), snippet: text }] }),
     };
   }
-  const readPath = start.toolName === "view" ? nonBlank(args.path) : undefined;
+  const readPath =
+    start.toolName === "view" && typeof args.path === "string" && args.path.trim().length > 0
+      ? args.path
+      : undefined;
   return {
     ...base,
     title: readPath === undefined ? (start.toolTitle ?? null) : formatReadToolLabel(readPath),

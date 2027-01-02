@@ -375,8 +375,17 @@ function projectedWorkEntry(
   locale?: string,
 ): WorkLogEntry {
   const { item } = row;
+  const classifiedDynamicTool =
+    item.type === "dynamic_tool"
+      ? classifyToolActivity({
+          itemType: "dynamic_tool_call",
+          data: { toolName: item.toolName ?? undefined, input: item.input },
+        })
+      : undefined;
   const title =
-    item.type === "file_search"
+    item.type === "file_search" ||
+    classifiedDynamicTool === "read" ||
+    classifiedDynamicTool === "search"
       ? item.title && item.title.trim().length > 0
         ? item.title
         : null
@@ -487,18 +496,17 @@ function projectedWorkEntry(
       };
     }
     case "dynamic_tool": {
-      const classified = classifyToolActivity({
-        itemType: "dynamic_tool_call",
-        data: { toolName: item.toolName ?? undefined, input: item.input },
-      });
       const [readPath] = collectToolFilePaths({ input: item.input });
       return {
         ...common,
         label:
+          (classifiedDynamicTool === "read" && readPath
+            ? formatReadToolLabel(readPath, 0, resolve)
+            : undefined) ??
           title ??
-          (classified === "read"
-            ? formatReadToolLabel(readPath ?? "", 0, resolve)
-            : classified === "search"
+          (classifiedDynamicTool === "read"
+            ? formatReadToolLabel("", 0, resolve)
+            : classifiedDynamicTool === "search"
               ? (formatSearchToolLabel({ input: item.input }, resolve) ??
                 item.toolName ??
                 resolve(msg({ context: "noun" })`Tool call`))

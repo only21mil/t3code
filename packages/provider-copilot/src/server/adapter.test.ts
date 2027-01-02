@@ -1,6 +1,6 @@
 import { CopilotClient } from "@microsoft/copilot-sdk";
 import { assert, describe, it, vi } from "@effect/vitest";
-import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { TOOL_STOPPED_AWAITING_APPROVAL } from "@t3tools/contracts/orchestrationV2";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
@@ -9,6 +9,7 @@ import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
 import { ProviderContinuationRequests } from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as AdapterHarness from "@t3tools/provider-testing/adapterHarness";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
@@ -23,6 +24,7 @@ import {
   type FakeCopilotSession,
 } from "./fakeCopilotSdk.ts";
 import { copilotProviderModels } from "./models.ts";
+import { copilotToolItem } from "./toolItems.ts";
 import {
   CopilotSdk,
   copilotEnvironmentProvider,
@@ -1323,5 +1325,53 @@ describe("CopilotAdapter", () => {
         }),
       ),
     );
+  });
+
+  it("preserves leading and trailing whitespace in Copilot view Read titles", () => {
+    const at = DateTime.makeUnsafe("2026-06-20T00:00:00.000Z");
+    const base = {
+      id: TurnItemId.make("copilot-read"),
+      threadId: ThreadId.make("thread"),
+      runId: null,
+      nodeId: null,
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal: 1,
+      status: "completed" as const,
+      title: null,
+      startedAt: at,
+      completedAt: at,
+      updatedAt: at,
+    };
+
+    const spaced = copilotToolItem(base, {
+      start: {
+        toolCallId: "view-1",
+        toolName: "view",
+        arguments: { path: " trailing.ts " },
+      },
+      streamedOutput: "",
+    });
+    assert.equal(spaced.type, "dynamic_tool");
+    assert.equal(spaced.title, "Read  trailing.ts ");
+    if (spaced.type === "dynamic_tool") {
+      assert.equal(spaced.toolName, "Read");
+    }
+
+    const blank = copilotToolItem(base, {
+      start: {
+        toolCallId: "view-2",
+        toolName: "view",
+        toolTitle: "Inspect file",
+        arguments: { path: "   " },
+      },
+      streamedOutput: "",
+    });
+    assert.equal(blank.title, "Inspect file");
+    if (blank.type === "dynamic_tool") {
+      assert.equal(blank.toolName, "view");
+    }
   });
 });

@@ -1372,6 +1372,47 @@ describe("buildThreadFeed", () => {
 
     const blank = searchActivity("item-search-blank", "   ");
     expect(workEntryRowLabel(blank.workEntry)).toBe("Searched foo");
+
+    const dynamicActivity = (
+      id: string,
+      toolName: string,
+      title: string | null,
+      input: Record<string, unknown>,
+    ) =>
+      buildThreadFeed([
+        projected(
+          {
+            ...base(id, "2026-06-20T00:00:03.000Z", 2),
+            type: "dynamic_tool",
+            status: "completed",
+            toolName,
+            title,
+            input,
+          },
+          0,
+        ),
+      ]).flatMap((entry) => (entry.type === "activity-group" ? entry.activities : []))[0]!;
+
+    const readStructured = dynamicActivity("item-read-structured", "Read", "Read /work/a.ts", {
+      path: "/work/a.ts ",
+    });
+    expect(readStructured.summary).toBe("Read /work/a.ts ");
+    expect(workEntryRowLabel(readStructured.workEntry)).toBe("Read /work/a.ts ");
+
+    const readTitleOnly = dynamicActivity("item-read-title-only", "Read", "Read  trailing.ts ", {});
+    expect(readTitleOnly.summary).toBe("Read  trailing.ts ");
+    expect(readTitleOnly.workEntry.toolTitle).toBe("Read  trailing.ts ");
+    expect(workEntryRowLabel(readTitleOnly.workEntry)).toBe("Read  trailing.ts ");
+
+    const readBlank = dynamicActivity("item-read-blank", "Read", "   ", {});
+    expect(readBlank.summary).toBe("Read file");
+
+    const searchDynamic = dynamicActivity("item-search-dynamic", "grep", "Searched foo in dir ", {
+      pattern: "foo",
+      path: "dir ",
+    });
+    expect(searchDynamic.summary).toBe("Searched foo in dir ");
+    expect(searchDynamic.workEntry.toolTitle).toBe("Searched foo in dir ");
   });
 
   it("labels a retry row by its attempt and outcome instead of its stale message", () => {

@@ -2489,7 +2489,7 @@ const ACP_SUBAGENT_TRAILING_DRAIN_POLL_MS = [
   500, 1_000, 1_500, 2_000, 2_000, 3_000, 4_000, 5_000, 5_000, 6_000,
 ] as const;
 
-function buildAcpStandardToolTurnItem(input: {
+export function buildAcpStandardToolTurnItem(input: {
   readonly base: {
     readonly id: OrchestrationV2TurnItem["id"];
     readonly threadId: ThreadId;
@@ -2542,7 +2542,7 @@ function buildAcpStandardToolTurnItem(input: {
       const viewedImagePath = viewedImagePreviewPath(path);
       return {
         ...base,
-        title: path ? formatReadToolLabel(path) : (title ?? "Read file"),
+        title: readPath ? formatReadToolLabel(readPath) : (title ?? "Read file"),
         type: "dynamic_tool",
         toolName: "Read",
         ...(viewedImagePath === undefined ? {} : { viewedImagePath }),

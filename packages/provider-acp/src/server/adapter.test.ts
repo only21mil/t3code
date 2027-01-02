@@ -1,10 +1,15 @@
+import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 
 import { McpServerName } from "@t3tools/contracts/agentTools";
-import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 
-import { acpMcpContext, acpUnnamedTextEndsInsideCode } from "./adapter.ts";
+import {
+  acpMcpContext,
+  acpUnnamedTextEndsInsideCode,
+  buildAcpStandardToolTurnItem,
+} from "./adapter.ts";
 
 describe("acpMcpContext", () => {
   it("reaches gateway-routed servers over the stdio bridge when the agent takes no HTTP", () => {
@@ -64,5 +69,52 @@ describe("acpUnnamedTextEndsInsideCode", () => {
     expect(acpUnnamedTextEndsInsideCode("I'll search **/*.ts for usages.")).toBe(false);
     expect(acpUnnamedTextEndsInsideCode("Checking")).toBe(false);
     expect(acpUnnamedTextEndsInsideCode("")).toBe(false);
+  });
+});
+
+describe("buildAcpStandardToolTurnItem", () => {
+  it("preserves leading and trailing whitespace in read titles from locations and rawInput", () => {
+    const at = DateTime.makeUnsafe("2026-06-20T00:00:00.000Z");
+    const makeBase = (id: string) => ({
+      id: TurnItemId.make(id),
+      threadId: ThreadId.make("thread"),
+      runId: null,
+      nodeId: null,
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal: 1,
+      status: "completed" as const,
+      title: "Read /work/a.ts",
+      startedAt: at,
+      completedAt: at,
+      updatedAt: at,
+    });
+
+    const fromLocation = buildAcpStandardToolTurnItem({
+      base: makeBase("read-location"),
+      toolCall: {
+        toolCallId: "read-location",
+        kind: "read",
+        data: { locations: [{ path: "/work/a.ts " }] },
+      },
+      searchedFile: false,
+    });
+    expect(fromLocation.title).toBe("Read /work/a.ts ");
+    expect(fromLocation.type === "dynamic_tool" ? fromLocation.input : undefined).toEqual({
+      path: "/work/a.ts ",
+    });
+
+    const fromInput = buildAcpStandardToolTurnItem({
+      base: makeBase("read-input"),
+      toolCall: {
+        toolCallId: "read-input",
+        kind: "read",
+        data: { rawInput: { path: " trailing.ts " } },
+      },
+      searchedFile: false,
+    });
+    expect(fromInput.title).toBe("Read  trailing.ts ");
   });
 });

@@ -433,7 +433,11 @@ export function workEntryRowLabel(
         resolve,
       );
     }
-    if (!expanded) return resolve(msg("Read file"));
+    if (!expanded) {
+      return entry.label.trim().toLowerCase() === "read" || entry.label.trim().length === 0
+        ? resolve(msg("Read file"))
+        : entry.label;
+    }
   }
   const preview =
     entry.command ??
@@ -773,6 +777,30 @@ function itemSummary(
       resolve(msg("Searched files"))
     );
   }
+  if (!toolPresentation && item.type === "dynamic_tool") {
+    const classified = classifyToolActivity({
+      itemType: "dynamic_tool_call",
+      data: { toolName: item.toolName ?? undefined, input: item.input },
+    });
+    if (classified === "read") {
+      const [path] = collectToolFilePaths({ input: item.input });
+      if (path) {
+        return formatReadToolLabel(path, 0, resolve);
+      }
+      return (
+        (item.title && item.title.trim().length > 0 ? item.title : undefined) ??
+        formatReadToolLabel("", 0, resolve)
+      );
+    }
+    if (classified === "search") {
+      return (
+        (item.title && item.title.trim().length > 0 ? item.title : undefined) ??
+        formatSearchToolLabel({ input: item.input }, resolve) ??
+        item.toolName ??
+        resolve(msg("Tool call"))
+      );
+    }
+  }
   const title =
     (item.type === "dynamic_tool"
       ? dynamicToolTitle(item.toolName, item.input, item.title, resolve)
@@ -823,24 +851,8 @@ function itemSummary(
       return resolve(msg("Move this thread"));
     case "link_request":
       return resolve(msg`Link ${{ target: linkRequestTargetName(item, resolve) }}`);
-    case "dynamic_tool": {
-      const classified = classifyToolActivity({
-        itemType: "dynamic_tool_call",
-        data: { toolName: item.toolName ?? undefined, input: item.input },
-      });
-      if (classified === "read") {
-        const [path] = collectToolFilePaths({ input: item.input });
-        return formatReadToolLabel(path ?? "", 0, resolve);
-      }
-      if (classified === "search") {
-        return (
-          formatSearchToolLabel({ input: item.input }, resolve) ??
-          item.toolName ??
-          resolve(msg("Tool call"))
-        );
-      }
+    case "dynamic_tool":
       return toolPresentation?.displayName ?? item.toolName ?? resolve(msg("Tool call"));
-    }
     case "proposed_plan":
       return resolve(msg("Proposed plan"));
     case "todo_list":
@@ -927,8 +939,17 @@ function toWorkLogEntry(
   detail: string | null,
   resolve: M,
 ): WorkLogPresentationEntry {
+  const classifiedDynamicTool =
+    item.type === "dynamic_tool"
+      ? classifyToolActivity({
+          itemType: "dynamic_tool_call",
+          data: { toolName: item.toolName ?? undefined, input: item.input },
+        })
+      : undefined;
   const title =
-    item.type === "file_search"
+    item.type === "file_search" ||
+    classifiedDynamicTool === "read" ||
+    classifiedDynamicTool === "search"
       ? item.title && item.title.trim().length > 0
         ? item.title
         : null

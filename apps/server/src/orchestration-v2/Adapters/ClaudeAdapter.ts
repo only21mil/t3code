@@ -5122,11 +5122,12 @@ function inputRecordValue(input: ClaudeNativeToolInput, key: string): unknown {
 function firstStringInputField(
   input: ClaudeNativeToolInput,
   keys: ReadonlyArray<string>,
+  trim = true,
 ): string | undefined {
   for (const key of keys) {
     const value = inputRecordValue(input, key);
     if (typeof value === "string" && value.trim().length > 0) {
-      return value.trim();
+      return trim ? value.trim() : value;
     }
   }
   return undefined;
@@ -9904,7 +9905,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             completedAt,
           };
           const readPath = ["read", "read file"].includes(input.classification.normalizedName)
-            ? firstStringInputField(input.toolInput, ["file_path", "path"])?.trim()
+            ? firstStringInputField(input.toolInput, ["file_path", "path"], false)
             : undefined;
           const nativeToolInput = claudeNativeToolInputValue(input.toolInput);
           const searchTitle = ["grep", "glob", "ls"].includes(input.classification.normalizedName)

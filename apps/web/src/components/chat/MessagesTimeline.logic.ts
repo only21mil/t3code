@@ -243,7 +243,9 @@ export function workEntryDisplayLabel(
         );
   }
   if (action === "read" && !entry.viewedImagePath) {
-    return resolve(msg("Read file"));
+    return entry.label.trim().toLowerCase() === "read" || entry.label.trim().length === 0
+      ? resolve(msg("Read file"))
+      : entry.label;
   }
   const heading = normalizeCompactToolLabel(entry.toolTitle || entry.label);
   return `${heading.charAt(0).toUpperCase()}${heading.slice(1)}`;
