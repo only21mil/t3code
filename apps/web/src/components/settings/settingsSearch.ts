@@ -2209,15 +2209,24 @@ interface FastWorktreeCheckoutSearchEnvironment {
 export function getFastWorktreeCheckoutSearchAvailability(
   environments: readonly FastWorktreeCheckoutSearchEnvironment[],
   selectedEnvironments: readonly FastWorktreeCheckoutSearchEnvironment[],
+  scopeKind: ResolvedSettingsScope["kind"],
 ) {
   const supports = (environment: FastWorktreeCheckoutSearchEnvironment) =>
     environment.connection.phase === "connected" &&
     environment.serverConfig?.environment.capabilities.fastWorktreeCheckout === true;
+  // Project/checkout scopes cannot show this row, so check All before offering it.
+  const targetEnvironments =
+    scopeKind === "project" || scopeKind === "checkout"
+      ? environments.filter(
+          (environment) =>
+            environment.connection.phase === "connected" && environment.serverConfig !== null,
+        )
+      : selectedEnvironments;
   return {
     eligibleEnvironmentIds: environments
       .filter(supports)
       .map((environment) => environment.environmentId),
-    isTargetAvailable: selectedEnvironments.length > 0 && selectedEnvironments.every(supports),
+    isTargetAvailable: targetEnvironments.length > 0 && targetEnvironments.every(supports),
   };
 }
 

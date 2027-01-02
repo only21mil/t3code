@@ -304,6 +304,7 @@ describe("searchSettings", () => {
       getFastWorktreeCheckoutSearchAvailability(
         [supported, otherSupported],
         [supported, otherSupported],
+        "all",
       ),
     ).toEqual({
       eligibleEnvironmentIds: [supported.environmentId, otherSupported.environmentId],
@@ -313,22 +314,65 @@ describe("searchSettings", () => {
       getFastWorktreeCheckoutSearchAvailability(
         [supported, legacy, offlineSupported],
         [supported, legacy],
+        "all",
       ),
     ).toEqual({
       eligibleEnvironmentIds: [supported.environmentId],
       isTargetAvailable: false,
     });
-    expect(getFastWorktreeCheckoutSearchAvailability([supported, legacy], [supported])).toEqual({
+    expect(
+      getFastWorktreeCheckoutSearchAvailability([supported, legacy], [supported], "environment"),
+    ).toEqual({
       eligibleEnvironmentIds: [supported.environmentId],
       isTargetAvailable: true,
     });
-    expect(getFastWorktreeCheckoutSearchAvailability([supported, legacy], [legacy])).toEqual({
+    expect(
+      getFastWorktreeCheckoutSearchAvailability([supported, legacy], [legacy], "environment"),
+    ).toEqual({
       eligibleEnvironmentIds: [supported.environmentId],
       isTargetAvailable: false,
     });
-    expect(getFastWorktreeCheckoutSearchAvailability([legacy], [legacy])).toEqual({
+    expect(getFastWorktreeCheckoutSearchAvailability([legacy], [legacy], "all")).toEqual({
       eligibleEnvironmentIds: [],
       isTargetAvailable: false,
+    });
+    expect(
+      getFastWorktreeCheckoutSearchAvailability([supported, legacy], [supported], "project"),
+    ).toEqual({
+      eligibleEnvironmentIds: [supported.environmentId],
+      isTargetAvailable: false,
+    });
+    expect(
+      getFastWorktreeCheckoutSearchAvailability([supported, legacy], [supported], "checkout"),
+    ).toEqual({
+      eligibleEnvironmentIds: [supported.environmentId],
+      isTargetAvailable: false,
+    });
+    expect(
+      getFastWorktreeCheckoutSearchAvailability(
+        [supported, otherSupported],
+        [supported],
+        "project",
+      ),
+    ).toEqual({
+      eligibleEnvironmentIds: [supported.environmentId, otherSupported.environmentId],
+      isTargetAvailable: true,
+    });
+    expect(
+      getFastWorktreeCheckoutSearchAvailability(
+        [
+          supported,
+          {
+            ...legacy,
+            connection: { phase: "offline" as const },
+          },
+        ],
+        [supported],
+        "project",
+      ),
+    ).toEqual({
+      eligibleEnvironmentIds: [supported.environmentId],
+      isTargetAvailable: true,
     });
   });
 });

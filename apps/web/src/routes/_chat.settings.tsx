@@ -80,7 +80,7 @@ function SettingsScopeBoundary({ pathname, children }: { pathname: string; child
   const targetAvailability =
     agentFeedbackAvailability ??
     (searchTarget?.fastWorktreeCheckoutOnly
-      ? getFastWorktreeCheckoutSearchAvailability(environments, connectedEnvironments)
+      ? getFastWorktreeCheckoutSearchAvailability(environments, connectedEnvironments, scope.kind)
       : searchTarget?.requiresThreadAutoSettlement
         ? getThreadAutoSettlementSearchAvailability(environments, scope)
         : null);
