@@ -95,22 +95,8 @@ describe("continueIssuePage", () => {
       issueCursorsForHost(next.nextCursors, "github.com"),
     );
     expect(done.nextCursors).toEqual({ "linear.app ENG": "l1" });
+    expect(done.errors).toEqual([failure]);
     expect(done.moreFailed).toBe(true);
-
-    const linearRequestFailed = continueIssuePage(first, { failure: "offline" }, linear);
-    const afterGithub = continueIssuePage(
-      linearRequestFailed,
-      answer({ entries: [entry({ key: "2" })], nextCursors: { "github.com acme/api": "c2" } }),
-      github,
-    );
-    expect(afterGithub.moreFailures).toEqual({ "linear.app ENG": "offline" });
-    expect(afterGithub.moreFailure).toBe("offline");
-    expect(afterGithub.moreFailed).toBe(true);
-
-    const linearRecovered = continueIssuePage(afterGithub, answer({}), linear);
-    expect(linearRecovered.moreFailures).toEqual({});
-    expect(linearRecovered.moreFailure).toBeNull();
-    expect(linearRecovered.moreFailed).toBe(false);
   });
 });
 
@@ -216,6 +202,56 @@ describe("holdIssuePages", () => {
         environmentId,
       ),
     ).toBe(reread);
+  });
+
+  it("keeps a failed tracker's error when a later reread round only continues a deeper tracker", async () => {
+    const github = { "github.com acme/api": "g1" };
+    const linear = { "linear.app ENG": "l1" };
+    const both = { ...github, ...linear };
+    const linearError = { projectId: api, projectTitle: "ENG", message: "offline" };
+    const initial = hold(answer({ entries: [entry({ key: "1" })], nextCursors: both }));
+    const afterRound1 = continueIssuePage(
+      initial,
+      answer({
+        entries: [entry({ key: "2" })],
+        nextCursors: { "github.com acme/api": "g2", ...linear },
+      }),
+      both,
+    );
+    const deeper = continueIssuePage(
+      afterRound1,
+      answer({ entries: [entry({ key: "3" })] }),
+      issueCursorsForHost(afterRound1.nextCursors, "github.com"),
+    );
+    expect(deeper.depth).toEqual({ "github.com acme/api": 2, "linear.app ENG": 1 });
+
+    const refreshed = answer({ entries: [entry({ key: "1" })], nextCursors: both });
+    const held = holdIssuePages(
+      [[environmentId, refreshed]],
+      new Map([[environmentId, deeper]]),
+    ).get(environmentId)!;
+    const asked: unknown[] = [];
+    const reread = await rereadIssuePage({ ...held, rereading: refreshed }, async (next) => {
+      asked.push(next);
+      if ("linear.app ENG" in next) {
+        return answer({
+          entries: [entry({ key: "2" })],
+          errors: [linearError],
+          nextCursors: { "github.com acme/api": "g2", ...linear },
+        });
+      }
+      return answer({ entries: [entry({ key: "3" })] });
+    });
+
+    expect(asked).toEqual([both, { "github.com acme/api": "g2" }]);
+    expect(reread.nextCursors).toEqual(linear);
+    expect(reread.errors).toEqual([linearError]);
+    expect(reread.moreFailed).toBe(true);
+
+    const retried = continueIssuePage(reread, answer({}), linear);
+    expect(retried.nextCursors).toEqual({});
+    expect(retried.errors).toEqual([]);
+    expect(retried.moreFailed).toBe(false);
   });
 });
 

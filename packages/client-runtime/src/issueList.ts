@@ -205,11 +205,18 @@ export function continueIssuePage(
     const moreFailures = { ...page.moreFailures, ...failed };
     return { ...page, moreFailure: next.failure, moreFailures, moreFailed: true };
   }
-  const moreErrors = page.moreErrors.filter((more) => !more.asked.some((key) => key in asked));
-  if (next.errors.length > 0) moreErrors.push({ asked: Object.keys(asked), errors: next.errors });
-  const moreFailures = Object.fromEntries(
-    Object.entries(page.moreFailures).filter(([key]) => !(key in asked)),
-  );
+  const moreErrors = page.moreErrors
+    .map((more) => ({ ...more, asked: more.asked.filter((key) => !(key in asked)) }))
+    .filter((more) => more.asked.length > 0);
+  if (next.errors.length > 0) {
+    const failed = Object.keys(asked).filter(
+      (key) => Object.hasOwn(next.nextCursors, key) && next.nextCursors[key] === asked[key],
+    );
+    moreErrors.push({
+      asked: failed.length > 0 ? failed : Object.keys(asked),
+      errors: next.errors,
+    });
+  }
   return {
     list: page.list,
     answer: page.answer,
@@ -220,10 +227,12 @@ export function continueIssuePage(
       ...Object.fromEntries(Object.entries(page.nextCursors).filter(([key]) => !(key in asked))),
       ...next.nextCursors,
     },
-    moreFailure: Object.values(moreFailures)[0] ?? null,
-    moreFailures,
+    moreFailure: null,
+    moreFailures: Object.fromEntries(
+      Object.entries(page.moreFailures).filter(([key]) => !(key in asked)),
+    ),
     // A scope that failed keeps its cursor, so the page failed even though the request answered.
-    moreFailed: moreErrors.length > 0 || Object.keys(moreFailures).length > 0,
+    moreFailed: moreErrors.length > 0,
     depth: {
       ...page.depth,
       ...Object.fromEntries(Object.keys(asked).map((key) => [key, (page.depth[key] ?? 0) + 1])),
