@@ -575,6 +575,103 @@ describe("server browser element refs", () => {
     ).resolves.toEqual({ selected: ["b", "late"] });
   });
 
+  it.each([
+    [
+      '<option value="eu">Paris</option><option value="eu"> Berlin </option>',
+      ["Berlin", "late"],
+      ["Berlin", "Later"],
+    ],
+    [
+      '<option value="eu" label="Room 1">A</option><option value="eu" label="Room  1">B</option>',
+      ["Room  1", "late"],
+      ["Room  1", "Later"],
+    ],
+    [
+      '<option value="eu">Paris</option><option value="eu">Berlin</option>',
+      ["Berlin", "Later"],
+      ["Berlin", "Later"],
+    ],
+  ])(
+    "keeps label disambiguation for shared values while waiting for a late option (%j)",
+    async (initialOptions, values, expectedLabels) => {
+      await page.setContent(`
+        <select multiple>${initialOptions}</select>
+        <script>
+          const select = document.querySelector("select");
+          const options = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "options").get;
+          Object.defineProperty(select, "options", {
+            get() {
+              setTimeout(() => options.call(select).length === 2 && select.append(new Option("Later", "late")));
+              return options.call(this);
+            },
+          });
+        </script>`);
+      await expect(
+        ServerBrowserPage.select(page, { selector: "select", values, timeoutMs: 1_000 }),
+      ).resolves.toEqual({ selected: ["eu", "late"] });
+      expect(
+        await page.evaluate(
+          "Array.from(document.querySelector('select').selectedOptions, (option) => option.label)",
+        ),
+      ).toEqual(expectedLabels);
+    },
+  );
+
+  it("times out when a requested option never loads without changing selection", async () => {
+    await page.setContent(
+      '<select multiple><option value="eu">Paris</option><option value="eu">Berlin</option></select>',
+    );
+    await expect(
+      ServerBrowserPage.select(page, {
+        selector: "select",
+        values: ["Berlin", "missing"],
+        timeoutMs: 150,
+      }),
+    ).rejects.toMatchObject({ tag: "PreviewAutomationTimeoutError" });
+    expect(await page.evaluate("document.querySelector('select').selectedOptions.length")).toBe(0);
+  });
+
+  it("selects a matching alternative on single-select without waiting for missing entries", async () => {
+    await page.setContent(
+      '<select><option value="eu">Paris</option><option value="eu">Berlin</option></select>',
+    );
+    await expect(
+      ServerBrowserPage.select(page, {
+        selector: "select",
+        values: ["Berlin", "missing"],
+        timeoutMs: 150,
+      }),
+    ).resolves.toEqual({ selected: ["eu"] });
+    expect(await page.evaluate("document.querySelector('select').selectedIndex")).toBe(1);
+  });
+
+  it("matches whitespace-normalized labels while waiting for a late option", async () => {
+    await page.setContent(`
+      <select multiple><option value="eu">Paris</option><option value="eu" label="Room  One">B</option></select>
+      <script>
+        const select = document.querySelector("select");
+        const options = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "options").get;
+        Object.defineProperty(select, "options", {
+          get() {
+            setTimeout(() => options.call(select).length === 2 && select.append(new Option("Later", "late")));
+            return options.call(this);
+          },
+        });
+      </script>`);
+    await expect(
+      ServerBrowserPage.select(page, {
+        selector: "select",
+        values: ["Room One", "late"],
+        timeoutMs: 1_000,
+      }),
+    ).resolves.toEqual({ selected: ["eu", "late"] });
+    expect(
+      await page.evaluate(
+        "Array.from(document.querySelector('select').selectedOptions, (option) => option.label)",
+      ),
+    ).toEqual(["Room  One", "Later"]);
+  });
+
   it("waits for text shown inside an iframe", async () => {
     await page.setContent('<iframe srcdoc="<p>Hello</p>"></iframe>');
     await page.frameLocator("iframe").getByText("Hello").waitFor();

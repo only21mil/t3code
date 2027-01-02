@@ -1596,41 +1596,102 @@ export const select = async (
   const deadline = Date.now() + (input.timeoutMs ?? DEFAULT_TIMEOUT_MS);
   const remaining = () => Math.max(1, deadline - Date.now());
   const locator = targetLocator(page, input)!;
-  const options = await locator.evaluate(
-    (element) =>
-      element.tagName === "SELECT"
-        ? Array.from(
-            (element as unknown as { options: ArrayLike<{ value: string; label: string }> })
-              .options,
-            ({ value, label }) => ({ value, label }),
-          )
-        : null,
-    undefined,
-    { timeout: remaining() },
-  );
-  if (options === null)
-    throw new ServerBrowserOperationError({
-      tag: "PreviewAutomationTargetNotEditableError",
-      message: "This element is not a <select>. Click a custom dropdown, then click its option.",
+  let resolved: Array<{ value: string; label?: string; index?: number }>;
+  let sawSelect = false;
+  const optionsTimedOut = () => {
+    const timeoutMs = input.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    return new ServerBrowserOperationError({
+      tag: "PreviewAutomationTimeoutError",
+      message: `Timed out after ${timeoutMs}ms waiting for all requested <select> options to appear.`,
+      detail: { timeoutMs },
     });
-  // A label match passes value and label: options can share a value, and Playwright matches labels
-  // whitespace-normalized, so either alone can pick an earlier option.
-  const choices = input.values.map((entry) => {
-    if (options.some((option) => option.value === entry)) return { value: entry };
-    const option =
-      options.find((option) => option.label === entry) ??
-      options.find((option) => option.label.trim() === entry.trim());
-    return option && { value: option.value, label: option.label };
-  });
-  const resolved = choices.filter((choice) => choice !== undefined);
-  // Playwright takes all strings or all objects, so an option not loaded yet sends resolved ones as values.
+  };
+  for (;;) {
+    const result = await locator
+      .evaluate(
+        (element, values) => {
+          if (element.tagName !== "SELECT") return null;
+          const selectElement = element as unknown as {
+            multiple: boolean;
+            options: ArrayLike<{ value: string; label: string }>;
+          };
+          const options = Array.from(selectElement.options, ({ value, label }) => ({
+            value,
+            label,
+          }));
+          const normalize = (label: string) =>
+            label
+              .replace(/[\u200b\u00ad]/g, "")
+              .trim()
+              .replace(/\s+/g, " ");
+          // A label match passes value and label (plus index when an earlier option shares both
+          // value and normalized label), since Playwright matches labels whitespace-normalized.
+          const choices: Array<{ value: string; label?: string; index?: number }> = [];
+          for (const entry of values) {
+            if (options.some((option) => option.value === entry)) {
+              choices.push({ value: entry });
+              continue;
+            }
+            const exactIndex = options.findIndex((option) => option.label === entry);
+            const trimmedIndex =
+              exactIndex !== -1
+                ? exactIndex
+                : options.findIndex((option) => option.label.trim() === entry.trim());
+            const normalizedEntry = normalize(entry);
+            const index =
+              trimmedIndex !== -1
+                ? trimmedIndex
+                : options.findIndex((option) => normalize(option.label) === normalizedEntry);
+            if (index === -1) {
+              if (selectElement.multiple) return "pending" as const;
+              continue;
+            }
+            const option = options[index]!;
+            const normalized = normalize(option.label);
+            const ambiguous = options
+              .slice(0, index)
+              .some(
+                (earlier) =>
+                  earlier.value === option.value && normalize(earlier.label) === normalized,
+              );
+            choices.push(
+              ambiguous
+                ? { value: option.value, label: option.label, index }
+                : { value: option.value, label: option.label },
+            );
+          }
+          // Multi-select needs every option loaded before calling selectOption; single-select
+          // accepts any matching alternative (and an empty values array clears either).
+          if (!selectElement.multiple && values.length > 0 && choices.length === 0) {
+            return "pending" as const;
+          }
+          return choices;
+        },
+        input.values,
+        { timeout: remaining() },
+      )
+      .catch((cause: unknown) => {
+        if (sawSelect && isTimeout(cause)) throw optionsTimedOut();
+        throw cause;
+      });
+    if (result === null)
+      throw new ServerBrowserOperationError({
+        tag: "PreviewAutomationTargetNotEditableError",
+        message: "This element is not a <select>. Click a custom dropdown, then click its option.",
+      });
+    sawSelect = true;
+    if (result !== "pending") {
+      resolved = result;
+      break;
+    }
+    // Cap each sleep to half the remaining budget so short timeouts still leave time to re-read.
+    const waitMs = Math.min(WAIT_POLL_MS, Math.floor((deadline - Date.now()) / 2));
+    if (waitMs <= 0) throw optionsTimedOut();
+    await new Promise((resolve) => setTimeout(resolve, waitMs));
+    if (Date.now() >= deadline) throw optionsTimedOut();
+  }
   return {
-    selected: await locator.selectOption(
-      resolved.length === choices.length
-        ? resolved
-        : choices.map((choice, index) => choice?.value ?? input.values[index]!),
-      { timeout: remaining() },
-    ),
+    selected: await locator.selectOption(resolved, { timeout: remaining() }),
   };
 };
 
