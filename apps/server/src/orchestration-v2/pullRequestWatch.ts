@@ -102,6 +102,16 @@ const approvalKey = (check: PullRequestCheck) => {
   if (run === null) return check.name;
   return isRunJob(check) ? `${run} ${check.name}` : `${run}/`;
 };
+// Synthetic queued workflow runs lose their entry once a job starts under the same run URL.
+const owedKey = (check: PullRequestCheck) => {
+  const run = workflowRunOf(check.url);
+  return run !== null && !isRunJob(check) ? `${run}/` : check.name;
+};
+const owedMatches = (key: string, check: PullRequestCheck) => {
+  if (check.name === key) return true;
+  const run = workflowRunOf(check.url);
+  return run !== null && key === `${run}/`;
+};
 
 const runningReview = Schema.Struct({
   status: Schema.Literal("running"),
@@ -360,9 +370,9 @@ export function evaluatePullRequestWatch(
     // Only those are owed, so later advisory churn never wakes. One turned required is gate news.
     const owed =
       !gateFailed && told.length > 0
-        ? checks
-            .filter((check) => check.required !== true && owedChecks.includes(check.name))
-            .map((check) => check.name)
+        ? owedChecks.filter((key) =>
+            checks.some((check) => check.required !== true && owedMatches(key, check)),
+          )
         : [];
     const settled =
       failed.length === 0 &&
@@ -374,6 +384,9 @@ export function evaluatePullRequestWatch(
       unread ||
       awaitingApproval.length > 0 ||
       checks.some((check) => check.status === "pending" || check.status === "action-required");
+    const rerunChecks = failedBefore.filter((name) => !failedChecks.includes(name));
+    const rerun = rerunChecks.length > 0;
+    const owedRerun = rerun && !gateFailed && told.length > 0;
     if (passedNow && (told.length === 0 || gateGrew)) {
       // CI running or unknown at the start that has since settled green is news. The start rollup
       // can be pending only on optional checks, so a passed gate alone is not.
@@ -387,9 +400,9 @@ export function evaluatePullRequestWatch(
       }
       owedChecks =
         required.length > 0
-          ? unfinished.filter((check) => check.required !== true).map((check) => check.name)
+          ? [...new Set(unfinished.filter((check) => check.required !== true).map(owedKey))]
           : [];
-    } else if (settled && owed.length > 0) {
+    } else if (settled && (owed.length > 0 || owedRerun)) {
       changes.push({ kind: "checks-passed", count: checks.length, required: false });
       owedChecks = [];
     } else if (gateFailed) {
@@ -397,7 +410,6 @@ export function evaluatePullRequestWatch(
       // rerun, owes one wake once all have finished; one first told after the others finished gets
       // it now. When every check failed, the failed wake lists all of CI. Only emptiness of the
       // owed list matters, and the failed checks are never empty.
-      const rerun = failedBefore.some((name) => !failedChecks.includes(name));
       if (running) {
         if (owedBefore.length > 0 || rerun || newlyFailed.length > 0) owedChecks = failedChecks;
       } else if (owedBefore.length > 0 || rerun || (toldFailed && failed.length < checks.length)) {
@@ -407,7 +419,10 @@ export function evaluatePullRequestWatch(
           failing: failed,
         });
       }
-    } else if (!running && failed.length > 0 && owed.length > 0) {
+    } else if (owedRerun && running) {
+      // A rerun of a previously failed optional check owes a wake again once it settles.
+      owedChecks = [...new Set([...owedChecks, ...rerunChecks])];
+    } else if (!running && failed.length > 0 && (owed.length > 0 || owedRerun)) {
       // An optional failure leaves passedNow true and settled false, so clear owed checks here.
       changes.push({
         kind: "checks-finished",
