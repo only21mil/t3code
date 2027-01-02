@@ -61,6 +61,9 @@ describe("appendTerminalOutput", () => {
       "运\u0301行: FAIL\u001b[7GPASS\n",
       "运\u0301行: PASS\n",
     ],
+    ["spacing combining mark takes a column", "நிலை: FAIL\u001b[7GPASS", "நிலை: PASS"],
+    ["modified emoji label status redraw", "👍🏽: FAIL\u001b[5GPASS\n", "👍🏽: PASS\n"],
+    ["mid-line redraw with combining mark", "cafe: 10%\rcafe\u0301: 20%", "cafe\u0301: 20%"],
   ])("shows a %s the same however it is split into chunks", (_name, input, expected) => {
     expect(feed([input]).text).toBe(expected);
     expect(feed([...input]).text).toBe(expected);
@@ -122,6 +125,28 @@ describe("appendTerminalOutput", () => {
       "        OK",
     );
   });
+
+  it("keeps zero-width marks and emoji modifiers attached across mid-line chunk boundaries", () => {
+    expect(feed(["cafe: 10%", "\rcafe", "\u0301: 20%"]).text).toBe("cafe\u0301: 20%");
+    expect(feed(["✔ building", "\r✔", "\ufe0f done\u001b[K"]).text).toBe("✔\ufe0f done");
+    expect(feed(["ab\re", "\u0301\tX"]).text).toBe("e\u0301b      X");
+    expect(feed(["a\re", "\u0301\tx"]).text).toBe("e\u0301       x");
+    expect(feed(["waiting\rcafe", "\u0301..."]).text).toBe("cafe\u0301...");
+    expect(feed(["waiting\rcafe", "\u0301."]).text).toBe("cafe\u0301.ng");
+    expect(feed(["waiting\r👍", "\u{1F3FD}: 20%"]).text).toBe("👍\u{1F3FD}: 20%");
+    expect(feed(["运行: FAIL\u001b[7Ge", "\u0301"]).text).toBe("运行: e\u0301AIL");
+    expect(feed(["运行: FAIL\u001b[7G⚠", "\uFE0F"]).text).toBe("运行: ⚠\uFE0FAIL");
+    expect(feed(["\u001b[K", "\u0301"]).text).toBe(feed(["\u001b[K\u0301"]).text);
+  });
+
+  it("clears styles on orphaned halves when erasing or overwriting a styled wide glyph", () => {
+    expect(feed(["\u001b[41m运行\u001b[0m\u001b[1G\u001b[1K"]).text).toBe(
+      "  \u001b[0;41m行\u001b[0m",
+    );
+    expect(feed(["\u001b[41m运行\u001b[0m\u001b[2G\u001b[0K"]).text).toBe(" ");
+    expect(feed(["\u001b[41m运行\u001b[0m\rX"]).text).toBe("X \u001b[0;41m行\u001b[0m");
+    expect(feed(["\u001b[41m运行\u001b[0m\u001b[2GX"]).text).toBe(" X\u001b[0;41m行\u001b[0m");
+  });
 });
 
 describe("TerminalOutputBuffer", () => {
@@ -164,6 +189,8 @@ describe("terminalOutputPlainText", () => {
   it("counts wide characters as two terminal columns when redrawing", () => {
     expect(terminalOutputPlainText("运行: FAIL\u001b[7GPASS\n")).toBe("运行: PASS\n");
     expect(terminalOutputPlainText("🚀 ready\rX\n")).toBe("X  ready\n");
+    expect(terminalOutputPlainText("நிலை: FAIL\u001b[7GPASS")).toBe("நிலை: PASS");
+    expect(terminalOutputPlainText("👍🏽: FAIL\u001b[5GPASS\n")).toBe("👍🏽: PASS\n");
   });
 });
 

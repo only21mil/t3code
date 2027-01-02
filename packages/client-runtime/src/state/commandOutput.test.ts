@@ -52,4 +52,34 @@ describe("applyCommandOutputFrame", () => {
     });
     expect(view.output.text).toBe("运行: PASS\n");
   });
+
+  it("keeps combining marks and emoji modifiers attached across mid-line frames", () => {
+    let view = applyCommandOutputFrame(EMPTY_COMMAND_OUTPUT, {
+      kind: "replace",
+      text: "waiting\rcafe",
+      truncated: false,
+      running: true,
+    });
+    view = applyCommandOutputFrame(view, {
+      kind: "append",
+      text: "\u0301.",
+      truncated: false,
+      running: true,
+    });
+    expect(view.output.text).toBe("cafe\u0301.ng");
+
+    let emojiView = applyCommandOutputFrame(EMPTY_COMMAND_OUTPUT, {
+      kind: "replace",
+      text: "waiting\r👍",
+      truncated: false,
+      running: true,
+    });
+    emojiView = applyCommandOutputFrame(emojiView, {
+      kind: "append",
+      text: "\u{1F3FD}: FAIL\u001b[5GPASS\n",
+      truncated: false,
+      running: true,
+    });
+    expect(emojiView.output.text).toBe("👍\u{1F3FD}: PASS\n");
+  });
 });
