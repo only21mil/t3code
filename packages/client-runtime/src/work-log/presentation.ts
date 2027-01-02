@@ -1227,15 +1227,20 @@ const isPunctuation = (char: string) => /[\p{P}\p{S}]/u.test(char);
 const isPathSeparator = (char: string) => char === "/" || char === "\\";
 const codeSpanPattern = /(?<!`)(`+)(?!`)[^]*?(?<!`)\1(?!`)/g;
 
+function findCodeSpans(text: string): ReadonlyArray<readonly [number, number]> {
+  if (!text.includes("`")) return [];
+  return [...text.matchAll(codeSpanPattern)].map(
+    (match) => [match.index, match.index + match[0].length] as const,
+  );
+}
+
 // Removes the `**` pairs Markdown reads as bold and keeps code spans, exponents (`2**3`) and
 // globstars (`src/**`). A pair whose ends could both be literal is bold around one word, or around
 // a path with no other asterisk in it (`**/my dir/**`), unless its paragraph has another globstar:
 // `**/*.ts, **/foo/** and dist/**` is three globs.
 function stripBoldMarkers(text: string): string {
   if (!text.includes("**")) return text;
-  const codeSpans = [...text.matchAll(codeSpanPattern)].map(
-    (match) => [match.index, match.index + match[0].length] as const,
-  );
+  const codeSpans = findCodeSpans(text);
   let codeSpan = 0;
   const removed = new Set<number>();
   let pathPairs: number[] = [];
@@ -1316,10 +1321,84 @@ const unlinkedText = (markdown: string) =>
     )
     .replace(/^[ \t]*(?:#{1,6}|[-*+]|\d+\.)[ \t]+/gm, "");
 
+const isWordChar = (char: string) => /\w/.test(char);
+
+// Walks single-`*` italic runs outside code spans so literal asterisks in code are kept.
+// Returns offsets to remove, any opener still unclosed at the end, and any unclosed backtick
+// preceding an asterisk (which a later backtick could turn into a code span).
+function scanItalicMarkers(text: string): {
+  removed: number[];
+  openIndex: number;
+  unclosedTick: number;
+} {
+  if (!text.includes("*")) return { removed: [], openIndex: -1, unclosedTick: -1 };
+  const codeSpans = findCodeSpans(text);
+  let unclosedTick = -1;
+  if (text.includes("`")) {
+    let from = 0;
+    for (const [start, end] of codeSpans) {
+      const tick = text.indexOf("`", from);
+      if (tick !== -1 && tick < start && text.indexOf("*", tick) !== -1) {
+        unclosedTick = tick;
+        break;
+      }
+      from = end;
+    }
+    if (unclosedTick === -1) {
+      const tick = text.indexOf("`", from);
+      if (tick !== -1 && text.indexOf("*", tick) !== -1) unclosedTick = tick;
+    }
+  }
+  let codeSpan = 0;
+  let openIndex = -1;
+  let scanned = 0;
+  const removed: number[] = [];
+  for (const match of text.matchAll(/\*+/g)) {
+    const index = match.index;
+    while (codeSpan < codeSpans.length && codeSpans[codeSpan]![1] <= index) codeSpan++;
+    if (codeSpan < codeSpans.length && index >= codeSpans[codeSpan]![0]) {
+      if (openIndex !== -1 && /\n[ \t]*\r?\n/.test(text.slice(scanned, codeSpans[codeSpan]![0]))) {
+        openIndex = -1;
+      }
+      scanned = Math.max(scanned, codeSpans[codeSpan]![1]);
+      continue;
+    }
+    if (openIndex !== -1 && /\n[ \t]*\r?\n/.test(text.slice(scanned, index))) openIndex = -1;
+    scanned = index + match[0].length;
+    if (match[0].length !== 1) {
+      openIndex = -1;
+      continue;
+    }
+    const prev = text[index - 1] ?? "";
+    const next = text[index + 1] ?? "";
+    if (openIndex !== -1 && !isBlank(prev) && !isWordChar(next)) {
+      removed.push(openIndex, index);
+      openIndex = -1;
+    } else if (!isWordChar(prev) && !isBlank(next)) {
+      openIndex = index;
+    } else {
+      openIndex = -1;
+    }
+  }
+  if (openIndex !== -1 && /\n[ \t]*\r?\n/.test(text.slice(scanned))) openIndex = -1;
+  return { removed, openIndex, unclosedTick };
+}
+
+function stripItalicMarkers(text: string): string {
+  const { removed } = scanItalicMarkers(text);
+  if (removed.length === 0) return text;
+  let stripped = "";
+  let from = 0;
+  for (const index of removed) {
+    stripped += text.slice(from, index);
+    from = index + 1;
+  }
+  return stripped + text.slice(from);
+}
+
 const plainText = (unlinked: string) =>
-  stripBoldMarkers(unlinked)
+  stripItalicMarkers(stripBoldMarkers(unlinked))
     .replace(/`+|~~/g, "")
-    .replace(/(^|[^\w*])\*(?!\s)((?:[^*\n]|\n(?![ \t]*\r?\n))+)(?<!\s)\*(?![\w*])/g, "$1$2")
     .replace(/(^|\W)_(?![\s_])((?:[^_\n]|(?<=\w)_(?=\w))+)(?<![\s_])_(?!\w)/g, "$1$2")
     .replace(/\s+/g, " ");
 
@@ -1407,9 +1486,22 @@ function streamedThoughtText(markdown: string): string {
   if (previous?.hasSentence) return previous.text;
   const offset = previous?.source.length ?? 0;
   const rest = markdown.slice(offset);
-  const unsafe = markdown.length <= maxThoughtPrefix ? 0 : rest.search(/\[|\*\*|\*(?!\s)/);
+  let unsafe = markdown.length <= maxThoughtPrefix ? 0 : rest.search(/\[|\*\*/);
   let text = previous?.text ?? "";
-  const end = (unsafe === -1 ? rest : rest.slice(0, unsafe)).lastIndexOf("\n") + 1;
+  let end = (unsafe === -1 ? rest : rest.slice(0, unsafe)).lastIndexOf("\n") + 1;
+  if (unsafe !== 0 && end > 0) {
+    const { openIndex, unclosedTick } = scanItalicMarkers(rest.slice(0, end));
+    const defer =
+      openIndex === -1
+        ? unclosedTick
+        : unclosedTick === -1
+          ? openIndex
+          : Math.min(openIndex, unclosedTick);
+    if (defer !== -1) {
+      unsafe = defer;
+      end = rest.slice(0, defer).lastIndexOf("\n") + 1;
+    }
+  }
   if (end > 0) {
     const block = plainText(unlinkedText(rest.slice(0, end))).trimStart();
     const sentence = firstSentence(block);
@@ -1453,10 +1545,15 @@ export function liveThoughtLine(
       if (prefix.length < enough && !/[.?!][^\s\p{L}\p{N}.?!]*\s|[。！？]/u.test(prefix)) continue;
       const unlinked = unlinkedText(prefix);
       if (unlinked.includes("[")) continue;
-      if (unlinked.includes("**") || /\*(?!\s)/.test(unlinked)) {
-        if (!/\n[ \t]*\n$/.test(prefix)) break;
-        // Code spans only decide which `**` are kept, so they matter only when the prefix has some.
-        if (unlinked.includes("**") && unlinked.replace(codeSpanPattern, "").includes("`")) {
+      if (unlinked.includes("**") || unlinked.includes("*")) {
+        if (
+          !/\n[ \t]*\n$/.test(prefix) &&
+          (unlinked.includes("**") || scanItalicMarkers(unlinked).openIndex !== -1)
+        ) {
+          break;
+        }
+        // Code spans only decide which asterisks are kept, so they matter only when the prefix has some.
+        if (unlinked.includes("`") && unlinked.replace(codeSpanPattern, "").includes("`")) {
           continue;
         }
       }

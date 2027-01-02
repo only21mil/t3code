@@ -78,6 +78,13 @@ describe("liveThoughtLine", () => {
     ["Use *multiple\nlines* now.", "Use multiple lines now."],
     ["Use ***multiple\nlines*** now.", "Use multiple lines now."],
     ["2 * 3\n4 * 5", "2 * 3 4 * 5"],
+    ["Search `*.ts` files\nunder `src/*` next.", "Search *.ts files under src/* next."],
+    ["Compare `*.ts`\nwith `src/*`.", "Compare *.ts with src/*."],
+    ["Pass `*ptr` to\n`char*` here.", "Pass *ptr to char* here."],
+    ["Look at `*.test.ts` and\n`src/*`, then run.", "Look at *.test.ts and src/*, then run."],
+    ["Allow `*.example.com`\nand `https://*`.", "Allow *.example.com and https://*."],
+    ["Check *the `*.ts`\nglob* now.", "Check the *.ts glob now."],
+    ["Check *a `b*c` d* now.", "Check a b*c d now."],
     ["Check **the `**/*.ts` glob** in dist/** now.", "Check the **/*.ts glob in dist/** now."],
   ])("strips bold markers and keeps literal double asterisks in %j", (thought, expected) => {
     expect(liveThoughtLine(thought)).toBe(expected);
@@ -121,11 +128,25 @@ describe("liveThoughtLine", () => {
   });
 
   it.each([
-    ["an early one with an identifier", "I checked user_id.\n"],
-    ["a late one", "still working\n".repeat(200) + "I checked user_id.\n"],
-  ])("does not rescan a growing thought after its first sentence: %s", (_name, start) => {
+    ["an early one with an identifier", "I checked user_id.\n", "I checked user_id."],
+    ["an early one with italic", "I checked *both* files.\n", "I checked both files."],
+    [
+      "an early one with code-span asterisks",
+      "Search `*.ts` files\nunder `src/*` next.\n",
+      "Search *.ts files under src/* next.",
+    ],
+    [
+      "a late one",
+      "still working\n".repeat(200) + "I checked user_id.\n",
+      "still working ".repeat(200) + "I checked user_id.",
+    ],
+    [
+      "a late one with italic",
+      "still working\n".repeat(200) + "I checked *both* files.\n",
+      "still working ".repeat(200) + "I checked both files.",
+    ],
+  ])("does not rescan a growing thought after its first sentence: %s", (_name, start, expected) => {
     const thought = start + "Checking [field] references\n".repeat(2000);
-    const expected = start.trim().replaceAll("\n", " ");
     using replace = vi.spyOn(String.prototype, "replace");
     for (let end = 200; end < thought.length; end += 200) {
       const line = liveThoughtLine(thought.slice(0, end));
