@@ -57,7 +57,9 @@ export function buildArchivedThreadGroups(input: {
 
     const environmentLabel = input.environmentLabels[entry.environmentId] ?? null;
     const threadsByProjectId = new Map<string, EnvironmentThreadShell[]>();
-    for (const thread of selectListedArchivedThreads(entry.snapshot.threads)) {
+    for (const thread of selectListedArchivedThreads(entry.snapshot.threads, {
+      includeSearchOnly: query.length > 0,
+    })) {
       if (thread.archivedAt === null) {
         continue;
       }

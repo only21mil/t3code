@@ -197,7 +197,7 @@ it("keeps unlisted threads in the shared archived snapshot atom for relationship
   registry.dispose();
 });
 
-it("selects listed archived threads and independently archived side chats for archive settings", () => {
+it("hides subagents, workflow steps, and cascaded side chats by default, keeping subagents and workflow steps searchable", () => {
   const rootId = ThreadId.make("thread-root");
   const forkId = ThreadId.make("thread-fork");
   const subagentId = ThreadId.make("thread-subagent");
@@ -211,7 +211,7 @@ it("selects listed archived threads and independently archived side chats for ar
   const earlierArchivedAt = DateTime.makeUnsafe("2027-01-02T11:59:59.000Z");
   const laterArchivedAt = DateTime.makeUnsafe("2027-01-02T12:00:05.000Z");
 
-  const selected = selectListedArchivedThreads([
+  const threads = [
     { ...v2ThreadShell, id: rootId, archivedAt: parentArchivedAt },
     {
       ...v2ThreadShell,
@@ -220,7 +220,7 @@ it("selects listed archived threads and independently archived side chats for ar
       lineage: {
         rootThreadId: rootId,
         parentThreadId: rootId,
-        relationshipToParent: "fork",
+        relationshipToParent: "fork" as const,
       },
     },
     {
@@ -230,7 +230,7 @@ it("selects listed archived threads and independently archived side chats for ar
       lineage: {
         rootThreadId: rootId,
         parentThreadId: rootId,
-        relationshipToParent: "subagent",
+        relationshipToParent: "subagent" as const,
       },
     },
     {
@@ -240,7 +240,7 @@ it("selects listed archived threads and independently archived side chats for ar
       lineage: {
         rootThreadId: rootId,
         parentThreadId: rootId,
-        relationshipToParent: "fork",
+        relationshipToParent: "fork" as const,
         workflowStep: true,
       },
     },
@@ -251,7 +251,7 @@ it("selects listed archived threads and independently archived side chats for ar
       lineage: {
         rootThreadId: rootId,
         parentThreadId: rootId,
-        relationshipToParent: "fork",
+        relationshipToParent: "fork" as const,
         sideChat: true,
       },
     },
@@ -262,7 +262,7 @@ it("selects listed archived threads and independently archived side chats for ar
       lineage: {
         rootThreadId: rootId,
         parentThreadId: rootId,
-        relationshipToParent: "fork",
+        relationshipToParent: "fork" as const,
         sideChat: true,
       },
     },
@@ -273,7 +273,7 @@ it("selects listed archived threads and independently archived side chats for ar
       lineage: {
         rootThreadId: rootId,
         parentThreadId: rootId,
-        relationshipToParent: "fork",
+        relationshipToParent: "fork" as const,
         sideChat: true,
       },
     },
@@ -284,16 +284,20 @@ it("selects listed archived threads and independently archived side chats for ar
       lineage: {
         rootThreadId: activeParentId,
         parentThreadId: activeParentId,
-        relationshipToParent: "fork",
+        relationshipToParent: "fork" as const,
         sideChat: true,
       },
     },
-  ]);
+  ];
 
-  expect(selected.map((thread) => thread.id)).toEqual([
+  expect(selectListedArchivedThreads(threads).map((thread) => thread.id)).toEqual([
     rootId,
     forkId,
     earlierSideChatId,
     orphanSideChatId,
   ]);
+
+  expect(
+    selectListedArchivedThreads(threads, { includeSearchOnly: true }).map((thread) => thread.id),
+  ).toEqual([rootId, forkId, subagentId, workflowStepId, earlierSideChatId, orphanSideChatId]);
 });

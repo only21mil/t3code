@@ -117,7 +117,12 @@ export function ArchivedThreadsPanel() {
     refresh: refreshArchivedThreads,
   } = useArchivedThreadSnapshots(scope.environmentIds);
 
-  const { groups: archivedGroups, hasMultipleEnvironments } = (() => {
+  const hasSearchQuery = foldSearchText(searchQuery.trim()).length > 0;
+  const {
+    groups: archivedGroups,
+    hasMultipleEnvironments,
+    hasAnyArchivedThreads,
+  } = (() => {
     const selectedProjectKeys =
       scope.kind === "project" || scope.kind === "checkout"
         ? new Set(scope.members.map((member) => `${member.environmentId}:${member.id}`))
@@ -150,7 +155,9 @@ export function ArchivedThreadsPanel() {
       }),
     );
     const threads = archivedSnapshots.flatMap(({ environmentId, snapshot }) =>
-      selectListedArchivedThreads(snapshot.threads).flatMap((thread) => {
+      selectListedArchivedThreads(snapshot.threads, {
+        includeSearchOnly: hasSearchQuery,
+      }).flatMap((thread) => {
         const project = projectsByEnvironmentAndId.get(`${environmentId}:${thread.projectId}`);
         if (!project) return [];
         return [
@@ -162,6 +169,14 @@ export function ArchivedThreadsPanel() {
         ];
       }),
     );
+    const hasAnyArchivedThreads =
+      threads.length > 0 ||
+      (!hasSearchQuery &&
+        archivedSnapshots.some(({ environmentId, snapshot }) =>
+          selectListedArchivedThreads(snapshot.threads, { includeSearchOnly: true }).some(
+            (thread) => projectsByEnvironmentAndId.has(`${environmentId}:${thread.projectId}`),
+          ),
+        ));
     const hasMultipleEnvironments = new Set(threads.map((thread) => thread.environmentId)).size > 1;
     const logicalGroupsByProjectKey = new Map(
       projectGroups.flatMap((group) =>
@@ -212,7 +227,7 @@ export function ArchivedThreadsPanel() {
         }),
       });
     }
-    return { groups: sortedGroups, hasMultipleEnvironments };
+    return { groups: sortedGroups, hasMultipleEnvironments, hasAnyArchivedThreads };
   })();
 
   const filteredGroups = (() => {
@@ -387,7 +402,27 @@ export function ArchivedThreadsPanel() {
     );
   };
 
-  const empty = archivedGroups.length === 0 && !isLoadingArchive && !archiveError;
+  const empty = !hasAnyArchivedThreads && !isLoadingArchive && !archiveError;
+  const emptyState = (
+    <PageEmptyState
+      icon={<ArchiveIcon />}
+      title={gt`No archived threads`}
+      description={gt`Threads you archive stay here and can be restored at any time.`}
+    >
+      <PageEmptyTiles>
+        <PageEmptyTile
+          icon={<ArchiveIcon />}
+          title={gt`Archive a thread`}
+          description={gt`From its menu in the sidebar.`}
+        />
+        <PageEmptyTile
+          icon={<CheckCheckIcon />}
+          title={gt`Settled threads`}
+          description={gt`Cleared from Settled.`}
+        />
+      </PageEmptyTiles>
+    </PageEmptyState>
+  );
   return (
     <SettingsPageContainer className={empty ? "min-h-full" : ""}>
       {empty ? (
@@ -398,26 +433,9 @@ export function ArchivedThreadsPanel() {
           variant="plain"
           className="flex flex-1 flex-col justify-center pt-20"
         >
-          <PageEmptyState
-            icon={<ArchiveIcon />}
-            title={gt`No archived threads`}
-            description={gt`Threads you archive stay here and can be restored at any time.`}
-          >
-            <PageEmptyTiles>
-              <PageEmptyTile
-                icon={<ArchiveIcon />}
-                title={gt`Archive a thread`}
-                description={gt`From its menu in the sidebar.`}
-              />
-              <PageEmptyTile
-                icon={<CheckCheckIcon />}
-                title={gt`Settled threads`}
-                description={gt`Cleared from Settled.`}
-              />
-            </PageEmptyTiles>
-          </PageEmptyState>
+          {emptyState}
         </SettingsSection>
-      ) : archivedGroups.length === 0 ? (
+      ) : !hasAnyArchivedThreads ? (
         <SettingsSection
           id={isLoadingArchive ? undefined : searchableSetting("archive").id}
           title={searchableSetting("archive").title}
@@ -488,14 +506,18 @@ export function ArchivedThreadsPanel() {
             </InputGroup>
           </SettingsSearchTarget>
           {filteredGroups.length === 0 ? (
-            <div role="status">
-              <PageEmptyState
-                icon={<SearchIcon />}
-                title={gt`No matching archived threads`}
-                description={gt`Try another title, project, or environment.`}
-                className="py-12"
-              />
-            </div>
+            hasSearchQuery ? (
+              <div role="status">
+                <PageEmptyState
+                  icon={<SearchIcon />}
+                  title={gt`No matching archived threads`}
+                  description={gt`Try another title, project, or environment.`}
+                  className="py-12"
+                />
+              </div>
+            ) : (
+              <div className="pt-12">{emptyState}</div>
+            )
           ) : (
             filteredGroups.map(({ key, project, title, firstRow, threads: projectThreads }) => (
               <SettingsSection key={key} title={title} icon={<ProjectFavicon project={project} />}>

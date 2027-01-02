@@ -132,26 +132,31 @@ type ArchivedListThread = Pick<
 >;
 
 /**
- * Filters archived threads for Settings -> Archived. Subagents and workflow steps are hidden,
- * and side chats archived at or after their archived parent are hidden because unarchiving the
- * parent restores them. Side chats archived independently stay visible so they can be restored.
+ * Filters archived threads for Settings -> Archived. Side chats archived at or after their
+ * archived parent are hidden because unarchiving the parent restores them. Subagents and workflow
+ * steps are hidden from the default list, but stay discoverable via archive search because
+ * unarchiving a parent does not restore them.
  */
 export function selectListedArchivedThreads<T extends ArchivedListThread>(
   threads: ReadonlyArray<T>,
+  options?: { readonly includeSearchOnly?: boolean },
 ): ReadonlyArray<T> {
   const archivedAtById = new Map<ThreadId, DateTime.Utc | null>();
   for (const thread of threads) {
     archivedAtById.set(thread.id, thread.archivedAt);
   }
+  const includeSearchOnly = options?.includeSearchOnly === true;
   return threads.filter((thread) => {
     if (isListedThreadLineage(thread.lineage)) {
       return true;
     }
     if (
-      thread.lineage.sideChat !== true ||
       thread.lineage.relationshipToParent === "subagent" ||
       thread.lineage.workflowStep === true
     ) {
+      return includeSearchOnly;
+    }
+    if (thread.lineage.sideChat !== true) {
       return false;
     }
     const parentId = thread.lineage.parentThreadId;
