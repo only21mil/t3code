@@ -11160,6 +11160,51 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         removeWorktreeContents(worktreePath, mark, process.pid);
 
         assert.deepEqual(fs.readdirSync(root), []);
+
+        // Replacing a symlink with a directory between lstatSync and unlinkSync throws EISDIR;
+        // an unexpected unlink error rolls the moved checkout back instead of stranding it.
+        const rollbackPath = pathService.join(root, "link-rollback");
+        yield* writeTextFile(rollbackPath, ".git", "gitdir: elsewhere\n");
+        yield* writeTextFile(rollbackPath, "target.txt", "keep\n");
+        const raceLink = pathService.join(rollbackPath, "node_modules/.bin/race");
+        const failLink = pathService.join(rollbackPath, "node_modules/.bin/fail");
+        fs.mkdirSync(pathService.dirname(raceLink), { recursive: true });
+        fs.symlinkSync("../../target.txt", raceLink);
+        fs.symlinkSync("../../target.txt", failLink);
+        aside = "";
+        rename.mockImplementation((from, to) => {
+          if (from === rollbackPath) aside = String(to);
+          renameSync(from, to);
+        });
+        const { unlinkSync } = fs;
+        const unlink = vi.spyOn(fs, "unlinkSync").mockImplementation((path) => {
+          if (aside !== "" && path === pathService.join(aside, "node_modules/.bin/race")) {
+            throw Object.assign(
+              new Error(`EISDIR: illegal operation on a directory, unlink '${path}'`),
+              {
+                code: "EISDIR",
+              },
+            );
+          }
+          if (aside !== "" && path === pathService.join(aside, "node_modules/.bin/fail")) {
+            throw Object.assign(new Error(`EPERM: operation not permitted, unlink '${path}'`), {
+              code: "EPERM",
+            });
+          }
+          unlinkSync(path);
+        });
+        yield* Effect.addFinalizer(() => Effect.sync(() => unlink.mockRestore()));
+
+        assert.throws(
+          () => removeWorktreeContents(rollbackPath, mark, process.pid),
+          /EPERM: operation not permitted, unlink/,
+        );
+        assert.deepEqual(fs.readdirSync(root), ["link-rollback"]);
+        assert.equal(
+          fs.readFileSync(pathService.join(rollbackPath, "target.txt"), "utf8"),
+          "keep\n",
+        );
+        assert.isFalse(fs.existsSync(mark));
       }),
     );
 
