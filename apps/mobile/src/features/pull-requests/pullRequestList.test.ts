@@ -6,15 +6,19 @@ import {
   appendPullRequestListPage,
   DEFAULT_PR_LIST_CONTROLS,
   filterPullRequestList,
+  matchesPullRequestSelectionKey,
   mergePullRequestListEntries,
   mergeEnvironmentPullRequestPages,
   nextPullRequestListInput,
+  patchPullRequestListEntry,
   PR_LIST_PAGE_SIZE,
   pullRequestListCoveredRepositories,
   pullRequestListHead,
   pullRequestListInput,
+  pullRequestSelectionKey,
   scopedPullRequestListKey,
 } from "./pullRequestList";
+import { pullRequestSelectionKeyFromParams, selectedPullRequestKey } from "./pullRequestSelection";
 
 function entry(number: number, patch: Partial<PullRequestListEntry> = {}): PullRequestListEntry {
   const host = patch.host ?? "github.com";
@@ -332,5 +336,74 @@ describe("mobile PR scan and filters", () => {
         covered,
       ).map((row) => row.number),
     ).toEqual([11]);
+  });
+
+  it("keeps distinct Azure DevOps orgs separate across selection keys, merges, and patches", () => {
+    const orgA = {
+      ...entry(42, {
+        provider: SourceControlProviderKind.make("azure-devops"),
+        host: "dev.azure.com",
+        repository: "web",
+        projectId: "project-a" as PullRequestListEntry["projectId"],
+        url: "https://dev.azure.com/org-a/platform/_git/web/pullrequest/42",
+      }),
+      environmentId: EnvironmentId.make("env-1"),
+    };
+    const orgB = {
+      ...entry(42, {
+        provider: SourceControlProviderKind.make("azure-devops"),
+        host: "dev.azure.com",
+        repository: "web",
+        projectId: "project-b" as PullRequestListEntry["projectId"],
+        url: "https://dev.azure.com/org-b/platform/_git/web/pullrequest/42",
+      }),
+      environmentId: EnvironmentId.make("env-1"),
+    };
+
+    expect(mergePullRequestListEntries([orgA], [orgB])).toHaveLength(2);
+    const mergedKey = pullRequestSelectionKey(orgA);
+    expect(mergedKey).not.toBe(pullRequestSelectionKey(orgB));
+
+    const routeSelected = selectedPullRequestKey({
+      index: 0,
+      routes: [
+        {
+          key: "pr-a",
+          name: "PullRequest",
+          params: {
+            environmentId: "env-1",
+            projectId: "project-a",
+            host: "dev.azure.com",
+            repository: "web",
+            number: 42,
+            initialSummary: orgA,
+          },
+        },
+      ],
+    });
+    expect(matchesPullRequestSelectionKey(routeSelected, orgA)).toBe(true);
+    expect(matchesPullRequestSelectionKey(routeSelected, orgB)).toBe(false);
+
+    const noUrlRouteKey = pullRequestSelectionKeyFromParams({
+      environmentId: "env-1",
+      projectId: "project-a",
+      host: "dev.azure.com",
+      repository: "web",
+      number: 42,
+    });
+    expect(matchesPullRequestSelectionKey(noUrlRouteKey, orgA)).toBe(true);
+    expect(matchesPullRequestSelectionKey(noUrlRouteKey, orgB)).toBe(false);
+
+    const patched = patchPullRequestListEntry(
+      pullRequestListHead(null, page([orgA, orgB])),
+      null,
+      orgA,
+      { state: "closed" },
+      99,
+    );
+    expect(patched?.entries.map((row) => [row.url, row.state])).toEqual([
+      [orgA.url, "closed"],
+      [orgB.url, "open"],
+    ]);
   });
 });

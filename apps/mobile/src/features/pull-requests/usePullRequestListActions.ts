@@ -20,7 +20,7 @@ import { canPerformPullRequestAction } from "@t3tools/client-runtime/pull-reques
 import { openOnProviderLabel, pullRequestActionLabel } from "./pullRequestActions";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
 import { changeRequestTermKind } from "../../lib/changeRequestTerm";
-import { scopedPullRequestListKey, type EnvironmentPullRequestListEntry } from "./pullRequestList";
+import { pullRequestSelectionKey, type EnvironmentPullRequestListEntry } from "./pullRequestList";
 import { copyPullRequestLink, sharePullRequestLink } from "./pullRequestLink";
 import { pullRequestTarget } from "./usePullRequestDiff";
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
@@ -69,7 +69,7 @@ export function usePullRequestListActions(
     const terminology = sourceControlClients.get(entry.provider).changeRequest;
     if (pending.current) return;
     pending.current = true;
-    setBusyKey(scopedPullRequestListKey(entry));
+    setBusyKey(pullRequestSelectionKey(entry));
     const result = await settlePromise(async () => {
       const target = pullRequestTarget(params(entry));
       // List rows do not subscribe to expensive detail reads.

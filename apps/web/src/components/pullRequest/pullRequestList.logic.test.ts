@@ -479,6 +479,41 @@ describe("partitioning with the hosts' own priority reads", () => {
       ],
     ]);
   });
+
+  it("keeps distinct GitLab nondefault ports and Azure DevOps orgs separate in row keys", () => {
+    const azureA = entry({
+      number: 42,
+      provider: SourceControlProviderKind.make("azure-devops"),
+      projectId: "project-a" as ProjectId,
+      host: "dev.azure.com",
+      repository: "web",
+      url: "https://dev.azure.com/org-a/platform/_git/web/pullrequest/42",
+    });
+    const azureB = entry({
+      number: 42,
+      provider: SourceControlProviderKind.make("azure-devops"),
+      projectId: "project-b" as ProjectId,
+      host: "dev.azure.com",
+      repository: "web",
+      url: "https://dev.azure.com/org-b/platform/_git/web/pullrequest/42",
+    });
+    const gitlabA = entry({
+      number: 7,
+      provider: SourceControlProviderKind.make("gitlab"),
+      host: "gitlab.example.test",
+      repository: "acme/web",
+      url: "https://gitlab.example.test:8443/acme/web/-/merge_requests/7",
+    });
+    const gitlabB = entry({
+      number: 7,
+      provider: SourceControlProviderKind.make("gitlab"),
+      host: "gitlab.example.test",
+      repository: "acme/web",
+      url: "https://gitlab.example.test:9443/acme/web/-/merge_requests/7",
+    });
+    expect(pullRequestEntryKey(azureA)).not.toBe(pullRequestEntryKey(azureB));
+    expect(pullRequestEntryKey(gitlabA)).not.toBe(pullRequestEntryKey(gitlabB));
+  });
 });
 
 const ENV_1 = "env-1" as EnvironmentId;

@@ -6,6 +6,10 @@ import { SourceControlProviderKind } from "@t3tools/contracts/sourceControl";
 import {
   DEFAULT_PR_LIST_CONTROLS,
   filterPullRequestList,
+  isSamePullRequestSelection,
+  matchesPullRequestSelectionKey,
+  pullRequestListEntryIdentityKey,
+  pullRequestSelectionKey,
   type PullRequestListControls,
 } from "./pullRequestList.ts";
 
@@ -84,5 +88,106 @@ describe("filterPullRequestList", () => {
     expect(filtered("review:approved")).toEqual([2]);
     expect(filtered("review:changes-requested")).toEqual([]);
     expect(filtered("review:none")).toEqual([1]);
+  });
+
+  it("keeps distinct GitLab nondefault ports separate even when URL.parse is missing and entry.host omits the port", () => {
+    const port8443 = {
+      ...entry(7, "2026-01-01T00:00:00Z", "2026-02-02T00:00:00Z"),
+      provider: SourceControlProviderKind.make("gitlab"),
+      host: "gitlab.example.test",
+      repository: "acme/web",
+      url: "https://gitlab.example.test:8443/acme/web/-/merge_requests/7",
+      environmentId: "env-a",
+    };
+    const port9443 = {
+      ...entry(7, "2026-01-01T00:00:00Z", "2026-02-01T00:00:00Z"),
+      provider: SourceControlProviderKind.make("gitlab"),
+      host: "gitlab.example.test",
+      repository: "acme/web",
+      url: "https://gitlab.example.test:9443/acme/web/-/merge_requests/7",
+      environmentId: "env-b",
+    };
+    const defaultPort = {
+      ...entry(7, "2026-01-01T00:00:00Z", "2026-02-03T00:00:00Z"),
+      provider: SourceControlProviderKind.make("gitlab"),
+      host: "gitlab.example.test",
+      repository: "acme/web",
+      url: "https://gitlab.example.test:443/acme/web/-/merge_requests/7",
+      environmentId: "env-c",
+    };
+    const sameWithoutPort = {
+      ...defaultPort,
+      url: "https://gitlab.example.test/acme/web/-/merge_requests/7",
+      environmentId: "env-d",
+    };
+    const originalParse = URL.parse;
+    try {
+      Object.defineProperty(URL, "parse", { value: undefined, configurable: true });
+      expect(pullRequestListEntryIdentityKey(port8443)).toBe("gitlab.example.test:8443/acme/web#7");
+      expect(pullRequestListEntryIdentityKey(port9443)).toBe("gitlab.example.test:9443/acme/web#7");
+      expect(pullRequestListEntryIdentityKey(defaultPort)).toBe("gitlab.example.test/acme/web#7");
+      expect(pullRequestListEntryIdentityKey(sameWithoutPort)).toBe(
+        pullRequestListEntryIdentityKey(defaultPort),
+      );
+      expect(
+        filterPullRequestList(
+          [port8443, port9443, defaultPort, sameWithoutPort],
+          DEFAULT_PR_LIST_CONTROLS,
+          {},
+          "",
+          new Set(),
+        ).map((row) => row.url),
+      ).toEqual([
+        "https://gitlab.example.test:443/acme/web/-/merge_requests/7",
+        "https://gitlab.example.test:8443/acme/web/-/merge_requests/7",
+        "https://gitlab.example.test:9443/acme/web/-/merge_requests/7",
+      ]);
+    } finally {
+      Object.defineProperty(URL, "parse", { value: originalParse, configurable: true });
+    }
+  });
+
+  it("distinguishes short Azure DevOps selectors by URL and by projectId when URL is absent", () => {
+    const orgA = {
+      ...entry(42, "2026-01-01T00:00:00Z", "2026-02-02T00:00:00Z"),
+      provider: SourceControlProviderKind.make("azure-devops"),
+      environmentId: "env-1",
+      projectId: ProjectId.make("project-a"),
+      host: "dev.azure.com",
+      repository: "web",
+      url: "https://dev.azure.com/org-a/platform/_git/web/pullrequest/42",
+    };
+    const orgB = {
+      ...entry(42, "2026-01-01T00:00:00Z", "2026-02-01T00:00:00Z"),
+      provider: SourceControlProviderKind.make("azure-devops"),
+      environmentId: "env-1",
+      projectId: ProjectId.make("project-b"),
+      host: "dev.azure.com",
+      repository: "web",
+      url: "https://dev.azure.com/org-b/platform/_git/web/pullrequest/42",
+    };
+
+    expect(pullRequestSelectionKey(orgA)).not.toBe(pullRequestSelectionKey(orgB));
+    expect(matchesPullRequestSelectionKey(pullRequestSelectionKey(orgA), orgA)).toBe(true);
+    expect(matchesPullRequestSelectionKey(pullRequestSelectionKey(orgA), orgB)).toBe(false);
+
+    const selectedWithoutUrl = {
+      environmentId: "env-1",
+      projectId: ProjectId.make("project-a"),
+      host: "dev.azure.com",
+      repository: "web",
+      number: 42,
+    };
+    expect(matchesPullRequestSelectionKey(pullRequestSelectionKey(selectedWithoutUrl), orgA)).toBe(
+      true,
+    );
+    expect(matchesPullRequestSelectionKey(pullRequestSelectionKey(selectedWithoutUrl), orgB)).toBe(
+      false,
+    );
+    expect(isSamePullRequestSelection(orgA, selectedWithoutUrl)).toBe(true);
+    expect(isSamePullRequestSelection(orgB, selectedWithoutUrl)).toBe(false);
+    expect(isSamePullRequestSelection(orgA, { ...selectedWithoutUrl, projectId: undefined })).toBe(
+      false,
+    );
   });
 });

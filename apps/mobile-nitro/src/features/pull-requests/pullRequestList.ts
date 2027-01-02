@@ -1,5 +1,7 @@
 import {
+  matchesPullRequestSelectionKey,
   pullRequestListKey,
+  pullRequestSelectionKey,
   sortByUpdatedAtDesc,
   type PullRequestListControls,
 } from "@t3tools/client-runtime/pull-request-list";
@@ -18,7 +20,7 @@ import type {
 } from "@t3tools/contracts/pullRequest";
 import * as Atom from "effect/reactivity/Atom";
 
-export { pullRequestListKey };
+export { matchesPullRequestSelectionKey, pullRequestListKey, pullRequestSelectionKey };
 
 /** Shared by PullRequestsScreen and PullRequestFilterSearchScreen while the list is open. */
 export const pullRequestListQueryAtom = Atom.make("");
@@ -150,10 +152,10 @@ export function mergePullRequestListEntries(
 ): ReadonlyArray<PullRequestListEntry> {
   const entries = new Map<string, PullRequestListEntry>();
   for (const entry of previous) {
-    entries.set(pullRequestListKey(entry), entry);
+    entries.set(pullRequestSelectionKey(entry), entry);
   }
   for (const entry of incoming) {
-    const key = pullRequestListKey(entry);
+    const key = pullRequestSelectionKey(entry);
     const held = entries.get(key);
     if (!held || (entry.observedAt ?? 0) >= (held.observedAt ?? 0)) entries.set(key, entry);
   }

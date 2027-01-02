@@ -1,5 +1,6 @@
 import {
   pullRequestListKey,
+  pullRequestSelectionKey,
   sortByUpdatedAtDesc,
   type PullRequestListControls,
 } from "@t3tools/client-runtime/pull-request-list";
@@ -25,6 +26,7 @@ export {
   distinctIgnoringCase,
   filterPullRequestList,
   includesIgnoringCase,
+  matchesPullRequestSelectionKey,
   pullRequestFilterChoices,
   pullRequestLabelColor,
   pullRequestLabelColors,
@@ -33,6 +35,7 @@ export {
   pullRequestListKey,
   pullRequestListRowsAreEqual,
   pullRequestProjectChoices,
+  pullRequestSelectionKey,
   toggledPullRequestLabels,
   withoutScratchProjectScope,
   type PullRequestListControls,
@@ -183,9 +186,9 @@ export function mergePullRequestListEntries(
   previous: readonly PullRequestListEntry[],
   incoming: readonly PullRequestListEntry[],
 ) {
-  const entries = new Map(previous.map((entry) => [pullRequestListKey(entry), entry]));
+  const entries = new Map(previous.map((entry) => [pullRequestSelectionKey(entry), entry]));
   for (const entry of incoming) {
-    const key = pullRequestListKey(entry);
+    const key = pullRequestSelectionKey(entry);
     const held = entries.get(key);
     if (!held || (entry.observedAt ?? 0) >= (held.observedAt ?? 0)) entries.set(key, entry);
   }
@@ -238,7 +241,7 @@ export function patchPullRequestListEntry(
     pages && {
       ...pages,
       entries: pages.entries.map((row) =>
-        pullRequestListKey(row) === pullRequestListKey(entry)
+        pullRequestSelectionKey(row) === pullRequestSelectionKey(entry)
           ? { ...row, ...patch, observedAt }
           : row,
       ),

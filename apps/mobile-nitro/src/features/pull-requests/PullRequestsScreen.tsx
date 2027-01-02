@@ -61,10 +61,11 @@ import { SavedViewsChip } from "../forge/SavedViews.tsx";
 import { useForgeListTitle } from "../forge/forgeList.tsx";
 import {
   type EnvironmentPullRequestListEntry,
+  matchesPullRequestSelectionKey,
   pullRequestListInput,
-  pullRequestListKey,
   pullRequestListNotices,
   pullRequestListQueryAtom,
+  pullRequestSelectionKey,
 } from "./pullRequestList.ts";
 import { PullRequestListFilters, usePullRequestListFilters } from "./PullRequestListFilters.tsx";
 import {
@@ -185,13 +186,30 @@ export function PullRequestsScreen() {
   const navigation = useNavigation<StackNavigationProp<DetailRoutes>>();
   const splitRole = useSplitRole();
   const selectedSplitDetail = useSelectedSplitDetail("PullRequests");
+  const selectedParams =
+    splitRole === "sidebar" && selectedSplitDetail?.name === "PullRequest"
+      ? selectedSplitDetail.params
+      : undefined;
   const selectedPrKey =
-    splitRole === "sidebar" &&
-    selectedSplitDetail?.name === "PullRequest" &&
-    typeof selectedSplitDetail.params.environmentId === "string" &&
-    typeof selectedSplitDetail.params.repository === "string" &&
-    typeof selectedSplitDetail.params.number === "number"
-      ? `${selectedSplitDetail.params.environmentId}:${selectedSplitDetail.params.repository}:${selectedSplitDetail.params.number}`
+    selectedParams &&
+    typeof selectedParams.environmentId === "string" &&
+    typeof selectedParams.repository === "string" &&
+    typeof selectedParams.number === "number"
+      ? pullRequestSelectionKey({
+          environmentId: selectedParams.environmentId,
+          projectId:
+            typeof selectedParams.projectId === "string" ? selectedParams.projectId : undefined,
+          host: typeof selectedParams.host === "string" ? selectedParams.host : undefined,
+          repository: selectedParams.repository,
+          number: selectedParams.number,
+          url:
+            selectedParams.initialSummary &&
+            typeof selectedParams.initialSummary === "object" &&
+            "url" in selectedParams.initialSummary &&
+            typeof selectedParams.initialSummary.url === "string"
+              ? selectedParams.initialSummary.url
+              : undefined,
+        })
       : null;
   const environments = useAtomValue(forgeEnvironmentsAtom);
   const allProjects = useAtomValue(environmentProjects.projectsAtom);
@@ -410,11 +428,10 @@ export function PullRequestsScreen() {
             : [{ type: "message" as const, key: "message", data: emptyMessage }]
         : entries.map((entry) => ({
             type: "pullRequest" as const,
-            key: `${entry.environmentId}:${pullRequestListKey(entry)}`,
+            key: pullRequestSelectionKey(entry),
             data: {
               entry,
-              selected:
-                selectedPrKey === `${entry.environmentId}:${entry.repository}:${entry.number}`,
+              selected: matchesPullRequestSelectionKey(selectedPrKey, entry),
             },
           }))),
       // Filters can hide every row of a loaded page, so the footer follows the unfiltered listing.

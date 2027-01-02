@@ -663,6 +663,44 @@ describe("pull request list answers across a reload", () => {
     ]);
   });
 
+  it("keeps distinct GitLab nondefault ports separate when restoring across environments", () => {
+    const storage = makeStorage();
+    rememberPullRequestListAnswer(
+      storage,
+      { environmentId: local, input },
+      answer([
+        {
+          ...listEntry(7, "2026-07-03T00:00:00Z"),
+          provider: SourceControlProviderKind.make("gitlab"),
+          host: "gitlab.example.test",
+          repository: "acme/web",
+          url: "https://gitlab.example.test:8443/acme/web/-/merge_requests/7",
+        },
+      ]),
+    );
+    rememberPullRequestListAnswer(
+      storage,
+      { environmentId: remote, input },
+      answer([
+        {
+          ...listEntry(7, "2026-07-02T00:00:00Z"),
+          provider: SourceControlProviderKind.make("gitlab"),
+          host: "gitlab.example.test",
+          repository: "acme/web",
+          url: "https://gitlab.example.test:9443/acme/web/-/merge_requests/7",
+        },
+      ]),
+    );
+    const restored = restorePullRequestList(storage, [
+      { environmentId: local, input },
+      { environmentId: remote, input },
+    ]);
+    expect(restored?.entries.map((row) => [row.environmentId, row.url])).toEqual([
+      [local, "https://gitlab.example.test:8443/acme/web/-/merge_requests/7"],
+      [remote, "https://gitlab.example.test:9443/acme/web/-/merge_requests/7"],
+    ]);
+  });
+
   it("names the environment whose list failed while the others' rows still show", () => {
     const failure = new Error(
       "Relay could not reach the environment endpoint (endpoint_request_failed).",

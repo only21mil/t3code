@@ -271,17 +271,34 @@ export function pullRequestListCoveredRepositories(
   return covered;
 }
 
+function parseUrlHost(value: string): string | undefined {
+  try {
+    const host = new URL(value).host.toLowerCase();
+    return host.length > 0 ? host : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function pullRequestListEntryRepositoryKey(
   entry: Pick<PullRequestListEntry, "host" | "repository" | "url">,
 ): string {
   const parsed = sourceControlClients.parseChangeRequestUrl(entry.url);
   if (parsed !== null) {
-    const parsedHost = (parsed.link.authority ?? parsed.link.host).toLowerCase();
+    const parsedHost = (
+      parsed.link.authority ??
+      parseUrlHost(entry.url) ??
+      parsed.link.host
+    ).toLowerCase();
     const canonicalParsed = sourceControlClients.canonicalRepositoryKey(
       `${parsedHost}/${parsed.link.repository}`.toLowerCase(),
     );
     const entryHost = entry.host.toLowerCase();
-    if (parsedHost === entryHost || canonicalParsed.startsWith(`${entryHost}/`)) {
+    if (
+      parsedHost === entryHost ||
+      parsed.link.host.toLowerCase() === entryHost ||
+      canonicalParsed.startsWith(`${entryHost}/`)
+    ) {
       return canonicalParsed;
     }
     const slash = canonicalParsed.indexOf("/");
@@ -299,11 +316,102 @@ function pullRequestListEntryRepositoryKey(
   );
 }
 
-/** Case-insensitive repository-aware PR identity that preserves full paths from parseable URLs. */
+/** Case-insensitive repository-aware PR identity that preserves full paths and nondefault ports from parseable URLs. */
 export function pullRequestListEntryIdentityKey(
   entry: Pick<PullRequestListEntry, "host" | "repository" | "number" | "url">,
 ): string {
   return `${pullRequestListEntryRepositoryKey(entry)}#${entry.number}`;
+}
+
+export type PullRequestIdentityRef = {
+  readonly environmentId?: string | undefined;
+  readonly projectId?: string | undefined;
+  readonly host?: string | undefined;
+  readonly repository: string;
+  readonly number: number;
+  readonly url?: string | undefined;
+};
+
+/**
+ * Repository-aware selection/busy key for a PR row or route.
+ * Uses full parsed URL identity (including nondefault ports) when available,
+ * and falls back to project identity to distinguish short selectors when the URL is unavailable.
+ */
+export function pullRequestSelectionKey(ref: PullRequestIdentityRef): string {
+  const scope = ref.environmentId === undefined ? "" : `${ref.environmentId}:`;
+  const host = ref.host ?? "";
+  if (ref.url !== undefined && sourceControlClients.parseChangeRequestUrl(ref.url) !== null) {
+    return `${scope}${pullRequestListEntryIdentityKey({
+      host,
+      repository: ref.repository,
+      number: ref.number,
+      url: ref.url,
+    })}`;
+  }
+  const project = ref.projectId !== undefined ? `project:${ref.projectId}:` : "";
+  const repo = sourceControlClients.canonicalRepositoryKey(
+    `${host}/${ref.repository}`.toLowerCase(),
+  );
+  return `${scope}${project}${repo}#${ref.number}`;
+}
+
+/** Whether a string selection key produced by `pullRequestSelectionKey` identifies `entry`. */
+export function matchesPullRequestSelectionKey(
+  selectedKey: string | null | undefined,
+  entry: PullRequestIdentityRef,
+): boolean {
+  if (!selectedKey) return false;
+  return (
+    selectedKey === pullRequestSelectionKey(entry) ||
+    (entry.projectId !== undefined &&
+      selectedKey === pullRequestSelectionKey({ ...entry, url: undefined }))
+  );
+}
+
+function urlRequiresProjectDisambiguation(ref: PullRequestIdentityRef): boolean {
+  if (ref.url === undefined) return false;
+  const parsed = sourceControlClients.parseChangeRequestUrl(ref.url);
+  if (parsed === null) return false;
+  const refHost = ref.host?.toLowerCase() ?? "";
+  const urlHost = parseUrlHost(ref.url);
+  return (
+    (urlHost !== undefined && urlHost !== refHost) ||
+    parsed.link.repository.toLowerCase() !== ref.repository.toLowerCase()
+  );
+}
+
+/** Whether `entry` and `selected` refer to the same pull request, using project identity when URL is absent. */
+export function isSamePullRequestSelection(
+  entry: PullRequestIdentityRef,
+  selected: PullRequestIdentityRef | null | undefined,
+): boolean {
+  if (selected == null) return false;
+  if (selected.environmentId !== entry.environmentId || selected.number !== entry.number) {
+    return false;
+  }
+  if (
+    entry.url !== undefined &&
+    selected.url !== undefined &&
+    sourceControlClients.parseChangeRequestUrl(entry.url) !== null &&
+    sourceControlClients.parseChangeRequestUrl(selected.url) !== null
+  ) {
+    return pullRequestSelectionKey(entry) === pullRequestSelectionKey(selected);
+  }
+  const entryRepoKey = sourceControlClients.canonicalRepositoryKey(
+    `${entry.host ?? ""}/${entry.repository}`.toLowerCase(),
+  );
+  const selectedRepoKey = sourceControlClients.canonicalRepositoryKey(
+    `${selected.host ?? ""}/${selected.repository}`.toLowerCase(),
+  );
+  if (entryRepoKey !== selectedRepoKey) return false;
+  if (
+    urlRequiresProjectDisambiguation(entry) ||
+    urlRequiresProjectDisambiguation(selected) ||
+    !entry.repository.includes("/")
+  ) {
+    return selected.projectId !== undefined && selected.projectId === entry.projectId;
+  }
+  return true;
 }
 
 export function filterPullRequestList<
@@ -379,7 +487,7 @@ export function filterPullRequestList<
         if (entryViewer && coveredViewers.has(entryViewer)) continue;
       }
     }
-    const key = pullRequestListKey(entry);
+    const key = pullRequestListEntryIdentityKey(entry);
     const held = unique.get(key);
     if (!held || (!reachable(held) && reachable(entry))) unique.set(key, entry);
   }

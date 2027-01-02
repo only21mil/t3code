@@ -41,11 +41,12 @@ import { usePullRequestListActions } from "./usePullRequestListActions";
 import {
   distinctIgnoringCase,
   filterPullRequestList,
+  matchesPullRequestSelectionKey,
   pullRequestListCoveredRepositories,
   pullRequestListFacets,
   pullRequestListInput,
   pullRequestListRowsAreEqual,
-  scopedPullRequestListKey as pullRequestKey,
+  pullRequestSelectionKey as pullRequestKey,
   type EnvironmentPullRequestListEntry,
   withoutScratchProjectScope,
   pullRequestProjectChoices,
@@ -298,7 +299,7 @@ export function PullRequestsScreen(
       getActions={actions}
       onAction={select}
       busy={busyKey === pullRequestKey(item)}
-      selected={selectedKey === pullRequestKey(item)}
+      selected={matchesPullRequestSelectionKey(selectedKey, item)}
       sidebar={sidebar}
     />
   );

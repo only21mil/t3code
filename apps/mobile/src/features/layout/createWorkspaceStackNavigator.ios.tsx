@@ -22,6 +22,7 @@ import {
 } from "@react-navigation/native-stack";
 import { Fragment, use, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { withKnownPullRequestSummary } from "../../state/use-thread-pr";
+import { pullRequestSelectionKeyFromParams } from "../pull-requests/pullRequestSelection";
 import {
   currentWorkspaceSelections,
   workspaceSelectionCheck,
@@ -319,18 +320,7 @@ function WorkspaceColumns(
   });
   const threadParams = props.detail.findLast((route) => route.name === "Thread")?.params;
   const pullRequestParams = props.detail.findLast(isPullRequestRoute)?.params;
-  const selectedPullRequestKey =
-    pullRequestParams &&
-    "environmentId" in pullRequestParams &&
-    "host" in pullRequestParams &&
-    "repository" in pullRequestParams &&
-    "number" in pullRequestParams &&
-    typeof pullRequestParams.environmentId === "string" &&
-    typeof pullRequestParams.host === "string" &&
-    typeof pullRequestParams.repository === "string" &&
-    typeof pullRequestParams.number === "number"
-      ? `${pullRequestParams.environmentId}:${pullRequestParams.host}:${pullRequestParams.repository}:${pullRequestParams.number}`
-      : null;
+  const selectedPullRequestKey = pullRequestSelectionKeyFromParams(pullRequestParams);
   const selectedIssueKey = selectedIssueKeyOf(props.detail.findLast(isIssueRoute)?.params);
   const selectedThreadKey =
     threadParams &&

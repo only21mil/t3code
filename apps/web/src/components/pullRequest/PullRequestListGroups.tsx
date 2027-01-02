@@ -1,5 +1,6 @@
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { PullRequestAction } from "@t3tools/contracts/pullRequest";
+import { isSamePullRequestSelection } from "@t3tools/client-runtime/pull-request-list";
 import { type EnvironmentPullRequestEntry } from "@t3tools/client-runtime/pull-request-list-merge";
 import { EyeIcon, LayersIcon, PenLineIcon, UsersIcon, type LucideIcon } from "lucide-react";
 import { useMessages } from "gt-react";
@@ -78,9 +79,11 @@ export function PullRequestListGroups({
   query: string;
   selected: {
     readonly environmentId: string | undefined;
+    readonly projectId?: string | undefined;
     readonly repository: string;
     readonly host: string | undefined;
     readonly number: number;
+    readonly url?: string | undefined;
   } | null;
   showProvider: boolean;
   statsRef: RefCallback<HTMLDivElement>;
@@ -124,12 +127,7 @@ export function PullRequestListGroups({
                       query.length > 0 &&
                       scorePullRequestMatch(entry, query) <= MATCHED_ELSEWHERE_SCORE
                     }
-                    selected={
-                      selected?.environmentId === entry.environmentId &&
-                      selected.repository === entry.repository &&
-                      selected.host?.toLowerCase() === entry.host.toLowerCase() &&
-                      selected.number === entry.number
-                    }
+                    selected={isSamePullRequestSelection(entry, selected)}
                     onSelect={onSelect}
                     onIntent={onIntent}
                     hostActions={hostActionsOf(entry)}

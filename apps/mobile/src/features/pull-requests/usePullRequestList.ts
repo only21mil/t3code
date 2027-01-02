@@ -36,7 +36,7 @@ import {
   pullRequestListHead,
   readPullRequestStat,
   shownPullRequestListPages,
-  scopedPullRequestListKey,
+  pullRequestSelectionKey,
   withShownPullRequestStats,
   type EnvironmentPullRequestListEntry,
   type PullRequestListPages,
@@ -276,8 +276,7 @@ export function usePullRequestList(targets: readonly ListTarget[]) {
     const rows = viewableItems.filter((token) => token.isViewable).map((token) => token.item);
     setVisible((previous) =>
       previous.key === scopeKey &&
-      previous.rows.map(scopedPullRequestListKey).join() ===
-        rows.map(scopedPullRequestListKey).join()
+      previous.rows.map(pullRequestSelectionKey).join() === rows.map(pullRequestSelectionKey).join()
         ? previous
         : { key: scopeKey, rows },
     );
@@ -287,13 +286,13 @@ export function usePullRequestList(targets: readonly ListTarget[]) {
   // Visible rows carry the cached-answer overlay below. Decide which still need stats on the rows
   // without it, so a cached answer shown offline does not unmount the query that holds it.
   const withoutCachedOverlay = new Map(
-    data.entries.map((row) => [scopedPullRequestListKey(row), row]),
+    data.entries.map((row) => [pullRequestSelectionKey(row), row]),
   );
   const statsKey = JSON.stringify(
     targets.flatMap(({ environmentId }) => {
       const refs = visibleRows
         .filter((row) => {
-          const base = withoutCachedOverlay.get(scopedPullRequestListKey(row)) ?? row;
+          const base = withoutCachedOverlay.get(pullRequestSelectionKey(row)) ?? row;
           return row.environmentId === environmentId && base.additions + base.deletions === 0;
         })
         .map(({ projectId, host, repository, number }) => ({
