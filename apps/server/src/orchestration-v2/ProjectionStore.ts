@@ -1215,6 +1215,7 @@ export interface ProjectionStoreV2Shape {
   ) => Effect.Effect<ReadonlyArray<ProjectionSettlementCandidate>, ProjectionStoreV2Error>;
   readonly getAutoArchiveCandidates: (
     threadId?: ThreadId,
+    options?: { readonly settledBefore?: DateTime.Utc },
   ) => Effect.Effect<ReadonlyArray<ProjectionAutoArchiveCandidate>, ProjectionStoreV2Error>;
   readonly getThreadsWithPullRequests: (
     threadId?: ThreadId,
@@ -14917,10 +14918,104 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
 
     const getAutoArchiveCandidates: ProjectionStoreV2Shape["getAutoArchiveCandidates"] = (
       threadId,
+      options,
     ) =>
       sql
         .withTransaction(
           Effect.gen(function* () {
+            const indexedFieldFor = (alias: string, path: string) =>
+              sql.literal(
+                `CASE WHEN json_valid(${alias}.payload_json) THEN json_extract(${alias}.payload_json, '${path}') END`,
+              );
+            const settledBeforeClause =
+              options?.settledBefore === undefined
+                ? sql``
+                : sql` AND julianday(${indexedField("$.settledAt")}) <= julianday(${DateTime.formatIso(options.settledBefore)})
+              AND julianday(t.updated_at) <= julianday(${DateTime.formatIso(options.settledBefore)})`;
+            const blockedAncestorsCte =
+              threadId !== undefined
+                ? sql``
+                : sql`WITH RECURSIVE blocked_ancestors(thread_id) AS (
+            SELECT ${indexedFieldFor("d", "$.lineage.parentThreadId")}
+            FROM orchestration_v2_projection_threads d
+            WHERE d.deleted_at IS NULL
+              AND d.archived_at IS NULL
+              AND ${indexedFieldFor("d", "$.lineage.parentThreadId")} IS NOT NULL
+              AND (
+                COALESCE(${indexedFieldFor("d", "$.lineage.sideChat")}, 0) = 1
+                OR ${indexedFieldFor("d", "$.lineage.relationshipToParent")} = 'subagent'
+                OR ${indexedFieldFor("d", "$.settledOverride")} IS NOT 'settled'
+                OR EXISTS (
+                  SELECT 1 FROM orchestration_v2_projection_runs desc_run
+                  WHERE desc_run.thread_id = d.thread_id
+                    AND desc_run.status IN ('queued', 'preparing', 'starting', 'running', 'waiting')
+                )
+                OR EXISTS (
+                  SELECT 1 FROM orchestration_v2_projection_runtime_requests desc_req
+                  WHERE desc_req.thread_id = d.thread_id
+                    AND desc_req.status = 'pending'
+                )
+              )
+            UNION
+            SELECT ${indexedFieldFor("ancestor", "$.lineage.parentThreadId")}
+            FROM blocked_ancestors b
+            JOIN orchestration_v2_projection_threads ancestor
+              ON ancestor.thread_id = b.thread_id
+            WHERE ancestor.deleted_at IS NULL
+              AND ancestor.archived_at IS NULL
+              AND ${indexedFieldFor("ancestor", "$.lineage.parentThreadId")} IS NOT NULL
+          )
+          `;
+            const descendantGuard =
+              threadId === undefined
+                ? sql`AND t.thread_id NOT IN (SELECT thread_id FROM blocked_ancestors)`
+                : sql`AND NOT EXISTS (
+                WITH RECURSIVE descendants(thread_id) AS (
+                  SELECT child.thread_id
+                  FROM orchestration_v2_projection_threads child
+                  WHERE ${indexedFieldFor("child", "$.lineage.rootThreadId")}
+                      IN ${familyRootIds(threadId)}
+                    AND child.deleted_at IS NULL
+                    AND child.archived_at IS NULL
+                    AND ${indexedFieldFor("child", "$.lineage.parentThreadId")} = t.thread_id
+                  UNION
+                  SELECT grandchild.thread_id
+                  FROM orchestration_v2_projection_threads grandchild
+                  JOIN descendants d
+                    ON ${indexedFieldFor("grandchild", "$.lineage.parentThreadId")} = d.thread_id
+                  WHERE ${indexedFieldFor("grandchild", "$.lineage.rootThreadId")}
+                      IN ${familyRootIds(threadId)}
+                    AND grandchild.deleted_at IS NULL
+                    AND grandchild.archived_at IS NULL
+                )
+                SELECT 1
+                FROM descendants d
+                JOIN orchestration_v2_projection_threads desc_thread
+                  ON desc_thread.thread_id = d.thread_id
+                WHERE COALESCE(${indexedFieldFor("desc_thread", "$.lineage.sideChat")}, 0) = 1
+                  OR ${indexedFieldFor("desc_thread", "$.lineage.relationshipToParent")} = 'subagent'
+                  OR ${indexedFieldFor("desc_thread", "$.settledOverride")} IS NOT 'settled'
+                  OR EXISTS (
+                    SELECT 1 FROM orchestration_v2_projection_runs desc_run
+                    WHERE desc_run.thread_id = d.thread_id
+                      AND desc_run.status IN ('queued', 'preparing', 'starting', 'running', 'waiting')
+                  )
+                  OR EXISTS (
+                    SELECT 1 FROM orchestration_v2_projection_runtime_requests desc_req
+                    WHERE desc_req.thread_id = d.thread_id
+                      AND desc_req.status = 'pending'
+                  )
+              )`;
+            const scheduledTaskGuard =
+              threadId === undefined
+                ? sql`AND t.thread_id NOT IN (
+                SELECT scheduled.thread_id FROM scheduled_tasks scheduled
+                WHERE scheduled.enabled = 1 AND scheduled.thread_id IS NOT NULL
+              )`
+                : sql`AND NOT EXISTS (
+                SELECT 1 FROM scheduled_tasks scheduled
+                WHERE scheduled.enabled = 1 AND scheduled.thread_id = t.thread_id
+              )`;
             const rows = yield* sql<
               Omit<
                 SettlementThreadRow,
@@ -14929,7 +15024,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 | "unseen_permission_denial"
               >
             >`
-            SELECT t.thread_id, json_remove(t.payload_json, ${unusedSweepPaths}) AS payload_json,
+            ${blockedAncestorsCte}SELECT t.thread_id, json_remove(t.payload_json, ${unusedSweepPaths}) AS payload_json,
               t.updated_at,
               r.run_id AS latest_run_id,
               r.status AS latest_run_status,
@@ -14955,7 +15050,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             WHERE t.deleted_at IS NULL${threadId === undefined ? sql`` : sql` AND t.thread_id = ${threadId}`}
               AND t.archived_at IS NULL
               AND ${indexedField("$.settledOverride")} = 'settled'
-              AND ${indexedField("$.settledAt")} IS NOT NULL
+              AND ${indexedField("$.settledAt")} IS NOT NULL${settledBeforeClause}
               AND (
                 ${indexedField("$.lineage.relationshipToParent")} = 'subagent'
                 OR CASE WHEN json_valid(t.payload_json) THEN json_type(t.payload_json, '$.delegatedFrom') = 'object' ELSE 0 END
@@ -14975,11 +15070,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 WHERE request.thread_id = t.thread_id AND request.status = 'pending'
               )
               AND ${noWaitingLinkRequest}
+              ${scheduledTaskGuard}
               AND NOT EXISTS (
                 SELECT 1 FROM orchestration_v2_projection_subagents owned
                 WHERE owned.thread_id = t.thread_id
                   AND (
                     owned.status IN ('pending', 'starting', 'running', 'waiting')
+                    OR owned.completion_delivery_state IN ('pending', 'claimed')
                     OR (
                       owned.status = 'idle'
                       AND CASE WHEN json_valid(owned.payload_json)
@@ -15009,40 +15106,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                     OR task.completion_delivery_state IN ('pending', 'claimed')
                   )
               )
-              AND NOT EXISTS (
-                WITH RECURSIVE descendants(thread_id) AS (
-                  SELECT child.thread_id
-                  FROM orchestration_v2_projection_threads child
-                  WHERE child.deleted_at IS NULL
-                    AND child.archived_at IS NULL
-                    AND json_valid(child.payload_json)
-                    AND json_extract(child.payload_json, '$.lineage.parentThreadId') = t.thread_id
-                  UNION
-                  SELECT grandchild.thread_id
-                  FROM orchestration_v2_projection_threads grandchild
-                  JOIN descendants d
-                    ON json_extract(grandchild.payload_json, '$.lineage.parentThreadId') = d.thread_id
-                  WHERE grandchild.deleted_at IS NULL
-                    AND grandchild.archived_at IS NULL
-                    AND json_valid(grandchild.payload_json)
-                )
-                SELECT 1
-                FROM descendants d
-                JOIN orchestration_v2_projection_threads desc_thread
-                  ON desc_thread.thread_id = d.thread_id
-                WHERE COALESCE(json_extract(desc_thread.payload_json, '$.lineage.sideChat'), 0) = 1
-                  OR json_extract(desc_thread.payload_json, '$.settledOverride') IS NOT 'settled'
-                  OR EXISTS (
-                    SELECT 1 FROM orchestration_v2_projection_runs desc_run
-                    WHERE desc_run.thread_id = d.thread_id
-                      AND desc_run.status IN ('queued', 'preparing', 'starting', 'running', 'waiting')
-                  )
-                  OR EXISTS (
-                    SELECT 1 FROM orchestration_v2_projection_runtime_requests desc_req
-                    WHERE desc_req.thread_id = d.thread_id
-                      AND desc_req.status = 'pending'
-                  )
-              )
+              ${descendantGuard}
             ORDER BY t.updated_at ASC, t.thread_id ASC
           `;
             if (rows.length === 0) return [];
@@ -16829,9 +16893,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         beforeRead(id).pipe(
           Effect.andThen(getSettlementCandidates(id).pipe(NodeSqliteClient.readOnly)),
         ),
-      getAutoArchiveCandidates: (id) =>
+      getAutoArchiveCandidates: (id, options) =>
         beforeRead(id).pipe(
-          Effect.andThen(getAutoArchiveCandidates(id).pipe(NodeSqliteClient.readOnly)),
+          Effect.andThen(getAutoArchiveCandidates(id, options).pipe(NodeSqliteClient.readOnly)),
         ),
       getThreadsWithPullRequests: independent(getThreadsWithPullRequests),
       getThreadTitles: independent(getThreadTitles),

@@ -10,6 +10,7 @@ import { scopedSettingsAreMixed } from "../scopedSettings.ts";
 import { settingAvailability } from "../settingSwitch.ts";
 import {
   listProjectOverrides,
+  parseAutoArchiveMinutesInput,
   planScopedSettingsClear,
   planScopedSettingsPatch,
   resolveScopedSettingsTargets,
@@ -654,5 +655,20 @@ describe("environment filter", () => {
     const selected = toggleSettingsEnvironment(null, connected, laptop.environmentId, all);
     expect(selected).toEqual(new Set([server.environmentId, "third"]));
     expect(toggleSettingsEnvironment(selected, connected, laptop.environmentId, all)).toBeNull();
+  });
+});
+
+describe("parseAutoArchiveMinutesInput", () => {
+  it("ignores blank and invalid edits instead of clamping to the minimum", () => {
+    expect(parseAutoArchiveMinutesInput("")).toBeNull();
+    expect(parseAutoArchiveMinutesInput("   ")).toBeNull();
+    expect(parseAutoArchiveMinutesInput("0")).toBeNull();
+    expect(parseAutoArchiveMinutesInput("-1")).toBeNull();
+    expect(parseAutoArchiveMinutesInput("1.5")).toBeNull();
+    expect(parseAutoArchiveMinutesInput("1441")).toBeNull();
+    expect(parseAutoArchiveMinutesInput("abc")).toBeNull();
+    expect(parseAutoArchiveMinutesInput("1")).toBe(1);
+    expect(parseAutoArchiveMinutesInput(" 60 ")).toBe(60);
+    expect(parseAutoArchiveMinutesInput("1440")).toBe(1440);
   });
 });

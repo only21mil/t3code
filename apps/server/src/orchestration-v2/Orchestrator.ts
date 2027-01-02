@@ -112,6 +112,7 @@ import {
   usageLimitContinuationChain,
   usageLimitRecoveryResetAt,
 } from "@t3tools/shared/orchestrationV2ThreadError";
+import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { canonicalizeGitCafePullRequestUrl } from "@t3tools/source-control-definitions/registry";
 import { threadPullRequestsOf } from "../sourceControl/threadPullRequests.ts";
 import {
@@ -2281,6 +2282,12 @@ const hasRunningDelegatedTasks = (subagents: ReadonlyArray<OrchestrationV2Subage
       isOrchestrationV2WorkActive(task.status),
   );
 
+export class ActiveTerminalSubprocessCheck extends Context.Reference<
+  (threadId: ThreadId) => Effect.Effect<boolean>
+>("t3/orchestration-v2/ActiveTerminalSubprocessCheck", {
+  defaultValue: () => () => Effect.succeed(false),
+}) {}
+
 const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(function* () {
   const checkpointService = yield* CheckpointServiceV2;
   const commandPolicy = yield* CommandPolicyV2;
@@ -2317,6 +2324,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const backgroundCompactions = yield* BackgroundCompactions;
   const providerSwitchService = yield* ProviderSwitchServiceV2;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
+  const hasActiveTerminalSubprocess = yield* ActiveTerminalSubprocessCheck;
   const runtimePolicy = yield* RuntimePolicyV2;
   // Dispatch records the checkpoint root. ProviderTurnStartService discovers the live folders after commit.
   const resolveCheckpointCwd = (thread: OrchestrationV2AppThread, modelSelection: ModelSelection) =>
@@ -22262,6 +22270,28 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ) {
           return yield* reject(`Thread ${command.threadId} is protected from automatic archive.`);
         }
+        const liveSettings = yield* serverSettings.getSettings.pipe(
+          Effect.mapError(
+            (cause) => new OrchestratorProjectionError({ threadId: command.threadId, cause }),
+          ),
+        );
+        const afterMinutes = resolveProjectSettings(liveSettings, thread.projectId).settings
+          .autoArchiveSettledSubagentsAfterMinutes;
+        if (afterMinutes === null) {
+          return yield* reject(
+            `Automatic subagent archive is disabled for thread ${command.threadId}.`,
+          );
+        }
+        const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+        const thresholdMs = afterMinutes * 60_000;
+        if (
+          nowMs - DateTime.toEpochMillis(thread.settledAt) < thresholdMs ||
+          nowMs - DateTime.toEpochMillis(thread.updatedAt) < thresholdMs
+        ) {
+          return yield* reject(
+            `Thread ${command.threadId} has not stayed settled long enough to auto-archive.`,
+          );
+        }
         if (
           visibleThreadPullRequests(thread.pullRequests ?? []).some(
             (link) =>
@@ -22293,7 +22323,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ) {
           return yield* reject(`Thread ${command.threadId} still has pending work.`);
         }
-        const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+        if (yield* hasActiveTerminalSubprocess(command.threadId)) {
+          return yield* reject(`Thread ${command.threadId} has an active terminal command.`);
+        }
         const latestMessageAtMs =
           candidate.latestUserMessageAt == null
             ? null

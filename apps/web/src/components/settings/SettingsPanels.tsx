@@ -1,4 +1,5 @@
 import { TIMESTAMP_FORMAT_LABELS } from "@t3tools/client-runtime/clock-format";
+import { autoArchiveSettledSubagentsMinutes } from "@t3tools/client-runtime/setting-switch";
 import { HOME_PROJECT_SORT_ORDER_LABELS } from "@t3tools/client-runtime/state/home-project-scopes";
 import { scopedIdleCompaction } from "@t3tools/client-runtime/provider-advanced";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
@@ -24,7 +25,6 @@ import {
   AgentFeedbackMode,
   IDLE_COMPACTION_MODES,
   globalIdleCompaction,
-  DEFAULT_AUTO_ARCHIVE_SETTLED_SUBAGENTS_AFTER_MINUTES,
   DEFAULT_UNIFIED_SETTINGS,
   MAX_AUTO_ARCHIVE_SETTLED_SUBAGENTS_AFTER_MINUTES,
   MAX_SIDEBAR_AUTO_SETTLE_AFTER_DAYS,
@@ -842,9 +842,11 @@ const AUTO_SETTLE_DEFAULT_DAYS = DEFAULT_UNIFIED_SETTINGS.sidebarAutoSettleAfter
 
 function AutoArchiveMinutesInput({
   value,
+  mixed,
   onCommit,
 }: {
   value: number;
+  mixed: boolean;
   onCommit: (minutes: number, options: { onFailed: () => void }) => void;
 }) {
   const gt = useGT();
@@ -869,7 +871,8 @@ function AutoArchiveMinutesInput({
       min={MIN_AUTO_ARCHIVE_SETTLED_SUBAGENTS_AFTER_MINUTES}
       max={MAX_AUTO_ARCHIVE_SETTLED_SUBAGENTS_AFTER_MINUTES}
       className="w-full sm:w-24"
-      value={field.draft}
+      value={mixed && !field.dirty ? "" : field.draft}
+      placeholder={mixed ? gt`Mixed` : undefined}
       onBeforeInput={insertLocalizedDigits}
       onChange={(event) => setField(editAutoSettleDaysField(field, event.target.value))}
       onBlur={commit}
@@ -2212,7 +2215,8 @@ export function ThreadsSettingsPanel() {
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
   const navigate = useNavigate();
-  const { environment, connectedEnvironments, target, scope, configPending } = useSettingsScope();
+  const { environment, connectedEnvironments, target, targets, scope, configPending } =
+    useSettingsScope();
   const isProjectScope = scope.kind === "project" || scope.kind === "checkout";
   const environmentId = environment?.environmentId ?? null;
   const hasServerTargets = connectedEnvironments.length > 0;
@@ -2225,6 +2229,13 @@ export function ThreadsSettingsPanel() {
   const supportsAutoSettlementScope = connectedEnvironments.every(
     (target) => target.serverConfig?.environment.capabilities.threadAutoSettlementScope === true,
   );
+  const supportsAutoArchiveSubagents =
+    hasServerTargets &&
+    connectedEnvironments.every(
+      (target) => target.serverConfig?.environment.capabilities.threadAutoArchiveSubagents === true,
+    );
+  const autoArchive = autoArchiveSettledSubagentsMinutes(targets);
+  const autoArchiveEnabledMixed = autoArchive.inUse.length > 0 && !autoArchive.onEverywhere;
 
   const textGenerationTargets = useTextGenerationTargets({
     environmentId,
@@ -2472,55 +2483,62 @@ export function ThreadsSettingsPanel() {
             />
           ) : null}
 
-          <SettingsRow
-            serverScoped
-            settingKeys={["autoArchiveSettledSubagentsAfterMinutes"]}
-            {...setting("auto-archive-settled-subagents")}
-            description={gt`Archive finished one-off subagents and delegated tasks after they stay settled. Protected threads stay untouched.`}
-            resetAction={
-              settings.autoArchiveSettledSubagentsAfterMinutes !==
-              DEFAULT_UNIFIED_SETTINGS.autoArchiveSettledSubagentsAfterMinutes ? (
-                <SettingResetButton
-                  ariaLabel={gt`Reset auto-archive settled subagents to default`}
-                  onClick={() =>
-                    updateSettings({
-                      autoArchiveSettledSubagentsAfterMinutes:
-                        DEFAULT_UNIFIED_SETTINGS.autoArchiveSettledSubagentsAfterMinutes,
-                    })
-                  }
-                />
-              ) : null
-            }
-            control={
-              <ScopedSwitch
+          {supportsAutoArchiveSubagents ? (
+            <>
+              <SettingsRow
+                serverScoped
                 settingKeys={["autoArchiveSettledSubagentsAfterMinutes"]}
-                checked={settings.autoArchiveSettledSubagentsAfterMinutes !== null}
-                onCheckedChange={(checked) =>
-                  updateSettings({
-                    autoArchiveSettledSubagentsAfterMinutes: checked
-                      ? DEFAULT_AUTO_ARCHIVE_SETTLED_SUBAGENTS_AFTER_MINUTES
-                      : null,
-                  })
+                {...setting("auto-archive-settled-subagents")}
+                description={gt`Archive finished one-off subagents and delegated tasks after they stay settled. Protected threads stay untouched.`}
+                resetAction={
+                  autoArchive.inUse.length > 0 ? (
+                    <SettingResetButton
+                      ariaLabel={gt`Reset auto-archive settled subagents to default`}
+                      onClick={() =>
+                        updateSettings({
+                          autoArchiveSettledSubagentsAfterMinutes:
+                            DEFAULT_UNIFIED_SETTINGS.autoArchiveSettledSubagentsAfterMinutes,
+                        })
+                      }
+                    />
+                  ) : null
                 }
-                aria-label={gt`Auto-archive settled subagents`}
+                control={
+                  <Switch
+                    mixed={autoArchiveEnabledMixed}
+                    checked={autoArchiveEnabledMixed ? false : autoArchive.onEverywhere}
+                    onCheckedChange={(checked) =>
+                      updateSettings({
+                        autoArchiveSettledSubagentsAfterMinutes: checked
+                          ? autoArchive.minutes
+                          : null,
+                      })
+                    }
+                    aria-label={gt`Auto-archive settled subagents`}
+                  />
+                }
               />
-            }
-          />
-          {settings.autoArchiveSettledSubagentsAfterMinutes !== null ? (
-            <SettingsRow
-              serverScoped
-              settingKeys={["autoArchiveSettledSubagentsAfterMinutes"]}
-              title={setting("minutes-before-auto-archive").title}
-              description={gt`Minutes after a subagent settles before archiving it automatically.`}
-              control={
-                <AutoArchiveMinutesInput
-                  value={settings.autoArchiveSettledSubagentsAfterMinutes}
-                  onCommit={(minutes, options) =>
-                    updateSettings({ autoArchiveSettledSubagentsAfterMinutes: minutes }, options)
+              {autoArchive.onEverywhere ? (
+                <SettingsRow
+                  serverScoped
+                  settingKeys={["autoArchiveSettledSubagentsAfterMinutes"]}
+                  title={setting("minutes-before-auto-archive").title}
+                  description={gt`Minutes after a subagent settles before archiving it automatically.`}
+                  control={
+                    <AutoArchiveMinutesInput
+                      value={autoArchive.minutes}
+                      mixed={autoArchive.inUse.length > 1}
+                      onCommit={(minutes, options) =>
+                        updateSettings(
+                          { autoArchiveSettledSubagentsAfterMinutes: minutes },
+                          options,
+                        )
+                      }
+                    />
                   }
                 />
-              }
-            />
+              ) : null}
+            </>
           ) : null}
         </SettingsSection>
       ) : null}

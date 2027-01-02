@@ -432,17 +432,17 @@ function autoSettlementConfigured(
   );
 }
 
-function autoArchiveConfigured(
+function minAutoArchiveAfterMinutes(
   settings: import("@t3tools/contracts/settings").ServerSettings,
-): boolean {
-  if (settings.autoArchiveSettledSubagentsAfterMinutes !== null) {
-    return true;
+): number | null {
+  let min = settings.autoArchiveSettledSubagentsAfterMinutes;
+  for (const entry of Object.values(settings.projectSettingsOverrides)) {
+    const value = entry.autoArchiveSettledSubagentsAfterMinutes;
+    if (value !== undefined && value !== null && (min === null || value < min)) {
+      min = value;
+    }
   }
-  return Object.values(settings.projectSettingsOverrides).some(
-    (entry) =>
-      entry.autoArchiveSettledSubagentsAfterMinutes !== undefined &&
-      entry.autoArchiveSettledSubagentsAfterMinutes !== null,
-  );
+  return min;
 }
 
 function autoSettlementSettingsKey(
@@ -929,8 +929,11 @@ export const make = Effect.gen(function* () {
     "ThreadSettlementServiceV2.sweepAutoArchiveSubagents",
   )(function* (threadId?: ThreadId) {
     const settings = yield* settingsService.getSettings;
-    if (!autoArchiveConfigured(settings)) return;
-    const candidates = yield* projections.getAutoArchiveCandidates(threadId);
+    const minAfterMinutes = minAutoArchiveAfterMinutes(settings);
+    if (minAfterMinutes === null) return;
+    const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+    const settledBefore = DateTime.makeUnsafe(nowMs - minAfterMinutes * MINUTE_MS);
+    const candidates = yield* projections.getAutoArchiveCandidates(threadId, { settledBefore });
     if (candidates.length === 0) return;
     yield* Effect.forEach(
       candidates,

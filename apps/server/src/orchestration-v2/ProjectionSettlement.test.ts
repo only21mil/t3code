@@ -1214,6 +1214,74 @@ it.effect(
         lineage: subagentLineage(middleChild),
       });
 
+      const withSettledSubagentChild = yield* settledSubagent("with-settled-child");
+      const settledChild = yield* settledSubagent("settled-child", {
+        lineage: subagentLineage(withSettledSubagentChild),
+      });
+
+      const withUndeliveredOwned = yield* settledSubagent("undelivered-owned");
+      yield* store.apply({
+        id: EventId.make("event:archive:undelivered-owned"),
+        type: "subagent.updated",
+        threadId: withUndeliveredOwned,
+        nodeId: NodeId.make("node:archive:undelivered-owned"),
+        driver: ProviderDriverKind.make("codex"),
+        providerInstanceId,
+        occurredAt: old,
+        payload: {
+          id: NodeId.make("node:archive:undelivered-owned"),
+          threadId: withUndeliveredOwned,
+          runId: null,
+          parentNodeId: NodeId.make("node:archive:undelivered-owned-parent"),
+          origin: "app_owned",
+          createdBy: "agent",
+          driver: ProviderDriverKind.make("codex"),
+          providerInstanceId,
+          providerThreadId: null,
+          childThreadId: null,
+          nativeTaskRef: null,
+          prompt: "Child task",
+          title: null,
+          model: null,
+          completionDelivery: { state: "pending", observedByRunId: null },
+          status: "completed",
+          result: "Pending delivery",
+          startedAt: old,
+          completedAt: old,
+          updatedAt: old,
+        },
+      });
+
+      const sql = yield* SqlClient.SqlClient;
+      const withEnabledSchedule = yield* settledSubagent("with-enabled-schedule");
+      yield* sql`
+        INSERT INTO scheduled_tasks (
+          task_id, title, prompt, enabled, schedule_json, project_id, thread_id,
+          workspace_strategy_json, model_selection_json, runtime_mode, interaction_mode,
+          created_by, creation_source, created_at, updated_at, next_run_at, last_run_at,
+          last_run_status, last_run_error, run_count
+        ) VALUES (
+          'task:enabled', 'Daily check', 'Check', 1, '{}', 'project:settlement', ${withEnabledSchedule},
+          '{}', '{}', 'full-access', 'default',
+          'agent', 'mcp', ${DateTime.formatIso(old)}, ${DateTime.formatIso(old)}, NULL, NULL,
+          'idle', NULL, 0
+        )
+      `;
+      const withDisabledSchedule = yield* settledSubagent("with-disabled-schedule");
+      yield* sql`
+        INSERT INTO scheduled_tasks (
+          task_id, title, prompt, enabled, schedule_json, project_id, thread_id,
+          workspace_strategy_json, model_selection_json, runtime_mode, interaction_mode,
+          created_by, creation_source, created_at, updated_at, next_run_at, last_run_at,
+          last_run_status, last_run_error, run_count
+        ) VALUES (
+          'task:disabled', 'Old check', 'Check', 0, '{}', 'project:settlement', ${withDisabledSchedule},
+          '{}', '{}', 'full-access', 'default',
+          'agent', 'mcp', ${DateTime.formatIso(old)}, ${DateTime.formatIso(old)}, NULL, NULL,
+          'idle', NULL, 0
+        )
+      `;
+
       const statements: Array<string> = [];
       const tracer = Tracer.make({
         span(options) {
@@ -1230,14 +1298,38 @@ it.effect(
       const candidates = yield* store.getAutoArchiveCandidates().pipe(Effect.withTracer(tracer));
       assert.deepEqual(
         new Set(candidates.map((row) => row.id)),
-        new Set([eligibleDelegated, eligibleNative, eligibleRemote]),
+        new Set([
+          eligibleDelegated,
+          eligibleNative,
+          eligibleRemote,
+          settledChild,
+          withDisabledSchedule,
+        ]),
+      );
+
+      // Single-thread scoped lookup enforces the same guards.
+      assert.isEmpty(yield* store.getAutoArchiveCandidates(withEnabledSchedule));
+      assert.isEmpty(yield* store.getAutoArchiveCandidates(withUndeliveredOwned));
+      assert.isEmpty(yield* store.getAutoArchiveCandidates(withSettledSubagentChild));
+      assert.lengthOf(yield* store.getAutoArchiveCandidates(settledChild), 1);
+
+      // settledBefore filters out subagents settled after the cutoff.
+      const recentlySettled = yield* settledSubagent("recently-settled", {
+        settledAt: DateTime.subtract(now, { minutes: 10 }),
+        updatedAt: DateTime.subtract(now, { minutes: 10 }),
+      });
+      const cutoffCandidates = yield* store.getAutoArchiveCandidates(undefined, {
+        settledBefore: DateTime.subtract(now, { minutes: 60 }),
+      });
+      assert.notInclude(
+        cutoffCandidates.map((row) => row.id),
+        recentlySettled,
       );
 
       const candidateQuery = statements.find((statement) =>
         statement.includes("FROM orchestration_v2_projection_threads t"),
       );
       assert.isDefined(candidateQuery);
-      const sql = yield* SqlClient.SqlClient;
       const plan = (yield* sql.unsafe<{ readonly detail: string }>(
         `EXPLAIN QUERY PLAN ${candidateQuery!}`,
       ))
@@ -1245,6 +1337,8 @@ it.effect(
         .join("\n");
       assert.include(plan, "orchestration_v2_projection_threads_active_shell_idx");
       assert.notInclude(plan, "TEMP B-TREE");
+      assert.notInclude(plan, "SCAN child");
+      assert.notInclude(plan, "SCAN grandchild");
     }).pipe(Effect.provide(layerSql)),
 );
 
@@ -1252,6 +1346,7 @@ it.effect(
   "auto-archive sweep is off by default and archives eligible settled subagents when enabled",
   () =>
     Effect.gen(function* () {
+      const busyTerminals = new Set<ThreadId>();
       yield* TestClock.setTime(DateTime.toEpochMillis(now));
       yield* Effect.gen(function* () {
         const projects = yield* ProjectService.ProjectService;
@@ -1373,6 +1468,55 @@ it.effect(
           .pipe(Effect.flip);
         assert.instanceOf(stale, Orchestrator.OrchestratorDispatchError);
         assert.isNull((yield* store.getThread(recent)).archivedAt);
+
+        // Live delay check: matching timestamps inside the delay window are rejected.
+        const tooSoon = yield* orchestrator
+          .dispatch({
+            type: "thread.auto-archive",
+            commandId: CommandId.make("auto-archive:too-soon"),
+            threadId: recent,
+            snapshotAt: DateTime.subtract(now, { minutes: 10 }),
+            expectedSettledAt: DateTime.subtract(now, { minutes: 10 }),
+          })
+          .pipe(Effect.flip);
+        assert.instanceOf(tooSoon, Orchestrator.OrchestratorDispatchError);
+        assert.isNull((yield* store.getThread(recent)).archivedAt);
+
+        // Live settings check: disabling auto-archive before locked dispatch rejects.
+        const lateCandidate = yield* createThread("sweep-archive-late-disabled", {
+          lineage: subagentLineage,
+          settledOverride: "settled",
+          settledAt: eligibleSettledAt,
+          updatedAt: eligibleSettledAt,
+        });
+        yield* settings.updateSettings({ autoArchiveSettledSubagentsAfterMinutes: null });
+        const disabled = yield* orchestrator
+          .dispatch({
+            type: "thread.auto-archive",
+            commandId: CommandId.make("auto-archive:disabled"),
+            threadId: lateCandidate,
+            snapshotAt: eligibleSettledAt,
+            expectedSettledAt: eligibleSettledAt,
+          })
+          .pipe(Effect.flip);
+        assert.instanceOf(disabled, Orchestrator.OrchestratorDispatchError);
+        assert.isNull((yield* store.getThread(lateCandidate)).archivedAt);
+
+        // Terminal subprocess race check: busy terminal blocks locked auto-archive.
+        yield* settings.updateSettings({ autoArchiveSettledSubagentsAfterMinutes: 60 });
+        busyTerminals.add(lateCandidate);
+        const busyTerminal = yield* orchestrator
+          .dispatch({
+            type: "thread.auto-archive",
+            commandId: CommandId.make("auto-archive:busy-terminal"),
+            threadId: lateCandidate,
+            snapshotAt: eligibleSettledAt,
+            expectedSettledAt: eligibleSettledAt,
+          })
+          .pipe(Effect.flip);
+        busyTerminals.delete(lateCandidate);
+        assert.instanceOf(busyTerminal, Orchestrator.OrchestratorDispatchError);
+        assert.isNull((yield* store.getThread(lateCandidate)).archivedAt);
       }).pipe(
         Effect.provide(
           Layer.mergeAll(
@@ -1382,6 +1526,10 @@ it.effect(
           ).pipe(
             Layer.provideMerge(
               makeMcpTestBaseLayer({
+                activeTerminalSubprocessCheck: Layer.succeed(
+                  Orchestrator.ActiveTerminalSubprocessCheck,
+                  (threadId) => Effect.succeed(busyTerminals.has(threadId)),
+                ),
                 settings: {
                   sidebarAutoSettleOnMerge: false,
                   sidebarAutoSettleAfterDays: null,
