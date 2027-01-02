@@ -797,6 +797,8 @@ describe("blocks immediately after a table on iOS", () => {
       "- > h | i\n  > --- | ---\n  > z | y\n  > ## Next | step",
       "- > h | i\n  > --- | ---\n  > z | y\n  >\n  > ## Next | step",
     ],
+    ["h | i\n---\t|\t---\n## Next | step", "h | i\n---\t|\t---\n\n## Next | step"],
+    ["- | h | i |\n  | --- | --- |\n  ## A | B", "- | h | i |\n  | --- | --- |\n\n  ## A | B"],
     [
       "h | i\r\n--- | ---\r\nz | y\r\n## Next | step",
       "h | i\r\n--- | ---\r\nz | y\r\n\r\n## Next | step",

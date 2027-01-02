@@ -1612,6 +1612,8 @@ function leadingSpaces(source: string, position: number): number {
   return indent;
 }
 
+const TABLE_END_DELIMITER_MAYBE = /^\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$/;
+
 function mayHaveBlockAfterTable(markdown: string): boolean {
   if (!markdown.includes("|")) return false;
   const lines = markdown.split(/\r\n|\r|\n/);
@@ -1626,7 +1628,8 @@ function mayHaveBlockAfterTable(markdown: string): boolean {
     if (
       index >= 1 &&
       content.includes("-") &&
-      isTableDelimiter(lines[index - 1]!.replace(/^[ \t>]+/, ""), content)
+      (content.includes("|") || content.includes(":")) &&
+      TABLE_END_DELIMITER_MAYBE.test(content)
     ) {
       inTable = /[^\s>]/.test(lines[index - 1]!);
     }

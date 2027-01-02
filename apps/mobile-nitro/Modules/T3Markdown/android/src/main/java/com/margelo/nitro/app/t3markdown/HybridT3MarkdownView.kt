@@ -1572,19 +1572,24 @@ private constructor(
     private fun toggleTaskItem(markdown: String, index: Int, checked: Boolean, text: String): ToggledTask? {
       val source = markdown.split("\n")
       val lines = withoutQuoteMarkers(source)
+      val quoteDepths = source.map { line -> QUOTE_PREFIX_RE.find(line)?.value?.count { it == '>' } ?: 0 }
       var seen = 0
       var fence: String? = null
       var offset = 0
       var best = -1
       var bestDistance = Int.MAX_VALUE
       var skipUntil = 0
+      var skipQuoteDepth = 0
       var fenceQuoted = false
       var inParagraph = false
+      var inList = false
       var inTable = false
       var prevQuoteDepth = 0
       for (at in source.indices) {
         val line = source[at]
         val body = lines[at].trim()
+        val quoteDepth = quoteDepths[at]
+        if (at < skipUntil && quoteDepth < skipQuoteDepth) skipUntil = 0
         val open = fence
         if (at < skipUntil) {
           // Inside an HTML block or a table's separator row, which draws no task.
@@ -1592,39 +1597,54 @@ private constructor(
           val inFence = if (fenceQuoted) body else line.trim()
           if (inFence.length >= open.length && inFence.all { it == open[0] }) fence = null
           inParagraph = false
+          inList = false
         } else {
-          val quoteDepth = QUOTE_PREFIX_RE.find(line)?.value?.count { it == '>' } ?: 0
           if (quoteDepth != prevQuoteDepth) {
             inParagraph = false
+            inList = false
             inTable = false
             prevQuoteDepth = quoteDepth
           }
           if (body.isEmpty()) {
             inParagraph = false
+            inList = false
             inTable = false
           } else if (fenceOpening(body)) {
             fence = body.takeWhile { it == body[0] }
             fenceQuoted = lines[at] !== line
             inParagraph = false
+            inList = false
             inTable = false
           } else {
+            val continuesItem =
+              inList &&
+                lines[at].startsWith("  ") &&
+                !UL_RE.matches(lines[at]) &&
+                !OL_RE.matches(lines[at]) &&
+                !startsBlock(body)
             if (inTable && endsTable(lines, at)) inTable = false
-            if (inTable) {
-              // A table body row draws no task.
+            if (inTable || continuesItem) {
+              // A table body row or a list continuation draws no task.
             } else if (body.startsWith("<") && !inParagraph && htmlBlockEnd(lines, at) > at) {
               skipUntil = htmlBlockEnd(lines, at)
+              skipQuoteDepth = quoteDepth
               inParagraph = false
+              inList = false
             } else if (
               !inParagraph &&
               body.contains("|") &&
               at + 1 < lines.size &&
+              quoteDepths[at + 1] == quoteDepth &&
               TABLE_SEP_RE.matches(lines[at + 1].trim())
             ) {
               inTable = true
               inParagraph = false
+              inList = false
               skipUntil = at + 2
+              skipQuoteDepth = quoteDepth
             } else if (HEADING_RE.matches(body) || HR_RE.matches(body) || (inParagraph && SETEXT_RE.matches(lines[at]))) {
               inParagraph = false
+              inList = false
             } else {
               val match = TASK_LINE_RE.find(line)
               if (match != null) {
@@ -1636,8 +1656,11 @@ private constructor(
                 }
                 seen++
                 inParagraph = false
+                inList = true
               } else {
-                inParagraph = !UL_RE.matches(lines[at]) && !OL_RE.matches(lines[at])
+                val isListItem = UL_RE.matches(lines[at]) || OL_RE.matches(lines[at])
+                inList = isListItem
+                inParagraph = !isListItem
               }
             }
           }
