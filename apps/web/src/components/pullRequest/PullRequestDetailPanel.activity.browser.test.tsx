@@ -2,6 +2,7 @@ import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import type {
   PullRequestActivity,
   PullRequestDetail,
+  PullRequestDiffResult,
   PullRequestRef,
 } from "@t3tools/contracts/pullRequest";
 import { SourceControlProviderKind } from "@t3tools/contracts/sourceControl";
@@ -16,6 +17,7 @@ import { act, render } from "../../../test/render";
 
 const harness = vi.hoisted(() => ({
   activityCalls: [] as number[],
+  diffCalls: [] as Array<{ number: number; cursor?: string }>,
   detailAtoms: new Map<
     number,
     Atom.Writable<AsyncResult.AsyncResult<PullRequestDetail, unknown>>
@@ -23,6 +25,10 @@ const harness = vi.hoisted(() => ({
   activityAtoms: new Map<
     number,
     Atom.Writable<AsyncResult.AsyncResult<PullRequestActivity, unknown>>
+  >(),
+  diffAtoms: new Map<
+    string,
+    Atom.Writable<AsyncResult.AsyncResult<PullRequestDiffResult, unknown>>
   >(),
   command: vi.fn(),
 }));
@@ -100,6 +106,19 @@ vi.mock(import("~/state/pullRequests"), async (original) => {
       activity: ((target: { readonly input: PullRequestRef }) => {
         harness.activityCalls.push(target.input.number);
         return getActivityAtom(target.input.number);
+      }) as never,
+      diff: ((target: { readonly input: PullRequestRef & { readonly cursor?: string } }) => {
+        harness.diffCalls.push({
+          number: target.input.number,
+          ...(target.input.cursor === undefined ? {} : { cursor: target.input.cursor }),
+        });
+        const key = `${target.input.number}:${target.input.cursor ?? "first"}`;
+        let atom = harness.diffAtoms.get(key);
+        if (atom === undefined) {
+          atom = At.make<AsyncResult.AsyncResult<PullRequestDiffResult, unknown>>(AR.initial(true));
+          harness.diffAtoms.set(key, atom);
+        }
+        return atom;
       }) as never,
       checks: (() => idle) as never,
       artifacts: (({ input }: { input: { html?: { number: number } } }) =>
@@ -307,4 +326,131 @@ it("keeps an open comment editor mounted with its unsaved draft when backgroundi
   await screen.rerender(renderPanel(2, false));
   await expect.element(screen.getByRole("heading", { name: "Pull request #2" })).toBeVisible();
   await expect.element(screen.getByText("Original comment body")).not.toBeInTheDocument();
+});
+
+it("does not carry a code reveal request from one pull request into another when the panel is reused", async () => {
+  harness.activityCalls = [];
+  harness.diffCalls = [];
+  harness.detailAtoms.clear();
+  harness.activityAtoms.clear();
+  harness.diffAtoms.clear();
+  harness.command.mockReset();
+
+  const filePatch = (path: string) =>
+    [
+      `diff --git a/${path} b/${path}`,
+      "index 1111111..2222222 100644",
+      `--- a/${path}`,
+      `+++ b/${path}`,
+      "@@ -1,3 +1,3 @@",
+      "-before()",
+      "+after()",
+      " keep()",
+      " done()",
+      "",
+    ].join("\n");
+
+  const makeActivityWithFileComment = (path: string, body: string): PullRequestActivity => ({
+    comments: [
+      {
+        id: "comment-1",
+        kind: "review-comment",
+        author: { login: "author", name: null, avatarUrl: null },
+        body,
+        createdAt: "2026-09-01T01:00:00Z",
+        url: `https://github.com/owner/repo/pull/1#discussion_r1`,
+        path,
+        reviewState: null,
+      },
+    ],
+    commentCount: 1,
+    commentsTruncated: false,
+    reviewThreads: [],
+    commits: [],
+    reactions: [],
+  });
+
+  harness.detailAtoms.set(
+    1,
+    Atom.make<AsyncResult.AsyncResult<PullRequestDetail, unknown>>(
+      AsyncResult.success(makeDetail(1)),
+    ),
+  );
+  harness.detailAtoms.set(
+    2,
+    Atom.make<AsyncResult.AsyncResult<PullRequestDetail, unknown>>(
+      AsyncResult.success({ ...makeDetail(2), changedFiles: 41 }),
+    ),
+  );
+  harness.activityAtoms.set(
+    1,
+    Atom.make<AsyncResult.AsyncResult<PullRequestActivity, unknown>>(
+      AsyncResult.success(makeActivityWithFileComment("alpha.ts", "Check alpha")),
+    ),
+  );
+  harness.activityAtoms.set(
+    2,
+    Atom.make<AsyncResult.AsyncResult<PullRequestActivity, unknown>>(
+      AsyncResult.success(makeActivityWithFileComment("late.ts", "Second PR comment")),
+    ),
+  );
+  harness.diffAtoms.set(
+    "1:first",
+    Atom.make<AsyncResult.AsyncResult<PullRequestDiffResult, unknown>>(
+      AsyncResult.success({
+        patch: filePatch("alpha.ts"),
+        truncated: false,
+        nextCursor: null,
+      }),
+    ),
+  );
+  harness.diffAtoms.set(
+    "2:first",
+    Atom.make<AsyncResult.AsyncResult<PullRequestDiffResult, unknown>>(
+      AsyncResult.success({
+        patch: Array.from({ length: 40 }, (_, index) => filePatch(`early-${index}.ts`)).join(""),
+        truncated: true,
+        nextCursor: "page-2",
+      }),
+    ),
+  );
+  harness.diffAtoms.set(
+    "2:page-2",
+    Atom.make<AsyncResult.AsyncResult<PullRequestDiffResult, unknown>>(
+      AsyncResult.success({
+        patch: filePatch("late.ts"),
+        truncated: false,
+        nextCursor: null,
+      }),
+    ),
+  );
+
+  const container = document.createElement("div");
+  container.className = "flex h-[700px] w-[900px]";
+  await using screen = await render(renderPanel(1, false), { container });
+
+  await userEvent.click(screen.getByRole("button", { name: "Open alpha.ts in Code" }));
+  await expect.element(screen.getByText("alpha.ts", { exact: true }).first()).toBeVisible();
+
+  await userEvent.click(screen.getByRole("button", { name: "Summary" }));
+  await expect.element(screen.getByText("Check alpha")).toBeVisible();
+
+  // Reuse the same panel instance for PR #2 (no React key change).
+  harness.diffCalls = [];
+  await screen.rerender(renderPanel(2, false));
+  await expect.element(screen.getByRole("heading", { name: "Pull request #2" })).toBeVisible();
+
+  await userEvent.click(screen.getByRole("button", { name: "Code" }));
+  await expect.element(screen.getByText("early-0.ts", { exact: true })).toBeVisible();
+
+  expect(harness.diffCalls.some((call) => call.number === 2 && call.cursor === "page-2")).toBe(
+    false,
+  );
+
+  await userEvent.click(screen.getByRole("button", { name: "Summary" }));
+  await userEvent.click(screen.getByRole("button", { name: "Open late.ts in Code" }));
+  await expect.element(screen.getByText("late.ts", { exact: true }).first()).toBeVisible();
+  expect(harness.diffCalls.some((call) => call.number === 2 && call.cursor === "page-2")).toBe(
+    true,
+  );
 });

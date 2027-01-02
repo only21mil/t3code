@@ -589,10 +589,18 @@ export function PullRequestDetailPanel({
     selectCodeCommit(oid);
     selectTab("code");
   };
-  const [codeRevealRequest, setCodeRevealRequest] = useState<PullRequestCodeReveal | null>(null);
+  const [codeRevealState, setCodeRevealState] = useState<{
+    readonly scopeKey: string;
+    readonly request: PullRequestCodeReveal;
+  } | null>(null);
+  const codeRevealRequest =
+    codeRevealState?.scopeKey === tabScopeKey ? codeRevealState.request : null;
   const openFileInCode = (path: string, at?: PullRequestCodeReveal["at"]) => {
     selectCodeCommit(null);
-    setCodeRevealRequest((previous) => ({ path, at, nonce: (previous?.nonce ?? 0) + 1 }));
+    setCodeRevealState((previous) => ({
+      scopeKey: tabScopeKey,
+      request: { path, at, nonce: (previous?.request.nonce ?? 0) + 1 },
+    }));
     void loadCodeTab();
     selectTab("code");
   };
