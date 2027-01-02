@@ -1,7 +1,4 @@
-import {
-  createZonedClockFormatter,
-  type ZonedClockFormatter,
-} from "@t3tools/client-runtime/clock-format";
+import { createZonedClockFormatter } from "@t3tools/client-runtime/clock-format";
 import { normalizeProviderAccentColor } from "@t3tools/client-runtime/state/provider-instance-display";
 import {
   collectLimitAccounts,
@@ -114,7 +111,7 @@ function accountName(account: LimitAccount, resolve: MessageResolver) {
 function widgetAccounts(
   window: LimitPoolWindow,
   resolve: MessageResolver,
-  format: ZonedClockFormatter,
+  format: ReturnType<typeof createZonedClockFormatter>,
 ): WidgetLimitAccount[] {
   const bases = window.columns.map((column) => accountName(column.account, resolve));
   // Redacted initials can collide, and the widget keys segments by name.
