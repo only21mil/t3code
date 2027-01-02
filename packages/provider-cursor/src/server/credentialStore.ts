@@ -8,6 +8,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
+import { isDefaultCursorBackendUrl } from "./apiKey.ts";
 
 const Credentials = Schema.fromJsonString(
   Schema.Struct({
@@ -93,7 +94,7 @@ export const makeCursorCredentialStore = Effect.fn("makeCursorCredentialStore")(
   return { store, binding: credentials.binding };
 });
 
-/** The unexpired API key from this instance's T3 sign-in, read without loading the SDK. */
+/** The unexpired default-backend API key from this instance's T3 sign-in, read without loading the SDK. */
 export const readStoredCursorApiKey = Effect.fn("readStoredCursorApiKey")(function* (
   instanceId: ProviderInstanceId,
 ) {
@@ -106,7 +107,8 @@ export const readStoredCursorApiKey = Effect.fn("readStoredCursorApiKey")(functi
     Effect.option,
   );
   if (Option.isNone(credentials)) return undefined;
-  const { apiKey, apiKeyExpiresAtMs } = credentials.value;
+  const { apiKey, apiKeyExpiresAtMs, backendUrl } = credentials.value;
+  if (!isDefaultCursorBackendUrl(backendUrl)) return undefined;
   return apiKeyExpiresAtMs === undefined || apiKeyExpiresAtMs > (yield* Clock.currentTimeMillis)
     ? apiKey
     : undefined;

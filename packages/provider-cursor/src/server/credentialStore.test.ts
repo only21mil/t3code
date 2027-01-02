@@ -9,7 +9,7 @@ import * as Path from "effect/Path";
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import * as TestProviderHost from "@t3tools/provider-testing/TestProviderHost";
 import * as Layer from "effect/Layer";
-import { makeCursorCredentialStore } from "./credentialStore.ts";
+import { makeCursorCredentialStore, readStoredCursorApiKey } from "./credentialStore.ts";
 
 const layerHost = Layer.provideMerge(TestProviderHost.layer(), NodeServices.layer);
 const legacyFileText = `{
@@ -111,5 +111,43 @@ it.effect.each([
       ...requiredFields,
       ...expectedFields,
     });
+  }).pipe(Effect.provide(layerHost)),
+);
+
+it.effect("reads only unexpired default-backend keys from the credential store", () =>
+  Effect.gen(function* () {
+    const instanceId = ProviderInstanceId.make("personal");
+    const { store } = yield* makeCursorCredentialStore(instanceId);
+    const save = (credentials: StoredSdkCredentials) =>
+      Effect.promise(() => store.save(credentials));
+    yield* save({
+      version: 1,
+      backendUrl: "https://api.cursor.com/",
+      apiKey: "default-key",
+      createdAtMs: 0,
+    });
+    assert.strictEqual(yield* readStoredCursorApiKey(instanceId), "default-key");
+    yield* save({
+      version: 1,
+      backendUrl: "https://private-gateway.example.com/",
+      apiKey: "gateway-key",
+      createdAtMs: 0,
+    });
+    assert.isUndefined(yield* readStoredCursorApiKey(instanceId));
+    yield* save({
+      version: 1,
+      backendUrl: "///",
+      apiKey: "malformed-key",
+      createdAtMs: 0,
+    });
+    assert.isUndefined(yield* readStoredCursorApiKey(instanceId));
+    yield* save({
+      version: 1,
+      backendUrl: "https://api2.cursor.sh",
+      apiKey: "expired-key",
+      createdAtMs: 0,
+      apiKeyExpiresAtMs: 0,
+    });
+    assert.isUndefined(yield* readStoredCursorApiKey(instanceId));
   }).pipe(Effect.provide(layerHost)),
 );

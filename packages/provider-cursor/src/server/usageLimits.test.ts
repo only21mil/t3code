@@ -91,7 +91,30 @@ describe("Cursor usage limits", () => {
             CURSOR_API_KEY: "api-key",
           },
         ],
+        [
+          "",
+          {
+            CURSOR_BACKEND_URL: "https://private-gateway.example.com/",
+            CURSOR_API_KEY: "api-key",
+            CURSOR_AUTH_TOKEN: "gateway-token",
+          },
+        ],
+        [
+          "",
+          {
+            CURSOR_BACKEND_URL: "https://private-gateway.example.com/",
+            CURSOR_AUTH_TOKEN: "gateway-token",
+          },
+        ],
+        [
+          "https://api.cursor.com/",
+          {
+            CURSOR_BACKEND_URL: "https://private-gateway.example.com/",
+            CURSOR_AUTH_TOKEN: "gateway-token",
+          },
+        ],
         ["", { CURSOR_BACKEND_URL: "///", CURSOR_API_KEY: "api-key" }],
+        ["", { CURSOR_BACKEND_URL: "///", CURSOR_AUTH_TOKEN: "gateway-token" }],
       ] as const) {
         const limits = yield* readCursorUsageLimits({ apiEndpoint }, environment).pipe(
           Effect.provideService(
@@ -102,6 +125,40 @@ describe("Cursor usage limits", () => {
         expect(limits.unavailable?.reason).toBe("unsupported");
         expect(limits.unavailable?.message).toContain("default Cursor endpoint");
       }
+    }),
+  );
+
+  it.effect("reads usage limits with CURSOR_AUTH_TOKEN against an explicit custom endpoint", () =>
+    Effect.gen(function* () {
+      const requests: Array<readonly [string, string | undefined]> = [];
+      const limits = yield* readCursorUsageLimits(
+        { apiEndpoint: "" },
+        {
+          CURSOR_API_ENDPOINT: "https://private-gateway.example.com/",
+          CURSOR_BACKEND_URL: "https://private-gateway.example.com/",
+          CURSOR_AUTH_TOKEN: "gateway-token",
+        },
+      ).pipe(
+        Effect.provideService(
+          HttpClient.HttpClient,
+          HttpClient.make((request) => {
+            requests.push([request.url, request.headers.authorization]);
+            return Effect.succeed(
+              HttpClientResponse.fromWeb(
+                request,
+                Response.json({ planUsage: { totalPercentUsed: 12 } }),
+              ),
+            );
+          }),
+        ),
+      );
+      expect(requests).toEqual([
+        [
+          "https://private-gateway.example.com/aiserver.v1.DashboardService/GetCurrentPeriodUsage",
+          "Bearer gateway-token",
+        ],
+      ]);
+      expect(limits.windows[0]?.usedPercent).toBe(12);
     }),
   );
 });

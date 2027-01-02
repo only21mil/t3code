@@ -79,11 +79,17 @@ export const readCursorUsageLimits = Effect.fn("readCursorUsageLimits")(function
     ).replace(/\/$/, "");
     let token = environment.CURSOR_AUTH_TOKEN?.trim();
     const apiKey = environment.CURSOR_API_KEY?.trim();
+    if (!token && !apiKey) return makeUnavailableUsageLimits({ checkedAt, reason: "unsupported" });
+    const hasCustomBackend = !isDefaultCursorBackendUrl(environment.CURSOR_BACKEND_URL);
+    if (isDefaultCursorBackendUrl(endpoint) && hasCustomBackend) {
+      return makeUnavailableUsageLimits({
+        checkedAt,
+        reason: "unsupported",
+        message: "Grok Build usage requires the default Cursor endpoint.",
+      });
+    }
     if (!token && apiKey) {
-      if (
-        endpoint !== DEFAULT_CURSOR_API_ENDPOINT ||
-        !isDefaultCursorBackendUrl(environment.CURSOR_BACKEND_URL)
-      ) {
+      if (endpoint !== DEFAULT_CURSOR_API_ENDPOINT) {
         return makeUnavailableUsageLimits({
           checkedAt,
           reason: "unsupported",

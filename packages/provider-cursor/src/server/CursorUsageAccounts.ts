@@ -27,6 +27,7 @@ import {
   type CursorAccountCache,
   type CursorCredentialSource,
 } from "./accountCache.ts";
+import { isDefaultCursorBackendUrl } from "./apiKey.ts";
 import * as CursorAccountReader from "./CursorAccountReader.ts";
 import { readStoredCursorApiKey } from "./credentialStore.ts";
 
@@ -270,12 +271,14 @@ const make = Effect.gen(function* () {
   const scan: CursorUsageAccounts["Service"]["scan"] = Effect.fn("CursorUsageAccounts.scan")(
     function* ({ instances, windowStartMs, retentionCutoffMs, awaitRefresh }) {
       const apiKeys = yield* Effect.forEach(instances, ({ instanceId, environment }) =>
-        environment.CURSOR_API_KEY?.trim()
-          ? Effect.succeed(environment.CURSOR_API_KEY.trim())
-          : readStoredCursorApiKey(instanceId).pipe(
-              Effect.provideService(ProviderHost.ProviderHost, host),
-              Effect.orElseSucceed(() => undefined),
-            ),
+        !isDefaultCursorBackendUrl(environment.CURSOR_BACKEND_URL)
+          ? Effect.undefined
+          : environment.CURSOR_API_KEY?.trim()
+            ? Effect.succeed(environment.CURSOR_API_KEY.trim())
+            : readStoredCursorApiKey(instanceId).pipe(
+                Effect.provideService(ProviderHost.ProviderHost, host),
+                Effect.orElseSucceed(() => undefined),
+              ),
       );
       const uniqueApiKeys = [...new Set(apiKeys.filter((apiKey) => apiKey !== undefined))];
       if (uniqueApiKeys.length > 0) {

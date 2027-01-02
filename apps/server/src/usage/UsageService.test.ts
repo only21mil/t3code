@@ -1890,6 +1890,14 @@ describe("UsageService", () => {
           createdAtMs: 0,
         }),
       );
+      const gatewaySignIn = new TextEncoder().encode(
+        encodeUnknownJsonString({
+          version: 1,
+          backendUrl: "https://private-gateway.example.com/",
+          apiKey: "gateway-signed-in-key",
+          createdAtMs: 0,
+        }),
+      );
       yield* Effect.promise(async () => {
         await NodeFSP.mkdir(NodePath.join(home, ".cursor"), { recursive: true });
         await NodeFSP.writeFile(
@@ -1898,9 +1906,36 @@ describe("UsageService", () => {
         );
       });
       for (const [index, testCase] of [
-        { environment: { CURSOR_API_KEY: "environment-key" }, stored: Option.none() },
-        { environment: {}, stored: Option.some(signIn) },
-        { environment: {}, stored: Option.none() },
+        {
+          environment: { CURSOR_API_KEY: "environment-key" },
+          stored: Option.none(),
+          expected: "environment-key",
+        },
+        {
+          environment: {},
+          stored: Option.some(signIn),
+          expected: "signed-in-key",
+        },
+        { environment: {}, stored: Option.none(), expected: undefined },
+        {
+          environment: {
+            CURSOR_API_KEY: "gateway-key",
+            CURSOR_BACKEND_URL: "https://private-gateway.example.com/",
+          },
+          stored: Option.none(),
+          expected: undefined,
+        },
+        {
+          environment: { CURSOR_BACKEND_URL: "https://private-gateway.example.com/" },
+          stored: Option.some(signIn),
+          expected: undefined,
+        },
+        { environment: {}, stored: Option.some(gatewaySignIn), expected: undefined },
+        {
+          environment: { CURSOR_API_KEY: "malformed-key", CURSOR_BACKEND_URL: "///" },
+          stored: Option.none(),
+          expected: undefined,
+        },
       ].entries()) {
         const cursor = makeFakeCursor();
         const summary = yield* Effect.gen(function* () {
@@ -1925,13 +1960,13 @@ describe("UsageService", () => {
             }),
           ),
         );
-        if (index === 2) {
+        if (testCase.expected === undefined) {
           assert.deepStrictEqual(cursor.state.credentials, []);
           assert.isUndefined(cursorSource(summary));
           continue;
         }
         assert.deepStrictEqual(cursor.state.credentials, [
-          { kind: "apiKey", apiKey: index === 0 ? "environment-key" : "signed-in-key" },
+          { kind: "apiKey", apiKey: testCase.expected },
         ]);
         assert.strictEqual(cursorSource(summary)?.status, "ok");
       }

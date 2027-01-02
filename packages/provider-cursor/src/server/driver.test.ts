@@ -541,6 +541,7 @@ it.layer(layerTest)("CursorDriver", (it) => {
           enabled: true,
           environment: [
             { name: "CURSOR_API_KEY", value: "private-gateway-key", sensitive: true },
+            { name: "CURSOR_AUTH_TOKEN", value: "private-gateway-token", sensitive: true },
             {
               name: "CURSOR_BACKEND_URL",
               value: "https://private-gateway.example.com/",
