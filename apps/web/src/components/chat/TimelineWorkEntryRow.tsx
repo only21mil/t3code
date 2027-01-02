@@ -798,8 +798,8 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
                   ? "whitespace-pre-wrap wrap-anywhere"
                   : commandNotice
                     ? "flex"
-                    : preserveLabelWhitespace
-                      ? "truncate whitespace-pre"
+                    : preserveLabelWhitespace && !threadLabel
+                      ? "truncate whitespace-pre!"
                       : "truncate",
                 selectableLabel && "select-text!",
                 headingClass,
@@ -829,7 +829,11 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
                 <ThreadReadLabel label={threadLabel} linked={ctx.threadRef !== null} />
               ) : (
                 threadNames.parts.map((part) =>
-                  typeof part === "string" ? part : threadLink(part),
+                  typeof part === "string"
+                    ? preserveLabelWhitespace && !wrapLabel
+                      ? part.replace(/[\r\n]+/g, " ")
+                      : part
+                    : threadLink(part),
                 )
               )}
             </span>
