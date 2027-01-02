@@ -22,14 +22,32 @@ export function parseFetchRemotes(
     .map((match) => ({ name: match[1]!, url: match[2]! }));
 }
 
+type RepositoryName = { readonly owner: string; readonly name: string };
+
+function selectMarkedRepository(
+  repositories: ReadonlyMap<string, RepositoryName>,
+  resolved: string,
+): RepositoryName | null | undefined {
+  const marks = resolved
+    .split("\n")
+    .map((line) => /^remote\.(.+)\.gh-resolved\s+(\S+)$/u.exec(line.trim()))
+    .filter((match): match is RegExpExecArray => match !== null && repositories.has(match[1]!));
+  if (marks.length === 0) return undefined;
+  if (marks.length > 1) return null;
+  const [, remoteName, value] = marks[0]!;
+  if (value === "base") return repositories.get(remoteName!) ?? null;
+  const [owner, name, ...rest] = value!.toLowerCase().split("/");
+  return owner && name && rest.length === 0 ? { owner, name } : null;
+}
+
 /** gh priority: marked default, upstream/github/origin, sole remote. Null if ambiguous. */
 export function selectGitHubBaseRepository(input: {
   readonly remotes: string;
   readonly resolved: string;
   readonly host: string;
-}): { readonly owner: string; readonly name: string } | null {
+}): RepositoryName | null {
   const host = input.host.toLowerCase();
-  const repositories = new Map<string, { readonly owner: string; readonly name: string }>();
+  const repositories = new Map<string, RepositoryName>();
   for (const remote of parseFetchRemotes(input.remotes)) {
     const [normalizedHost, owner, name, ...rest] = normalizeGitRemoteUrl(remote.url).split("/");
     const remoteHost =
@@ -39,17 +57,8 @@ export function selectGitHubBaseRepository(input: {
     if (remoteHost !== host || !owner || !name || rest.length > 0) return null;
     repositories.set(remote.name, { owner, name });
   }
-  const marks = input.resolved
-    .split("\n")
-    .map((line) => /^remote\.(.+)\.gh-resolved\s+(\S+)$/u.exec(line.trim()))
-    .filter((match): match is RegExpExecArray => match !== null && repositories.has(match[1]!));
-  if (marks.length > 1) return null;
-  const [mark] = marks;
-  if (mark) {
-    if (mark[2] === "base") return repositories.get(mark[1]!) ?? null;
-    const [owner, name, ...rest] = mark[2]!.toLowerCase().split("/");
-    return owner && name && rest.length === 0 ? { owner, name } : null;
-  }
+  const marked = selectMarkedRepository(repositories, input.resolved);
+  if (marked !== undefined) return marked;
   // gh ranks these names case-insensitively; a top-ranked tie has no defined winner.
   const score = (remoteName: string) =>
     ["origin", "github", "upstream"].indexOf(remoteName.toLowerCase()) + 1;
@@ -84,24 +93,31 @@ export function resolveGitHubRepository(input: {
     host,
   });
   if (selected !== null) return { host, locator: { host, ...selected } };
-  // Match gh's host-filtered priority: upstream, github, origin, then the first remote.
-  const rank = (name: string) => ["upstream", "github", "origin"].indexOf(name.toLowerCase());
+  // Match gh's host-filtered priority: marked default, upstream, github, origin, then first remote.
   const candidates = fetchRemotes
     .filter(
       (remote) =>
         remote.host === host ||
         (remote.host === null && normalizeGitRemoteUrl(remote.url).split("/")[0] === host),
     )
-    .toSorted((left, right) => {
-      const l = rank(left.name);
-      const r = rank(right.name);
-      return (l === -1 ? 99 : l) - (r === -1 ? 99 : r);
+    .flatMap((remote) => {
+      const [owner, name, ...rest] = normalizeGitRemoteUrl(remote.url).split("/").slice(1);
+      return owner && name && rest.length === 0
+        ? [{ remoteName: remote.name, repository: { owner, name } }]
+        : [];
     });
-  for (const remote of candidates) {
-    const [owner, name, ...rest] = normalizeGitRemoteUrl(remote.url).split("/").slice(1);
-    if (owner && name && rest.length === 0) return { host, locator: { host, owner, name } };
-  }
-  return { host, locator: null };
+  const candidateRepositories = new Map(
+    candidates.map(({ remoteName, repository }) => [remoteName, repository]),
+  );
+  const marked = selectMarkedRepository(candidateRepositories, input.resolved);
+  if (marked) return { host, locator: { host, ...marked } };
+  const rank = (name: string) => ["upstream", "github", "origin"].indexOf(name.toLowerCase());
+  const first = candidates.toSorted((left, right) => {
+    const l = rank(left.remoteName);
+    const r = rank(right.remoteName);
+    return (l === -1 ? 99 : l) - (r === -1 ? 99 : r);
+  })[0];
+  return { host, locator: first === undefined ? null : { host, ...first.repository } };
 }
 
 export function parseGitHubRepositorySelector(

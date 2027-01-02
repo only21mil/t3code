@@ -154,6 +154,63 @@ describe("ssh.github.com fork resolution", () => {
         locator: { host: "github.com", owner: "me", name: "web" },
       },
     );
+
+    const forkWithThirdHostMirror = [
+      "origin\tgit@github.com:me/web.git (fetch)",
+      "origin\tgit@github.com:me/web.git (push)",
+      "upstream\tssh://git@ssh.github.com:443/acme/web.git (fetch)",
+      "upstream\tssh://git@ssh.github.com:443/acme/web.git (push)",
+      "mirror\thttps://gitlab.com/me/web.git (fetch)",
+      "mirror\thttps://gitlab.com/me/web.git (push)",
+    ].join("\n");
+    assert.deepStrictEqual(
+      resolveGitHubRepository({
+        remotes: forkWithThirdHostMirror,
+        resolved: "remote.origin.gh-resolved base",
+        hostHint: "github.com",
+        defaultHost: "github.com",
+      }),
+      {
+        host: "github.com",
+        locator: { host: "github.com", owner: "me", name: "web" },
+      },
+    );
+    assert.deepStrictEqual(
+      resolveGitHubRepository({
+        remotes: forkWithThirdHostMirror,
+        resolved: "remote.origin.gh-resolved acme/other",
+        hostHint: "github.com",
+        defaultHost: "github.com",
+      }),
+      {
+        host: "github.com",
+        locator: { host: "github.com", owner: "acme", name: "other" },
+      },
+    );
+    assert.deepStrictEqual(
+      resolveGitHubRepository({
+        remotes: forkWithThirdHostMirror,
+        resolved: "remote.mirror.gh-resolved base",
+        hostHint: "github.com",
+        defaultHost: "github.com",
+      }),
+      {
+        host: "github.com",
+        locator: { host: "github.com", owner: "acme", name: "web" },
+      },
+    );
+    assert.deepStrictEqual(
+      resolveGitHubRepository({
+        remotes: forkWithThirdHostMirror,
+        resolved: "",
+        hostHint: "github.com",
+        defaultHost: "github.com",
+      }),
+      {
+        host: "github.com",
+        locator: { host: "github.com", owner: "acme", name: "web" },
+      },
+    );
   });
 });
 
