@@ -118,6 +118,12 @@ it.layer(NodeServices.layer)("RepositoryIdentityResolverLive", (it) => {
         const hashPlainDir = yield* fileSystem.makeTempDirectoryScoped({
           prefix: "t3-repository-identity-ssh-scheme-hash-plain-test-",
         });
+        const queryAliasDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "t3-repository-identity-ssh-scheme-query-alias-test-",
+        });
+        const queryEncodedAliasDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "t3-repository-identity-ssh-scheme-query-encoded-test-",
+        });
         const uppercaseDir = yield* fileSystem.makeTempDirectoryScoped({
           prefix: "t3-repository-identity-ssh-scheme-upper-test-",
         });
@@ -130,6 +136,8 @@ it.layer(NodeServices.layer)("RepositoryIdentityResolverLive", (it) => {
         const portAliasUrl = `${scheme}git@github.com-personal:22/owner/repo.git`;
         const hashAliasUrl = `${scheme}work/srv/repo#dev.git`;
         const hashPlainUrl = `${scheme}code.example.org/srv/repo.git`;
+        const queryAliasUrl = `${scheme}work/srv/repo?dev.git`;
+        const queryEncodedAliasUrl = `${scheme}work/srv/repo%3Fdev.git`;
         const uppercaseUrl = `${scheme.toUpperCase()}git@github.com-personal/owner/repo.git`;
         const optionLikeUrl = `${scheme}-oProxyCommand=x@github.com-personal/owner/repo.git`;
         yield* git(aliasDir, ["init"]);
@@ -142,6 +150,10 @@ it.layer(NodeServices.layer)("RepositoryIdentityResolverLive", (it) => {
         yield* git(hashAliasDir, ["remote", "add", "origin", hashAliasUrl]);
         yield* git(hashPlainDir, ["init"]);
         yield* git(hashPlainDir, ["remote", "add", "origin", hashPlainUrl]);
+        yield* git(queryAliasDir, ["init"]);
+        yield* git(queryAliasDir, ["remote", "add", "origin", queryAliasUrl]);
+        yield* git(queryEncodedAliasDir, ["init"]);
+        yield* git(queryEncodedAliasDir, ["remote", "add", "origin", queryEncodedAliasUrl]);
         yield* git(uppercaseDir, ["init"]);
         yield* git(uppercaseDir, ["remote", "add", "origin", uppercaseUrl]);
         yield* git(optionLikeDir, ["init"]);
@@ -179,6 +191,8 @@ it.layer(NodeServices.layer)("RepositoryIdentityResolverLive", (it) => {
         const portAliasIdentity = yield* resolver.resolve(portAliasDir);
         const hashAliasIdentity = yield* resolver.resolve(hashAliasDir);
         const hashPlainIdentity = yield* resolver.resolve(hashPlainDir);
+        const queryAliasIdentity = yield* resolver.resolve(queryAliasDir);
+        const queryEncodedAliasIdentity = yield* resolver.resolve(queryEncodedAliasDir);
         const uppercaseIdentity = yield* resolver.resolve(uppercaseDir);
         const optionLikeIdentity = yield* resolver.resolve(optionLikeDir);
 
@@ -187,6 +201,8 @@ it.layer(NodeServices.layer)("RepositoryIdentityResolverLive", (it) => {
           ["-G", "git@github.com-personal"],
           ["-G", "work"],
           ["-G", "code.example.org"],
+          ["-G", "work"],
+          ["-G", "work"],
         ]);
         expect(plainIdentity?.canonicalKey).toBe("github.com/owner/repo");
         expect(aliasIdentity?.canonicalKey).toBe("github.com/owner/repo");
@@ -200,6 +216,10 @@ it.layer(NodeServices.layer)("RepositoryIdentityResolverLive", (it) => {
         expect(hashAliasIdentity?.displayName).toBe("srv/repo#dev");
         expect(hashPlainIdentity?.canonicalKey).toBe("code.example.org/srv/repo");
         expect(hashAliasIdentity?.canonicalKey).not.toBe(hashPlainIdentity?.canonicalKey);
+        expect(queryAliasIdentity?.canonicalKey).toBe("code.example.org/srv/repo%3fdev");
+        expect(queryAliasIdentity?.displayName).toBe("srv/repo?dev");
+        expect(queryEncodedAliasIdentity?.canonicalKey).toBe("code.example.org/srv/repo%3fdev");
+        expect(queryAliasIdentity?.canonicalKey).not.toBe(hashPlainIdentity?.canonicalKey);
         expect(uppercaseIdentity?.locator.remoteUrl).toBe(
           `${scheme.toUpperCase()}github.com-personal/owner/repo.git`,
         );

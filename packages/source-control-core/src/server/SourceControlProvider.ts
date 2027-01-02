@@ -119,8 +119,10 @@ export function sourceControlRefFromInput(input: {
 export function repositoryPathFromRemoteUrl(url: string | null): string | null {
   const remote = decodeGitRemotePathSeparators(url?.trim() ?? "");
   const gitPlusSsh = isGitPlusSshRemoteScheme(remote);
-  const trimmed =
-    gitPlusSsh || /^(?:ssh|git):\/\//iu.test(remote)
+  // Git sends a literal ? in git+ssh:// and ssh+git:// paths.
+  const trimmed = gitPlusSsh
+    ? remote
+    : /^(?:ssh|git):\/\//iu.test(remote)
       ? remote.split("?", 1)[0]!
       : /^https?:\/\//iu.test(remote)
         ? remote.split(/[?#]/u, 1)[0]!

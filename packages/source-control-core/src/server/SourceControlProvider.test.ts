@@ -26,8 +26,16 @@ it.each([
   ["ssh://git@git.example.test/team#1/spec#2026.git", "team#1/spec#2026"],
   ["git+ssh://git@git.example.test/team#1/spec#2026.git", "team#1/spec#2026"],
   ["ssh+git://git@git.example.test/team#1/spec#2026.git", "team#1/spec#2026"],
-  ["git+ssh://git@git.example.test:22/Team%2fDocs%2F/Repo.git?ref=main", "Team/Docs/Repo"],
-  ["ssh+git://git@git.example.test:2222/Team%2fDocs%2F/Repo.git?ref=main", "Team/Docs/Repo"],
+  ["git+ssh://work/srv/repo?dev.git", "srv/repo?dev"],
+  ["ssh+git://work/srv/repo?dev.git", "srv/repo?dev"],
+  [
+    "git+ssh://git@git.example.test:22/Team%2fDocs%2F/Repo.git?ref=main",
+    "Team/Docs/Repo.git?ref=main",
+  ],
+  [
+    "ssh+git://git@git.example.test:2222/Team%2fDocs%2F/Repo.git?ref=main",
+    "Team/Docs/Repo.git?ref=main",
+  ],
   ["GIT+SSH://git@git.example.test/T3Tools/t3code.git", null],
   ["SSH+GIT://git@git.example.test/T3Tools/t3code.git", null],
   ["git://git.example.test/team#1/spec#2026.git", "team#1/spec#2026"],

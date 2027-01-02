@@ -197,11 +197,18 @@ export function decodeGitRemotePathSeparators(remote: string): string {
 
 function normalizeRemoteForParsing(value: string): string {
   const trimmed = value.trim();
-  const preservesHash = isGitPlusSshRemoteScheme(trimmed) || /^(?:ssh|git):\/\//i.test(trimmed);
+  const gitPlusSsh = isGitPlusSshRemoteScheme(trimmed);
+  const preservesHash = gitPlusSsh || /^(?:ssh|git):\/\//i.test(trimmed);
   const remote = decodeGitRemotePathSeparators(trimmed).replace(/\/+$/g, "").toLowerCase();
-  // Git sends a literal # in ssh://, git+ssh://, ssh+git:// and git:// paths.
-  // URL would discard the rest of the name.
-  return preservesHash ? remote.replaceAll("#", "%23") : remote;
+  // Git sends a literal # in ssh://, git+ssh://, ssh+git:// and git:// paths,
+  // and a literal ? in git+ssh:// and ssh+git:// paths. URL would discard the rest.
+  if (!preservesHash) return remote;
+  const withHash = remote.replaceAll("#", "%23");
+  if (!gitPlusSsh) return withHash;
+  const slash = withHash.indexOf("/", withHash.indexOf("://") + 3);
+  return slash === -1
+    ? withHash
+    : withHash.slice(0, slash) + withHash.slice(slash).replaceAll("?", "%3f");
 }
 
 /** A non-ASCII host in punycode, as `URL` spells it for https; SCP keeps it raw and ssh:// escapes it. */

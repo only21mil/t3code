@@ -413,12 +413,12 @@ describe("add project shared logic", () => {
   });
 
   it.each(["git+ssh://", "ssh+git://"] as const)(
-    "matches an existing %s project via its preserved SSH-alias locator",
+    "matches an existing %s project via its preserved SSH-alias locator only for equivalent SSH remotes",
     (scheme) => {
-      const aliasUrl = `${scheme}git@github.com-personal/owner/repo.git`;
+      const aliasUrl = `${scheme}git@git.example.org/team/app.git`;
       const project = {
         repositoryIdentity: {
-          canonicalKey: "github.com/owner/repo",
+          canonicalKey: "github.com/team/app",
           locator: {
             source: "git-remote" as const,
             remoteName: "origin",
@@ -428,12 +428,45 @@ describe("add project shared logic", () => {
       };
 
       expect(isExistingAddProjectForClone(project, aliasUrl)).toBe(true);
-      expect(isExistingAddProjectForClone(project, "https://github.com/owner/repo.git")).toBe(true);
+      expect(isExistingAddProjectForClone(project, "https://github.com/team/app.git")).toBe(true);
+      expect(isExistingAddProjectForClone(project, "https://git.example.org/team/app.git")).toBe(
+        false,
+      );
       expect(
-        isExistingAddProjectForClone(project, `${scheme}git@github.com-personal/owner/other.git`),
+        isExistingAddProjectForClone(project, `${scheme}other@git.example.org/team/app.git`),
+      ).toBe(false);
+      expect(
+        isExistingAddProjectForClone(project, `${scheme}git@git.example.org:22/team/app.git`),
+      ).toBe(false);
+      expect(
+        isExistingAddProjectForClone(project, `${scheme}git@git.example.org:2222/team/app.git`),
+      ).toBe(false);
+      expect(
+        isExistingAddProjectForClone(project, `${scheme}git@git.example.org/team/other.git`),
+      ).toBe(false);
+      expect(
+        isExistingAddProjectForClone(project, `${scheme}git@git.example.org/team/app?dev.git`),
       ).toBe(false);
     },
   );
+
+  it("keeps the SSH user when matching an uppercase SSH:// locator", () => {
+    const project = {
+      repositoryIdentity: {
+        canonicalKey: "github.com/team/app",
+        locator: {
+          source: "git-remote" as const,
+          remoteName: "origin",
+          remoteUrl: "SSH://git@git.example.org/team/app.git",
+        },
+      },
+    };
+
+    expect(isExistingAddProjectForClone(project, "ssh://git.example.org/team/app.git")).toBe(false);
+    expect(isExistingAddProjectForClone(project, "ssh://git@git.example.org/team/app.git")).toBe(
+      true,
+    );
+  });
 
   // Git for Windows reports its top-level with forward slashes, whatever the project path uses.
   it.each([

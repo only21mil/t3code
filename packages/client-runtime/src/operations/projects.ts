@@ -13,8 +13,10 @@ import {
   cloneUrlProtocol,
   cloneUrlRepositoryPath,
   isScpLikeCloneUrl,
+  withoutRemoteUrlCredentials,
   withoutScpQuery,
 } from "@t3tools/shared/cloneUrl";
+import { isGitPlusSshRemoteScheme, isSshRemoteUrl } from "@t3tools/shared/sourceControl";
 import {
   isAbsolutePath,
   isExplicitRelativePath,
@@ -542,6 +544,33 @@ export function findExistingAddProject(input: {
   );
 }
 
+function sshAliasLocatorTarget(
+  remoteUrl: string,
+): { readonly user: string; readonly port: string } | null {
+  const trimmed = remoteUrl.trim();
+  if (!isSshRemoteUrl(trimmed)) return null;
+  if (isGitPlusSshRemoteScheme(trimmed) || trimmed.toLowerCase().startsWith("ssh://")) {
+    const cleaned = withoutRemoteUrlCredentials(trimmed.replace(/^ssh:\/\//i, "ssh://"));
+    const parts = /^[a-z+]+:\/\/([^/?#]*)(?:[/?#]|$)/i.exec(cleaned);
+    const authority = parts?.[1];
+    if (!authority) return null;
+    const at = authority.lastIndexOf("@");
+    const user = at === -1 ? "" : authority.slice(0, at);
+    const hostPort = at === -1 ? authority : authority.slice(at + 1);
+    const bracketEnd = hostPort.startsWith("[") ? hostPort.indexOf("]") : -1;
+    const afterHost = bracketEnd === -1 ? hostPort : hostPort.slice(bracketEnd + 1);
+    const colon = afterHost.lastIndexOf(":");
+    const port = colon === -1 ? "" : afterHost.slice(colon + 1);
+    if (port.length > 0 && !/^\d+$/.test(port)) return null;
+    return { user, port: port.length > 0 ? String(Number(port)) : "" };
+  }
+  const colon = trimmed.indexOf(":");
+  if (colon === -1) return null;
+  const userHost = trimmed.slice(0, colon);
+  const at = userHost.lastIndexOf("@");
+  return { user: at === -1 ? "" : userHost.slice(0, at), port: "" };
+}
+
 export function isExistingAddProjectForClone(
   project: Pick<EnvironmentProject, "repositoryIdentity">,
   cloneRemoteUrl: string,
@@ -549,9 +578,16 @@ export function isExistingAddProjectForClone(
   const identity = project.repositoryIdentity;
   if (!identity) return false;
   const cloneKey = sourceControlClients.repositoryKeyFromRemote(cloneRemoteUrl);
-  // SSH config aliases resolve on the server, so the client key may only match the locator.
+  if (identity.canonicalKey === cloneKey) return true;
+  // SSH config aliases resolve on the server, so the client may only fall back to matching
+  // equivalent SSH locators with the same alias, user, and explicit port.
+  const locatorTarget = sshAliasLocatorTarget(identity.locator.remoteUrl);
+  const cloneTarget = sshAliasLocatorTarget(cloneRemoteUrl);
   return (
-    identity.canonicalKey === cloneKey ||
+    locatorTarget !== null &&
+    cloneTarget !== null &&
+    locatorTarget.user === cloneTarget.user &&
+    locatorTarget.port === cloneTarget.port &&
     sourceControlClients.repositoryKeyFromRemote(identity.locator.remoteUrl) === cloneKey
   );
 }
