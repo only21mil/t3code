@@ -1508,7 +1508,7 @@ export const layer: Layer.Layer<
       const baselineOrdinal = input.ordinalWithinScope - 1;
       const wasOversized = oversizedScopes.has(id);
       const capturesBeforeLock = capturesSoFar(cwd);
-      const start = yield* withWorkspaceLock(
+      const start = yield* withWorktreeLock(
         cwd,
         Effect.gen(function* () {
           const cleanHead = yield* checkpointStore

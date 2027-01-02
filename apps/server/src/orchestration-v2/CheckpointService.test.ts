@@ -904,6 +904,10 @@ it.effect(
         readonly release: Deferred.Deferred<void>;
         readonly failWhenReleased: boolean;
       } | null>(null);
+      const copyUnchangedGate = yield* Ref.make<{
+        readonly started: Deferred.Deferred<void>;
+        readonly release: Deferred.Deferred<void>;
+      } | null>(null);
       const activeGate = yield* Ref.make<{
         readonly started: Deferred.Deferred<void>;
         readonly release: Deferred.Deferred<void>;
@@ -988,6 +992,15 @@ it.effect(
                 }),
               hasCheckpointRef: ({ checkpointRef }) =>
                 Ref.get(refs).pipe(Effect.map((current) => current.has(checkpointRef))),
+              copyCheckpointRefIfUnchanged: () =>
+                Effect.gen(function* () {
+                  const gate = yield* Ref.get(copyUnchangedGate);
+                  if (gate === null) return false;
+                  yield* Ref.set(copyUnchangedGate, null);
+                  yield* Deferred.succeed(gate.started, undefined);
+                  yield* Deferred.await(gate.release);
+                  return true;
+                }),
               captureHeadCheckpoint: ({ checkpointRef, head }) =>
                 waitGate.pipe(
                   Effect.andThen(Ref.update(headSnapshots, (seen) => [...seen, head[0]!])),
@@ -1313,6 +1326,71 @@ it.effect(
         yield* Fiber.join(baselineRacingRestore);
         assert.isUndefined(pollDuringFailedProbeRestore);
         assert.isFalse(yield* Ref.get(statusDuringRestore));
+
+        // While thread A's post-turn initial status check holds the lock, thread B must wait even
+        // when its cached ordinal matches, so it cannot edit files before A reads the worktree.
+        yield* Ref.set(activeGate, null);
+        yield* Ref.set(heads, new Map([[cwd, headB]]));
+        yield* checkpoints.captureBaseline({ scope: rootA, ordinalWithinScope: 4, thread });
+        const initialStatusGate = {
+          started: yield* Deferred.make<void>(),
+          release: yield* Deferred.make<void>(),
+          failWhenReleased: false,
+        };
+        yield* Ref.set(statusGate, initialStatusGate);
+        const captureDuringStatus = yield* checkpoints
+          .captureRepository({
+            scope: repoA!,
+            runId: rootA.runId!,
+            nodeId: rootA.nodeId,
+            ordinalWithinScope: 5,
+            capturedAt: rootA.createdAt,
+            baselineCapturedAt: rootA.createdAt,
+            baselineRecorded: false,
+          })
+          .pipe(Effect.forkChild);
+        yield* Deferred.await(initialStatusGate.started);
+        const baselineDuringInitialStatus = yield* checkpoints
+          .captureBaseline({ scope: rootB, ordinalWithinScope: 1, thread })
+          .pipe(Effect.forkChild);
+        yield* TestClock.adjust("1 second");
+        const pollDuringInitialStatus = baselineDuringInitialStatus.pollUnsafe();
+        yield* Deferred.succeed(initialStatusGate.release, undefined);
+        const resultDuringInitialStatus = yield* Fiber.join(captureDuringStatus);
+        yield* Fiber.join(baselineDuringInitialStatus);
+        assert.isUndefined(pollDuringInitialStatus);
+        assert.isTrue(Option.isNone(resultDuringInitialStatus));
+
+        // The same applies while copyCheckpointRefIfUnchanged scans a dirty worktree.
+        yield* Ref.set(heads, new Map([[cwd, null]]));
+        yield* checkpoints.captureBaseline({ scope: rootA, ordinalWithinScope: 6, thread });
+        const unchangedCopyGate = {
+          started: yield* Deferred.make<void>(),
+          release: yield* Deferred.make<void>(),
+        };
+        yield* Ref.set(copyUnchangedGate, unchangedCopyGate);
+        const captureDuringCopy = yield* checkpoints
+          .captureRepository({
+            scope: repoA!,
+            runId: rootA.runId!,
+            nodeId: rootA.nodeId,
+            ordinalWithinScope: 7,
+            capturedAt: rootA.createdAt,
+            baselineCapturedAt: rootA.createdAt,
+            baselineRecorded: false,
+          })
+          .pipe(Effect.forkChild);
+        yield* Deferred.await(unchangedCopyGate.started);
+        const baselineDuringCopy = yield* checkpoints
+          .captureBaseline({ scope: rootB, ordinalWithinScope: 1, thread })
+          .pipe(Effect.forkChild);
+        yield* TestClock.adjust("1 second");
+        const pollDuringCopy = baselineDuringCopy.pollUnsafe();
+        yield* Deferred.succeed(unchangedCopyGate.release, undefined);
+        const resultDuringCopy = yield* Fiber.join(captureDuringCopy);
+        yield* Fiber.join(baselineDuringCopy);
+        assert.isUndefined(pollDuringCopy);
+        assert.isTrue(Option.isNone(resultDuringCopy));
       }).pipe(Effect.provide(layerTest));
     }),
 );
