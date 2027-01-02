@@ -5,6 +5,7 @@ import { WebView } from "react-native-webview";
 
 import { FilePreviewLoading, FilePreviewNotice } from "../features/files/FilePreviewFeedback";
 import { webViewDecelerationRate } from "../lib/webViewDecelerationRate";
+import { ControlPill } from "./ui/ControlPill";
 
 export interface PdfPreviewProps {
   readonly uri: string;
@@ -15,12 +16,36 @@ export interface PdfPreviewProps {
 }
 
 export function PdfPreview(props: PdfPreviewProps) {
+  return <PdfPreviewSession key={props.uri} uri={props.uri} />;
+}
+
+function PdfPreviewSession(props: { readonly uri: string }) {
   const gt = useGT();
   const [error, setError] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
+
+  if (error) {
+    return (
+      <View className="flex-1 gap-4 bg-card">
+        <FilePreviewNotice title={gt`Could not load PDF`}>{error}</FilePreviewNotice>
+        <View className="items-center">
+          <ControlPill
+            label={gt`Try again`}
+            variant="pill"
+            onPress={() => {
+              setError(null);
+              setAttempt((current) => current + 1);
+            }}
+          />
+        </View>
+      </View>
+    );
+  }
+
   return (
     <View className="flex-1 bg-card">
-      {error ? <FilePreviewNotice title={gt`Could not load PDF`}>{error}</FilePreviewNotice> : null}
       <WebView
+        key={attempt}
         source={{ uri: props.uri }}
         originWhitelist={["*"]}
         automaticallyAdjustContentInsets={false}
