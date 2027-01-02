@@ -543,6 +543,10 @@ export class WorkflowStore extends Context.Service<
     readonly runSeen: (workflow: string, key: string) => Effect.Effect<boolean>;
     /** Whether the run started under `key` was a skipped one the sweep has deleted. */
     readonly runPruned: (workflow: string, key: string) => Effect.Effect<boolean>;
+    /** Active top-level runs linked to any of these threads, without the server-wide list cap. */
+    readonly activeForThreads: (
+      threadIds: ReadonlyArray<string>,
+    ) => Effect.Effect<ReadonlyArray<RunSummaryRow>>;
     readonly runs: (
       status: WorkflowRunStatus | undefined,
       result?: "preview",
@@ -1988,6 +1992,35 @@ export const make = Effect.gen(function* () {
         WHERE ${where}
         ORDER BY started_at DESC, rowid DESC LIMIT ${filter.limit ?? 500}
       `.pipe(Effect.orDie);
+    }),
+    activeForThreads: Effect.fn("WorkflowStore.activeForThreads")(function* (threadIds) {
+      const uniqueIds = [
+        ...new Set(threadIds.map((id) => id.trim()).filter((id) => id.length > 0)),
+      ];
+      if (uniqueIds.length === 0) return [];
+      const idsJson = jsonText(uniqueIds);
+      // Union both indexed lookups so active runs for displayed threads stay visible past 500.
+      const rows = yield* sql<RunSummaryRow>`
+        WITH matched AS (
+          SELECT run_id FROM workflow_runs
+          WHERE subject_kind = ${WorkflowReferenceKind.thread}
+            AND subject_key IN (SELECT value FROM json_each(${idsJson}))
+            AND parent_run_id IS NULL
+            AND ended_at IS NULL
+            AND status IN ('running', 'waiting', 'paused')
+          UNION
+          SELECT ref.run_id FROM workflow_run_references ref
+          WHERE ref.kind = ${WorkflowReferenceKind.thread}
+            AND ref.key IN (SELECT value FROM json_each(${idsJson}))
+        )
+        SELECT ${previewColumns} FROM workflow_runs
+        WHERE run_id IN (SELECT run_id FROM matched)
+          AND parent_run_id IS NULL
+          AND ended_at IS NULL
+          AND status IN ('running', 'waiting', 'paused')
+        ORDER BY started_at DESC, rowid DESC
+      `.pipe(Effect.orDie);
+      return yield* cacheResultPreviews(rows);
     }),
     runs: Effect.fn("WorkflowStore.runs")(function* (status, result) {
       const columns = result === "preview" ? previewColumns : summaryColumns;

@@ -4043,6 +4043,8 @@ const layerWsRpc = (
             providerSessionManager.subscribePromptSuggestion(input.threadId),
           [WS_METHODS.workflowsSubscribe]: (input) =>
             input.changes === true ? workflows.watch : Workflows.wholeLists(workflows.watch),
+          [WS_METHODS.workflowsActiveForThreads]: (input) =>
+            workflows.watchActiveForThreads(input.threadIds),
           [WS_METHODS.workflowsCounts]: (_input) => workflows.counts,
           [WS_METHODS.workflowsGet]: (input) =>
             workflows.get(input.runId).pipe(Effect.mapError(toWorkflowRequestError)),

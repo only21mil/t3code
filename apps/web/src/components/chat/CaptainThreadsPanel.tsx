@@ -2,6 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
   CAPTAIN_THREAD_GROUPS,
+  captainHasStoppableWork,
   captainRequestsByThread,
   captainRequestText,
   captainRowThreadKey,
@@ -18,6 +19,7 @@ import {
 import { formatSubagentDisplayTitle } from "@t3tools/client-runtime/state/subagent-display";
 import { promptTitle } from "@t3tools/client-runtime/state/subagentRuntime";
 import {
+  collectDisplayedSubagentThreadIds,
   deriveThreadSubagentsOverview,
   type ThreadSubagentOverviewRow,
 } from "@t3tools/client-runtime/state/thread-subagents";
@@ -300,7 +302,12 @@ export function CaptainThreadsPanel({ threadRef }: { readonly threadRef: ScopedT
   const hiddenKeys = useHiddenThreadKeys();
   const reopenedRemoteTasks = useReopenedRemoteTasks(threadRef);
   const providersByEnvironment = useEnvironmentProvidersIgnoringCheckedAt();
-  const activeWorkflowsByThread = useActiveBackgroundWorkflows();
+  const displayedThreadIds = collectDisplayedSubagentThreadIds({
+    currentThreadId: threadId,
+    projection,
+    shells,
+  });
+  const activeWorkflowsByThread = useActiveBackgroundWorkflows(displayedThreadIds);
   const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
   const stopThread = useAtomCommand(threadEnvironment.interruptTurn, { reportFailure: false });
   const moveToCaptain = useMoveToCaptain();
@@ -328,8 +335,16 @@ export function CaptainThreadsPanel({ threadRef }: { readonly threadRef: ScopedT
     activeWorkflowsByThread,
     resolve: m,
   });
-  const backgroundWorkflowsByParent = groupBackgroundWorkflowsByParent(overview.rows);
-  const listed = groupCaptainThreads(overview.rows, requestThreads, environmentId);
+  const backgroundWorkflowsByParent = groupBackgroundWorkflowsByParent(
+    overview.rows,
+    overview.workflowMemberDescendants,
+  );
+  const listed = groupCaptainThreads(
+    overview.rows,
+    requestThreads,
+    environmentId,
+    overview.workflowMemberDescendants,
+  );
   let threadCount = 0;
   let hasListedRows = false;
   const models = new Map<string, CaptainThreadModel | null>();
@@ -358,11 +373,7 @@ export function CaptainThreadsPanel({ threadRef }: { readonly threadRef: ScopedT
     folded === ""
       ? listed
       : new Map(CAPTAIN_THREAD_GROUPS.map((group) => [group, listed.get(group)!.filter(matches)]));
-  const busy =
-    overview.rows.some((row) => row.active) ||
-    projection?.runs.some((run) =>
-      ["preparing", "starting", "running", "waiting"].includes(run.status),
-    ) === true;
+  const busy = captainHasStoppableWork(overview.rows, projection?.runs);
 
   const anyLive = (["needsYou", "working", "waiting"] as const).some(
     (group) => listed.get(group)!.length > 0,

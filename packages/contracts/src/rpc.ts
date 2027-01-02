@@ -481,6 +481,7 @@ import {
   WorkflowRunResumeInput,
   WorkflowRunsAbout,
   WorkflowRunsAboutInput,
+  WorkflowRunsActiveForThreadsInput,
   WorkflowCounts,
   WorkflowRunsUpdate,
   WorkflowRunsSubscribeInput,
@@ -718,6 +719,7 @@ export const WS_METHODS = {
   serverGetWrappedHistory: "server.getWrappedHistory",
 
   workflowsSubscribe: "workflows.subscribe",
+  workflowsActiveForThreads: "workflows.activeForThreads",
   workflowsCounts: "workflows.counts",
   workflowsGet: "workflows.get",
   workflowsAbout: "workflows.about",
@@ -2650,6 +2652,13 @@ const WsWorkflowsSubscribeRpc = Rpc.make(WS_METHODS.workflowsSubscribe, {
   stream: true,
 });
 
+const WsWorkflowsActiveForThreadsRpc = Rpc.make(WS_METHODS.workflowsActiveForThreads, {
+  payload: WorkflowRunsActiveForThreadsInput,
+  success: WorkflowRunsAbout,
+  error: EnvironmentAuthorizationError,
+  stream: true,
+});
+
 const WsWorkflowsCountsRpc = Rpc.make(WS_METHODS.workflowsCounts, {
   payload: WorkflowRunsSubscribeInput,
   success: WorkflowCounts,
@@ -2922,6 +2931,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsServerGetWrappedHistoryRpc,
   WsServerSignalProcessRpc,
   WsWorkflowsSubscribeRpc,
+  WsWorkflowsActiveForThreadsRpc,
   WsWorkflowsCountsRpc,
   WsWorkflowsGetRpc,
   WsWorkflowsAboutRpc,

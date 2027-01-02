@@ -21,6 +21,7 @@ import {
   type RuntimeSubagent,
 } from "@t3tools/client-runtime/state/subagentRuntime";
 import {
+  collectDisplayedSubagentThreadIds,
   deriveThreadSubagentsOverview,
   type ThreadSubagentOverviewRow,
 } from "@t3tools/client-runtime/state/thread-subagents";
@@ -950,7 +951,12 @@ export function ThreadSubagentsPanel({ threadRef }: { readonly threadRef: Scoped
   const descendantShells = useDescendantSubagentShells(threadRef);
   const providersByEnvironment = useEnvironmentProvidersIgnoringCheckedAt();
   const { environments } = useEnvironments();
-  const activeWorkflowsByThread = useActiveBackgroundWorkflows();
+  const displayedThreadIds = collectDisplayedSubagentThreadIds({
+    currentThreadId: threadId,
+    projection,
+    shells: descendantShells,
+  });
+  const activeWorkflowsByThread = useActiveBackgroundWorkflows(displayedThreadIds);
   const hiddenKeys = useHiddenThreadKeys();
   const allProjects = useProjects();
   const reopenedRemoteTasks = useReopenedRemoteTasks(threadRef);

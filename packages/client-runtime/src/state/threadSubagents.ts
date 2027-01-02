@@ -330,7 +330,7 @@ interface OverviewTreeNode {
   readonly children: ReadonlyArray<OverviewTreeNode>;
 }
 
-const workflowMembers = (group: SubagentWorkflowGroup) => [
+export const workflowMembers = (group: SubagentWorkflowGroup) => [
   ...group.phases.flatMap((phase) => phase.members),
   ...group.unphasedMembers,
 ];
@@ -360,6 +360,24 @@ function collectSubagentThreadIds(subagent: Subagent, target: Set<ThreadId>): vo
   for (const agent of subagent.workflow?.agents ?? []) {
     if (agent.childThreadId != null) target.add(agent.childThreadId as ThreadId);
   }
+}
+
+/** Sorted unique thread ids displayed for a thread and its subagent/member tree. */
+export function collectDisplayedSubagentThreadIds(input: {
+  readonly currentThreadId: ThreadId;
+  readonly projection: SubagentsProjection | null | undefined;
+  readonly shells: ReadonlyArray<OrchestrationV2ThreadShell>;
+}): ReadonlyArray<string> {
+  const ids = new Set<ThreadId>([input.currentThreadId]);
+  const partition = partitionProjectionSubagents(input.projection);
+  for (const subagent of withLinkedThreads(partition.eligible, input.projection?.thread)) {
+    collectSubagentThreadIds(subagent, ids);
+    if (subagent.remoteChild !== undefined) ids.add(subagent.remoteChild.threadId);
+  }
+  for (const shell of input.shells) {
+    ids.add(shell.id);
+  }
+  return [...ids].sort();
 }
 
 export function partitionProjectionSubagents(

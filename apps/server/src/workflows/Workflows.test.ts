@@ -3830,6 +3830,61 @@ it.effect(
     }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
 
+it.effect("watchActiveForThreads keeps an older active run past 500 newer thread-linked runs", () =>
+  Effect.gen(function* () {
+    const exposed = exposedStore();
+    const { boot } = yield* harness(exposed.layer);
+    yield* boot(
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const store = yield* exposed.store;
+        const ownerRun = yield* workflows.start(
+          "about",
+          { subjects: [] },
+          { idempotencyKey: "owner-capped", ownerThreadId: "lead-owner" },
+        );
+        yield* workflows.waitFor(ownerRun.runId, status("waiting"));
+        for (let index = 0; index < 500; index++) {
+          const newerId = `other-waiting-${index}`;
+          yield* store.runStarted({
+            runId: newerId,
+            workflow: "about",
+            version: 1,
+            engineTag: "about@1",
+            idempotencyKey: newerId,
+            input: {},
+          });
+          yield* store.runStatus(newerId, "waiting", "waiting on timer");
+          yield* store.referenceNoted(newerId, null, {
+            kind: "thread",
+            key: `other-lead-${index}`,
+            address: { threadId: `other-lead-${index}` },
+            title: "",
+          });
+        }
+        const cappedSnap = Option.getOrThrow(yield* Stream.runHead(workflows.watch));
+        assert.isUndefined(cappedSnap.runs.find((listed) => listed.runId === ownerRun.runId));
+        const activeSnap = Option.getOrThrow(
+          yield* Stream.runHead(workflows.watchActiveForThreads(["lead-owner"])),
+        );
+        assert.deepStrictEqual(
+          activeSnap.runs.map((listed) => listed.runId),
+          [ownerRun.runId],
+        );
+        assert.deepStrictEqual(activeSnap.runs[0]?.threadIds, ["lead-owner"]);
+        const nextActive = yield* workflows.watchActiveForThreads(["lead-owner"]).pipe(
+          Stream.filter((snap) => snap.runs.length === 0),
+          Stream.runHead,
+          Effect.forkChild,
+        );
+        yield* workflows.cancel(ownerRun.runId, "done");
+        const cleared = Option.getOrThrow(yield* Fiber.join(nextActive));
+        assert.deepStrictEqual(cleared.runs, []);
+      }),
+    );
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
 it.effect("a run says what it is about, and is found by it", () =>
   Effect.gen(function* () {
     const { boot } = yield* harness();

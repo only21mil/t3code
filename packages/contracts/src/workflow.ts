@@ -308,6 +308,11 @@ export const WorkflowRunsSubscribeInput = Schema.Struct({
   changes: Schema.optionalKey(Schema.Boolean),
 });
 
+export const WorkflowRunsActiveForThreadsInput = Schema.Struct({
+  threadIds: Schema.Array(Schema.String),
+});
+export type WorkflowRunsActiveForThreadsInput = typeof WorkflowRunsActiveForThreadsInput.Type;
+
 export const WorkflowRunGetInput = Schema.Struct({ runId: Schema.String });
 
 /**

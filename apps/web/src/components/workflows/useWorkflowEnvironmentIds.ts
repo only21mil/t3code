@@ -33,16 +33,17 @@ const workflowEnvironmentIdsKeyAtom = Atom.make((get) => {
   return ids.length === 0 ? "[]" : JSON.stringify([...ids].sort());
 });
 
-/** Active top-level background workflow runs indexed by scoped thread key across connected servers. */
-export function useActiveBackgroundWorkflows(): ReadonlyMap<
-  string,
-  ReadonlyArray<ThreadBackgroundWorkflow>
-> {
-  const key = useAtomValue(workflowEnvironmentIdsKeyAtom);
+/** Active top-level background workflow runs for the given thread ids across connected servers. */
+export function useActiveBackgroundWorkflows(
+  threadIds: ReadonlyArray<string>,
+): ReadonlyMap<string, ReadonlyArray<ThreadBackgroundWorkflow>> {
+  const envKey = useAtomValue(workflowEnvironmentIdsKeyAtom);
+  const threadIdsKey =
+    threadIds.length === 0 ? "[]" : JSON.stringify([...new Set(threadIds)].sort());
   return useAtomValue(
-    key === "[]"
+    envKey === "[]" || threadIdsKey === "[]"
       ? EMPTY_BACKGROUND_WORKFLOWS_ATOM
-      : serverEnvironment.activeBackgroundWorkflowsAcross(key),
+      : serverEnvironment.activeBackgroundWorkflowsForThreads(envKey, threadIdsKey),
   );
 }
 

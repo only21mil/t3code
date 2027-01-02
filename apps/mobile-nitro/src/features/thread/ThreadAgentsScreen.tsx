@@ -17,6 +17,7 @@ import { parseThreadKey, threadKey } from "@t3tools/client-runtime/state/entitie
 import { scopeThreadShell, type EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import type { SubagentWorkflowGroup } from "@t3tools/client-runtime/state/subagentRuntime";
 import {
+  collectDisplayedSubagentThreadIds,
   deriveThreadSubagentsOverview,
   hasAnyThreadSubagents,
   type SubagentThreadTarget,
@@ -132,6 +133,7 @@ const workflowEnvironmentIdsKeyAtom = Atom.make((get) => {
 const threadHasActiveBackgroundWorkflowAtomFamily = Atom.family((key: string) => {
   const ref = parseThreadKey(key);
   const envKey = JSON.stringify([ref.environmentId]);
+  const threadIdsKey = JSON.stringify([ref.threadId]);
   return Atom.make((get) => {
     const presentation = get(environmentPresentations.presentationAtom(ref.environmentId));
     if (
@@ -141,20 +143,22 @@ const threadHasActiveBackgroundWorkflowAtomFamily = Atom.family((key: string) =>
       return false;
     }
     return (
-      (get(serverEnvironment.activeBackgroundWorkflowsAcross(envKey)).get(key)?.length ?? 0) > 0
+      (get(serverEnvironment.activeBackgroundWorkflowsForThreads(envKey, threadIdsKey)).get(key)
+        ?.length ?? 0) > 0
     );
   });
 });
 
-function useActiveBackgroundWorkflows(): ReadonlyMap<
-  string,
-  ReadonlyArray<ThreadBackgroundWorkflow>
-> {
-  const key = useAtomValue(workflowEnvironmentIdsKeyAtom);
+function useActiveBackgroundWorkflows(
+  threadIds: ReadonlyArray<string>,
+): ReadonlyMap<string, ReadonlyArray<ThreadBackgroundWorkflow>> {
+  const envKey = useAtomValue(workflowEnvironmentIdsKeyAtom);
+  const threadIdsKey =
+    threadIds.length === 0 ? "[]" : JSON.stringify([...new Set(threadIds)].sort());
   return useAtomValue(
-    key === "[]"
+    envKey === "[]" || threadIdsKey === "[]"
       ? EMPTY_BACKGROUND_WORKFLOWS_ATOM
-      : serverEnvironment.activeBackgroundWorkflowsAcross(key),
+      : serverEnvironment.activeBackgroundWorkflowsForThreads(envKey, threadIdsKey),
   );
 }
 
@@ -640,7 +644,16 @@ export function ThreadAgentsScreen(props?: { readonly inspector?: ThreadAgentsIn
   const isCaptain = parent?.captain != null;
   const serverConfig = useAtomValue(serverEnvironment.configValueAtom(threadRef.environmentId));
   const allProjects = useAtomValue(environmentProjects.projectsAtom);
-  const activeWorkflowsByThread = useActiveBackgroundWorkflows();
+  const displayedThreadIds = useMemo(
+    () =>
+      collectDisplayedSubagentThreadIds({
+        currentThreadId: threadRef.threadId,
+        projection: subagentsSource,
+        shells: descendantShells,
+      }),
+    [descendantShells, subagentsSource, threadRef.threadId],
+  );
+  const activeWorkflowsByThread = useActiveBackgroundWorkflows(displayedThreadIds);
 
   const providerLookup = useMemo(() => buildSubagentProviderLookup(serverConfig), [serverConfig]);
   const projectsById = useMemo(() => {
@@ -693,10 +706,21 @@ export function ThreadAgentsScreen(props?: { readonly inspector?: ThreadAgentsIn
     () =>
       agentSections(
         isCaptain
-          ? orderCaptainRows(overview.rows, requestThreads, threadRef.environmentId)
+          ? orderCaptainRows(
+              overview.rows,
+              requestThreads,
+              threadRef.environmentId,
+              overview.workflowMemberDescendants,
+            )
           : overview.rows,
       ),
-    [isCaptain, overview.rows, requestThreads, threadRef.environmentId],
+    [
+      isCaptain,
+      overview.rows,
+      overview.workflowMemberDescendants,
+      requestThreads,
+      threadRef.environmentId,
+    ],
   );
   const reachSubagents = useMemo(
     () => [

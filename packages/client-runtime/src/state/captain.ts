@@ -38,7 +38,7 @@ import { resolveSubagentMetadata } from "./subagentDisplay.ts";
 import { effectiveSnoozed, type ThreadSnoozeShell } from "./threadSettled.ts";
 import { isAnsweringChildQuestion } from "./threadShell.ts";
 import type { ThreadListStatus } from "./threadStatus.ts";
-import type { ThreadSubagentOverviewRow } from "./threadSubagents.ts";
+import { type ThreadSubagentOverviewRow, workflowMembers } from "./threadSubagents.ts";
 import * as ThreadUndo from "./threadUndo.ts";
 
 /**
@@ -1005,14 +1005,37 @@ const threadKeys = (
 ): ReadonlySet<string> =>
   new Set(threads.map(({ environmentId, id }) => threadKey({ environmentId, threadId: id })));
 
+function workflowMemberBackgroundWorkflows(
+  row: ThreadSubagentOverviewRow,
+  workflowMemberDescendants:
+    | ReadonlyMap<ThreadId, ReadonlyArray<ThreadSubagentOverviewRow>>
+    | undefined,
+): ReadonlyArray<ThreadBackgroundWorkflow> {
+  if (row.workflowGroup === null || workflowMemberDescendants === undefined) return [];
+  const found: ThreadBackgroundWorkflow[] = [];
+  for (const member of workflowMembers(row.workflowGroup)) {
+    if (member.childThreadId === null) continue;
+    for (const descendant of workflowMemberDescendants.get(member.childThreadId as ThreadId) ??
+      []) {
+      if (descendant.backgroundWorkflow !== undefined) found.push(descendant.backgroundWorkflow);
+    }
+  }
+  return found;
+}
+
 function collectActiveWorkflowParentKeys(
   rows: ReadonlyArray<ThreadSubagentOverviewRow>,
+  workflowMemberDescendants?: ReadonlyMap<ThreadId, ReadonlyArray<ThreadSubagentOverviewRow>>,
 ): ReadonlySet<string> {
   const parents = new Set<string>();
   const path: ThreadSubagentOverviewRow[] = [];
   for (const row of rows) {
     while (path.length > 0 && path.at(-1)!.depth >= row.depth) path.pop();
     if (row.backgroundWorkflow !== undefined) {
+      for (const ancestor of path) parents.add(ancestor.key);
+    }
+    if (workflowMemberBackgroundWorkflows(row, workflowMemberDescendants).length > 0) {
+      parents.add(row.key);
       for (const ancestor of path) parents.add(ancestor.key);
     }
     path.push(row);
@@ -1023,16 +1046,27 @@ function collectActiveWorkflowParentKeys(
 /** Active background workflow rows nested directly underneath each captain lead row. */
 export function groupBackgroundWorkflowsByParent(
   rows: ReadonlyArray<ThreadSubagentOverviewRow>,
+  workflowMemberDescendants?: ReadonlyMap<ThreadId, ReadonlyArray<ThreadSubagentOverviewRow>>,
 ): ReadonlyMap<string, ReadonlyArray<ThreadBackgroundWorkflow>> {
   const byParent = new Map<string, ThreadBackgroundWorkflow[]>();
+  const seenRunKeys = new Set<string>();
+  const addWorkflow = (parentKey: string, workflow: ThreadBackgroundWorkflow) => {
+    const runKey = `${workflow.environmentId}:${workflow.node.run.runId}`;
+    if (seenRunKeys.has(runKey)) return;
+    seenRunKeys.add(runKey);
+    const list = byParent.get(parentKey);
+    if (list === undefined) byParent.set(parentKey, [workflow]);
+    else list.push(workflow);
+  };
   const path: ThreadSubagentOverviewRow[] = [];
   for (const row of rows) {
     while (path.length > 0 && path.at(-1)!.depth >= row.depth) path.pop();
     const parent = path.at(-1);
     if (row.backgroundWorkflow !== undefined && parent !== undefined) {
-      const list = byParent.get(parent.key);
-      if (list === undefined) byParent.set(parent.key, [row.backgroundWorkflow]);
-      else list.push(row.backgroundWorkflow);
+      addWorkflow(parent.key, row.backgroundWorkflow);
+    }
+    for (const workflow of workflowMemberBackgroundWorkflows(row, workflowMemberDescendants)) {
+      addWorkflow(row.key, workflow);
     }
     path.push(row);
   }
@@ -1058,6 +1092,18 @@ function captainThreadGroup(
   return row.status === "completed" ? "done" : "stopped";
 }
 
+/** Whether the captain or any of its thread rows (excluding background workflows) can be stopped. */
+export function captainHasStoppableWork(
+  rows: ReadonlyArray<ThreadSubagentOverviewRow>,
+  runs: ReadonlyArray<{ readonly status: string }> | undefined,
+): boolean {
+  return (
+    rows.some((row) => row.active && row.backgroundWorkflow === undefined) ||
+    runs?.some((run) => ["preparing", "starting", "running", "waiting"].includes(run.status)) ===
+      true
+  );
+}
+
 /**
  * Sorts a captain's threads by what the user should know about them first. Of the threads those
  * run it keeps the ones still at work, failed or asking: what a thread's subagents finished stays
@@ -1067,9 +1113,10 @@ export function groupCaptainThreads(
   rows: ReadonlyArray<ThreadSubagentOverviewRow>,
   requestThreads: ReadonlyArray<Pick<EnvironmentThreadShell, "environmentId" | "id">>,
   environmentId: EnvironmentId,
+  workflowMemberDescendants?: ReadonlyMap<ThreadId, ReadonlyArray<ThreadSubagentOverviewRow>>,
 ): ReadonlyMap<CaptainThreadGroup, ReadonlyArray<ThreadSubagentOverviewRow>> {
   const needsYou = threadKeys(requestThreads);
-  const activeWorkflowParentKeys = collectActiveWorkflowParentKeys(rows);
+  const activeWorkflowParentKeys = collectActiveWorkflowParentKeys(rows, workflowMemberDescendants);
   const groups = new Map<CaptainThreadGroup, ThreadSubagentOverviewRow[]>();
   for (const group of CAPTAIN_THREAD_GROUPS) groups.set(group, []);
   for (const row of rows) {
@@ -1091,9 +1138,10 @@ export function orderCaptainRows(
   rows: ReadonlyArray<ThreadSubagentOverviewRow>,
   requestThreads: ReadonlyArray<EnvironmentThreadShell>,
   environmentId: EnvironmentId,
+  workflowMemberDescendants?: ReadonlyMap<ThreadId, ReadonlyArray<ThreadSubagentOverviewRow>>,
 ): ReadonlyArray<ThreadSubagentOverviewRow> {
   const needsYou = threadKeys(requestThreads);
-  const activeWorkflowParentKeys = collectActiveWorkflowParentKeys(rows);
+  const activeWorkflowParentKeys = collectActiveWorkflowParentKeys(rows, workflowMemberDescendants);
   const trees: { readonly rows: ThreadSubagentOverviewRow[]; rank: number }[] = [];
   for (const row of rows) {
     const rank = CAPTAIN_THREAD_GROUPS.indexOf(
