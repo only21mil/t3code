@@ -1,7 +1,9 @@
 import { nextCodeFence } from "./composerCodeFence.ts";
 import { collectComposerContextReferences } from "./composerContextReferences.ts";
 import { composerFileLinkPath } from "./composerTrigger.ts";
+import { mayContainMath } from "./markdownDisplayMath.ts";
 import { markdownCodeRanges, SCRIPT_PUNCTUATION } from "./markdownLinks.ts";
+import { markdownMathRanges } from "./markdownMath.ts";
 import { fileBasename } from "./path.ts";
 
 // A transcript can shift an open chip. Only follow it if exactly one side still anchors it.
@@ -77,9 +79,9 @@ function excludeMarkdownCode<T extends { readonly start: number; readonly end: n
   return excludeOverlappingRanges(items, markdownCodeRanges(source));
 }
 
-/** Skills named in Markdown source. In code, `$name` is a variable. */
+/** Skills named in Markdown source. In code or TeX math, `$name` is not a skill. */
 export function matchSkillMentions(text: string) {
-  return excludeMarkdownCode(
+  const mentions = excludeMarkdownCode(
     text,
     Array.from(text.matchAll(SKILL_MENTION_PATTERN), (match) => ({
       name: match[2] ?? "",
@@ -87,6 +89,8 @@ export function matchSkillMentions(text: string) {
       end: match.index + match[0].length,
     })),
   );
+  if (mentions.length === 0 || !mayContainMath(text)) return mentions;
+  return excludeOverlappingRanges(mentions, composerMathRanges(text, markdownMathRanges));
 }
 
 /** Rewrites the skills `matchSkillMentions` finds; `undefined` keeps one as written. */

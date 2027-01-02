@@ -5,6 +5,8 @@ import {
   type CollectComposerInlineTokensOptions,
   composerFileLinksToPlainText,
   composerMathRanges,
+  matchSkillMentions,
+  replaceSkillMentions,
   restoreTrailingTokenSpace,
 } from "./composerInlineTokens.ts";
 import { markdownMathRanges } from "./markdownMath.ts";
@@ -527,6 +529,47 @@ describe("restoreTrailingTokenSpace", () => {
     );
     expect(restoreTrailingTokenSpace("Check ~~[a.md](a.md)~~", collect)).toBe(
       "Check ~~[a.md](a.md)~~ ",
+    );
+  });
+});
+
+describe("matchSkillMentions", () => {
+  it.each([
+    "Compute $plan + 1$ please",
+    "Let $test = 0$",
+    "$$\n$review\n$$",
+    "\\[\n$review\n\\]",
+    "Compute \\( $plan + 1 \\) please",
+  ])("ignores dollar identifiers inside TeX math: %s", (text) => {
+    expect(matchSkillMentions(text)).toEqual([]);
+  });
+
+  it("excludes math while keeping real skills outside formulas", () => {
+    expect(
+      matchSkillMentions("Compute $plan + 1$ and run $review please").map(({ name }) => name),
+    ).toEqual(["review"]);
+    expect(matchSkillMentions("$$\n$plan\n$$\n\nThen $review").map(({ name }) => name)).toEqual([
+      "review",
+    ]);
+    expect(
+      matchSkillMentions("Use $review on [posts.$postId.tsx](posts.$postId.tsx) please").map(
+        ({ name }) => name,
+      ),
+    ).toEqual(["review"]);
+    expect(
+      matchSkillMentions("Cost is $20 ($x$) and $review please").map(({ name }) => name),
+    ).toEqual(["review"]);
+    expect(matchSkillMentions("请用 $review，$council").map(({ name }) => name)).toEqual([
+      "review",
+      "council",
+    ]);
+    expect(
+      matchSkillMentions("Plain $review ok, italic *$review is new*, strike ~~$review~~ end").map(
+        ({ name }) => name,
+      ),
+    ).toEqual(["review", "review", "review"]);
+    expect(replaceSkillMentions("Compute $plan + 1$ and run $review", (name) => `/${name}`)).toBe(
+      "Compute $plan + 1$ and run /review",
     );
   });
 });
