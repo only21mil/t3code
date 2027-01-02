@@ -57,6 +57,7 @@ export function parseGrepOutput(
   const matches: Array<{ fileName: string; line: number; text: string }> = [];
   const notes: string[] = [];
   let file: string | undefined;
+  let pendingHeading = false;
   let ripgrepFormat: "heading" | "inline" | undefined;
   const lines = output.split(/\r?\n/);
   // `searchedFile`: `root` is one file, which ripgrep prints no name for unless `-H` repeats `root`.
@@ -77,7 +78,10 @@ export function parseGrepOutput(
     const trimmed = line.trim();
     if (!trimmed) {
       // ripgrep separates file groups with a blank line. OpenCode also uses blanks within a group.
-      if (ripgrepFormat === "heading") file = undefined;
+      if (ripgrepFormat === "heading") {
+        if (pendingHeading) return undefined;
+        file = undefined;
+      }
       continue;
     }
     if (trimmed === "--" || trimmed === "---") continue;
@@ -88,7 +92,9 @@ export function parseGrepOutput(
       (line === root ||
         (line.startsWith(`${root}:`) && RIPGREP_NUMBERED_LINE.test(line.slice(root.length + 1))));
     if (heading && !namesSearchedFile) {
+      if (pendingHeading) return undefined;
       file = heading[1];
+      pendingHeading = true;
       ripgrepFormat = undefined;
       continue;
     }
@@ -109,6 +115,7 @@ export function parseGrepOutput(
     if (file !== undefined && numbered) {
       const lineNumber = numbered[1] ?? numbered[2];
       matches.push({ fileName: file, line: Number(lineNumber), text: numbered[3] ?? "" });
+      pendingHeading = false;
       continue;
     }
     // ripgrep context lines (`N-text`) can't be told apart from a file named like one.
@@ -116,6 +123,7 @@ export function parseGrepOutput(
     // `dir/a:12:b.txt:` is both an inline match and an OpenCode heading; an indented `Line N:` next decides.
     const colonHeading = COLON_HEADING.exec(line.trimEnd());
     if (ripgrepFormat !== "inline" && RIPGREP_NUMBERED_LINE.test(nextLine)) {
+      if (pendingHeading) return undefined;
       // Two inline rows can also look like a bare heading and its numbered match.
       if (
         ripgrepFormat === undefined &&
@@ -126,16 +134,20 @@ export function parseGrepOutput(
         return undefined;
       }
       file = line;
+      pendingHeading = true;
       ripgrepFormat = "heading";
       continue;
     }
     if (inline && !(colonHeading && OPENCODE_NUMBERED_LINE.test(nextLine))) {
+      if (pendingHeading) return undefined;
       ripgrepFormat = "inline";
       matches.push(inline);
       continue;
     }
     if (colonHeading) {
+      if (pendingHeading) return undefined;
       file = colonHeading[1];
+      pendingHeading = true;
       ripgrepFormat = undefined;
       continue;
     }
@@ -145,13 +157,19 @@ export function parseGrepOutput(
     }
     // With no numbered match after it, only a space-free bare path can be a heading.
     if (!/\s/.test(line.trimEnd())) {
+      if (pendingHeading) return undefined;
       file = line;
+      pendingHeading = true;
       ripgrepFormat = undefined;
       continue;
     }
     return undefined;
   }
-  if (matches.length === 0 || matches.some((match) => match.line < 1 || !match.fileName.trim())) {
+  if (
+    pendingHeading ||
+    matches.length === 0 ||
+    matches.some((match) => match.line < 1 || !match.fileName.trim())
+  ) {
     return undefined;
   }
   const joinedNotes = notes.join("\n");

@@ -2910,6 +2910,22 @@ describe("AcpAdapter", () => {
           },
         ],
         [
+          "structured-search-timestamped-listing",
+          {
+            rawInput: { path: "logs" },
+            rawOutput: "logs/main.log\nlogs/build-10:30:00.log\nlogs/worker.log",
+          },
+          {
+            pattern: "logs",
+            results: [
+              {
+                fileName: "logs",
+                preview: "logs/main.log\nlogs/build-10:30:00.log\nlogs/worker.log",
+              },
+            ],
+          },
+        ],
+        [
           "structured-search-query-no-output",
           { rawInput: { query: "FIXME" } },
           { pattern: "FIXME", results: undefined },

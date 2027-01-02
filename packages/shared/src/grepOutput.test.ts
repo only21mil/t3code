@@ -160,6 +160,14 @@ describe("parseGrepOutput", () => {
 
   it.each([
     ["a file list", "/repo/a.ts\n/repo/b.ts"],
+    [
+      "a file list containing a timestamped filename",
+      "logs/main.log\nlogs/build-10:30:00.log\nlogs/worker.log",
+    ],
+    ["a timestamped filename followed by another path", "logs/build-10:30:00.log\nlogs/worker.log"],
+    ["a match followed by an orphan heading", "src/a.ts\n1:needle\n\nsrc/b.ts"],
+    ["an unconsumed Gemini heading", "File: one.ts\nL2: needle\n---\nFile: two.ts\n---"],
+    ["an unconsumed OpenCode heading", "/repo/src/one.ts:\n  Line 1: needle\n\n/repo/src/two.ts:"],
     ["no matches", "No files found"],
     ["a miss that quotes a time", 'No matches found for pattern "10:30:00" in path "src".'],
   ])("leaves %s raw", (_name, output) => {
