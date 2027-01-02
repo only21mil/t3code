@@ -1595,11 +1595,24 @@ const normalizeOptionLabel = (text: string) =>
     .trim()
     .replace(/\s+/g, " ");
 
+type SelectOption = { readonly value: string; readonly label: string };
+type SelectChoice = { readonly value: string; readonly label?: string };
+
 const resolveSelectChoices = (
-  options: ReadonlyArray<{ readonly value: string; readonly label: string }>,
+  options: ReadonlyArray<SelectOption>,
   values: ReadonlyArray<string>,
-) =>
-  values.map((entry) => {
+  previous: ReadonlyArray<SelectChoice | undefined> = [],
+): Array<SelectChoice | undefined> =>
+  values.map((entry, index) => {
+    const kept = previous[index];
+    if (
+      kept !== undefined &&
+      options.some(
+        (option) =>
+          option.value === kept.value && (kept.label === undefined || option.label === kept.label),
+      )
+    )
+      return kept;
     if (options.some((option) => option.value === entry)) return { value: entry };
     const normalizedEntry = normalizeOptionLabel(entry);
     const option =
@@ -1628,16 +1641,19 @@ export const select = async (
   };
   for (let attempt = 0; ; attempt += 1) {
     if (choices !== undefined && Date.now() >= deadline) throwMissing(choices);
-    let options: Array<{ value: string; label: string }> | null;
+    let state: { multiple: boolean; options: Array<SelectOption> } | null;
     try {
-      options = await locator.evaluate(
+      state = await locator.evaluate(
         (element) =>
           element.tagName === "SELECT"
-            ? Array.from(
-                (element as unknown as { options: ArrayLike<{ value: string; label: string }> })
-                  .options,
-                ({ value, label }) => ({ value, label }),
-              )
+            ? {
+                multiple: (element as unknown as { multiple: boolean }).multiple,
+                options: Array.from(
+                  (element as unknown as { options: ArrayLike<{ value: string; label: string }> })
+                    .options,
+                  ({ value, label }) => ({ value, label }),
+                ),
+              }
             : null,
         undefined,
         { timeout: remaining() },
@@ -1646,17 +1662,17 @@ export const select = async (
       if (choices !== undefined && isTimeout(cause)) throwMissing(choices);
       throw cause;
     }
-    if (options === null)
+    if (state === null)
       throw new ServerBrowserOperationError({
         tag: "PreviewAutomationTargetNotEditableError",
         message: "This element is not a <select>. Click a custom dropdown, then click its option.",
       });
     // A label match passes value and label: options can share a value, and Playwright matches labels
-    // whitespace-normalized, so either alone can pick an earlier option. Wait for missing options
-    // instead of falling back to bare values, which would drop resolved labels.
-    choices = resolveSelectChoices(options, input.values);
+    // whitespace-normalized, so either alone can pick an earlier option. Keep still-valid matches
+    // across polls and wait for missing options on <select multiple> rather than sending bare values.
+    choices = resolveSelectChoices(state.options, input.values, choices);
     const resolved = choices.filter((choice) => choice !== undefined);
-    if (resolved.length === choices.length) {
+    if (resolved.length === choices.length || (!state.multiple && resolved.length > 0)) {
       return {
         selected: await locator.selectOption(resolved, { timeout: remaining() }),
       };

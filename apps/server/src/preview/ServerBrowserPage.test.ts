@@ -623,6 +623,45 @@ describe("server browser element refs", () => {
     ).resolves.toEqual({ selected: ["x"] });
   });
 
+  it.each([[["USA", "United States"]], [["US", "USA"]]])(
+    "selects a matching option on a single select without waiting for unmatched alternatives (%j)",
+    async (values) => {
+      await page.setContent(
+        `<select><option value="">Pick</option><option value="US">United States</option><option value="DE">Germany</option></select>`,
+      );
+      await expect(
+        ServerBrowserPage.select(page, {
+          selector: "select",
+          values,
+          timeoutMs: 1_500,
+        }),
+      ).resolves.toEqual({ selected: ["US"] });
+    },
+  );
+
+  it("keeps a resolved label match when a later option adds a matching value", async () => {
+    await page.setContent(`
+      <select multiple><option value="0">1</option></select>
+      <script>
+        const select = document.querySelector("select");
+        const options = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "options").get;
+        Object.defineProperty(select, "options", {
+          get() {
+            setTimeout(() => options.call(select).length === 1 && select.append(new Option("2", "1")));
+            return options.call(this);
+          },
+        });
+      </script>`);
+    await expect(
+      ServerBrowserPage.select(page, { selector: "select", values: ["1", "2"] }),
+    ).resolves.toEqual({ selected: ["0", "1"] });
+    expect(
+      await page.evaluate(
+        "Array.from(document.querySelector('select').selectedOptions, (option) => option.label)",
+      ),
+    ).toEqual(["1", "2"]);
+  });
+
   it("waits for text shown inside an iframe", async () => {
     await page.setContent('<iframe srcdoc="<p>Hello</p>"></iframe>');
     await page.frameLocator("iframe").getByText("Hello").waitFor();
