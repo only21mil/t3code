@@ -370,6 +370,10 @@ export function evaluatePullRequestWatch(
       checks.every((check) => check.status !== "pending");
     // A read can miss a hold, so nothing owed is dropped while one is known.
     owedChecks = !gateFailed && told.length > 0 && awaitingApproval.length > 0 ? owedChecks : owed;
+    const running =
+      unread ||
+      awaitingApproval.length > 0 ||
+      checks.some((check) => check.status === "pending" || check.status === "action-required");
     if (passedNow && (told.length === 0 || gateGrew)) {
       // CI running or unknown at the start that has since settled green is news. The start rollup
       // can be pending only on optional checks, so a passed gate alone is not.
@@ -394,10 +398,6 @@ export function evaluatePullRequestWatch(
       // it now. When every check failed, the failed wake lists all of CI. Only emptiness of the
       // owed list matters, and the failed checks are never empty.
       const rerun = failedBefore.some((name) => !failedChecks.includes(name));
-      const running =
-        unread ||
-        awaitingApproval.length > 0 ||
-        checks.some((check) => check.status === "pending" || check.status === "action-required");
       if (running) {
         if (owedBefore.length > 0 || rerun || newlyFailed.length > 0) owedChecks = failedChecks;
       } else if (owedBefore.length > 0 || rerun || (toldFailed && failed.length < checks.length)) {
@@ -407,6 +407,14 @@ export function evaluatePullRequestWatch(
           failing: failed,
         });
       }
+    } else if (!running && failed.length > 0 && owed.length > 0) {
+      // An optional failure leaves passedNow true and settled false, so clear owed checks here.
+      changes.push({
+        kind: "checks-finished",
+        passed: checks.filter((check) => check.status === "success").length,
+        failing: failed,
+      });
+      owedChecks = [];
     }
     passed = passedNow;
     // Without required checks, told names add up, so a varying check list cannot wake twice.
@@ -572,7 +580,7 @@ export function pullRequestWatchWillWake(
   }
   const owed = (watch.owedChecks ?? []).length > 0;
   const failed = watch.failedChecks.length > 0;
-  return watch.passed || watch.passedChecks.length > 0 ? owed && !failed : owed || !failed;
+  return owed || (!failed && !watch.passed && watch.passedChecks.length === 0);
 }
 
 // GitHub renders these, so in a remark's prose they are presentation, not what the reviewer said.
