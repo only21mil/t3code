@@ -12416,6 +12416,158 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         }),
     );
 
+    it.effect.skipIf(!symlinksSupported)(
+      "recovers stopped removal through a symlink alias and preserves the marker on mismatched aside",
+      () =>
+        Effect.gen(function* () {
+          const pathService = yield* Path.Path;
+          const fs = process.getBuiltinModule("node:fs");
+          const base = yield* makeTmpDir("git-undo-alias-");
+          const dataDir = pathService.join(base, "data");
+          const aliasDir = pathService.join(base, "aliases");
+          const realPath = pathService.join(dataDir, "topic");
+          const aliasPath = pathService.join(aliasDir, "topic");
+          const realAside = pathService.join(dataDir, "topic.removing-abc123");
+          const adminDir = pathService.join(base, "admin");
+          const mark = pathService.join(adminDir, REMOVAL_MARK);
+          fs.mkdirSync(aliasDir, { recursive: true });
+          fs.symlinkSync(realPath, aliasPath);
+
+          // (a) adminDir/gitdir points to realPath/.git.
+          yield* writeTextFile(realPath, ".git", `gitdir: ${adminDir}\n`);
+          yield* writeTextFile(realAside, ".env", "SECRET=1\n");
+          yield* writeTextFile(adminDir, "gitdir", `${pathService.join(realPath, ".git")}\n`);
+          yield* writeTextFile(adminDir, REMOVAL_MARK, realAside);
+          yield* undoStoppedRemoval(aliasPath, adminDir);
+          assert.equal(fs.readFileSync(pathService.join(realPath, ".env"), "utf8"), "SECRET=1\n");
+          assert.isFalse(fs.existsSync(realAside));
+          assert.isFalse(fs.existsSync(mark));
+
+          // (b) adminDir/gitdir points to aliasPath/.git.
+          fs.renameSync(pathService.join(realPath, ".env"), pathService.join(base, "tmp-env"));
+          fs.mkdirSync(realAside, { recursive: true });
+          fs.renameSync(pathService.join(base, "tmp-env"), pathService.join(realAside, ".env"));
+          yield* writeTextFile(adminDir, "gitdir", `${pathService.join(aliasPath, ".git")}\n`);
+          yield* writeTextFile(adminDir, REMOVAL_MARK, realAside);
+          yield* undoStoppedRemoval(aliasPath, adminDir);
+          assert.equal(fs.readFileSync(pathService.join(realPath, ".env"), "utf8"), "SECRET=1\n");
+          assert.isFalse(fs.existsSync(realAside));
+          assert.isFalse(fs.existsSync(mark));
+
+          // (c) Symlink whose target has a different adminDir must preserve aside and marker.
+          const otherTarget = pathService.join(base, "other-topic");
+          const otherAlias = pathService.join(aliasDir, "other");
+          fs.mkdirSync(otherTarget, { recursive: true });
+          fs.symlinkSync(otherTarget, otherAlias);
+          fs.mkdirSync(realAside, { recursive: true });
+          yield* writeTextFile(realAside, ".env", "KEEP=1\n");
+          yield* writeTextFile(adminDir, "gitdir", `${pathService.join(realPath, ".git")}\n`);
+          yield* writeTextFile(adminDir, REMOVAL_MARK, realAside);
+          const mismatchErr = yield* Effect.flip(undoStoppedRemoval(otherAlias, adminDir));
+          assert.equal(mismatchErr._tag, "PlatformError");
+          assert.equal(mismatchErr.reason._tag, "AlreadyExists");
+          assert.isTrue(fs.existsSync(pathService.join(realAside, ".env")));
+          assert.isTrue(fs.existsSync(mark));
+
+          // (d) Symlink to realPath must not accept an aside beside the symlink itself.
+          const aliasAside = pathService.join(aliasDir, "topic.removing-abc123");
+          fs.mkdirSync(aliasAside, { recursive: true });
+          yield* writeTextFile(aliasAside, ".env", "KEEP=2\n");
+          yield* writeTextFile(adminDir, REMOVAL_MARK, aliasAside);
+          const besideAliasErr = yield* Effect.flip(undoStoppedRemoval(aliasPath, adminDir));
+          assert.equal(besideAliasErr._tag, "PlatformError");
+          assert.equal(besideAliasErr.reason._tag, "AlreadyExists");
+          assert.isTrue(fs.existsSync(pathService.join(aliasAside, ".env")));
+          assert.isTrue(fs.existsSync(mark));
+
+          // (e) Copied .git pointing to adminDir when adminDir/gitdir points elsewhere must fail.
+          const copiedTarget = pathService.join(base, "copied");
+          const copiedAlias = pathService.join(aliasDir, "copied");
+          const copiedAside = pathService.join(base, "copied.removing-abc123");
+          yield* writeTextFile(copiedTarget, ".git", `gitdir: ${adminDir}\n`);
+          fs.symlinkSync(copiedTarget, copiedAlias);
+          yield* writeTextFile(copiedAside, ".env", "KEEP=3\n");
+          yield* writeTextFile(adminDir, "gitdir", `${pathService.join(realPath, ".git")}\n`);
+          yield* writeTextFile(adminDir, REMOVAL_MARK, copiedAside);
+          const copiedErr = yield* Effect.flip(undoStoppedRemoval(copiedAlias, adminDir));
+          assert.equal(copiedErr._tag, "PlatformError");
+          assert.equal(copiedErr.reason._tag, "AlreadyExists");
+          assert.isTrue(fs.existsSync(pathService.join(copiedAside, ".env")));
+          assert.isTrue(fs.existsSync(mark));
+
+          // (f) Non-symlink path with a mismatched existing aside must preserve the marker.
+          const nonSymlinkErr = yield* Effect.flip(undoStoppedRemoval(otherTarget, adminDir));
+          assert.equal(nonSymlinkErr._tag, "PlatformError");
+          assert.equal(nonSymlinkErr.reason._tag, "AlreadyExists");
+          assert.isTrue(fs.existsSync(pathService.join(copiedAside, ".env")));
+          assert.isTrue(fs.existsSync(mark));
+        }),
+    );
+
+    it.effect.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
+      "falls back to moveTree on non-forced removal when /proc is unavailable on non-Windows",
+      () =>
+        Effect.gen(function* () {
+          const pathService = yield* Path.Path;
+          const fs = process.getBuiltinModule("node:fs");
+          const os = process.getBuiltinModule("node:os");
+          const root = yield* makeTmpDir("git-darwin-fallback-");
+          const worktreePath = pathService.join(root, "topic");
+          const adminDir = yield* makeTmpDir("git-darwin-admin-");
+          const mark = pathService.join(adminDir, REMOVAL_MARK);
+          yield* writeTextFile(worktreePath, ".git", `gitdir: ${adminDir}\n`);
+          yield* writeTextFile(worktreePath, "src/index.ts", "export const ok = true;\n");
+          yield* writeTextFile(adminDir, "HEAD", "saved\n");
+
+          const { existsSync, renameSync } = fs;
+          const existsSpy = vi.spyOn(fs, "existsSync").mockImplementation((target) => {
+            if (String(target) === "/proc/self/mountinfo") return false;
+            return existsSync(target);
+          });
+          const osSpy = vi.spyOn(os, "type").mockImplementation(() => "Darwin");
+          const moved: Array<{ readonly from: string; readonly to: string }> = [];
+          const renameSpy = vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
+            moved.push({ from: String(from), to: String(to) });
+            return renameSync(from, to);
+          });
+          const rmdirSpy = vi.spyOn(fs, "rmdirSync");
+          yield* Effect.addFinalizer(() =>
+            Effect.sync(() => {
+              existsSpy.mockRestore();
+              osSpy.mockRestore();
+              renameSpy.mockRestore();
+              rmdirSpy.mockRestore();
+            }),
+          );
+
+          removeWorktreeContents(worktreePath, mark, process.pid, readHeadState(adminDir));
+          // Must move entries individually and remove the original directory with rmdirSync.
+          assert.isFalse(moved.some((entry) => entry.from === worktreePath));
+          assert.isTrue(rmdirSpy.mock.calls.some(([target]) => String(target) === worktreePath));
+          assert.isFalse(fs.existsSync(worktreePath));
+          assert.isFalse(fs.existsSync(mark));
+
+          // Forced removal on simulated macOS still uses a single whole-directory rename.
+          moved.length = 0;
+          rmdirSpy.mockClear();
+          const forcedPath = pathService.join(root, "forced-topic");
+          const forcedAdminDir = yield* makeTmpDir("git-darwin-forced-admin-");
+          const forcedMark = pathService.join(forcedAdminDir, REMOVAL_MARK);
+          yield* writeTextFile(forcedPath, ".git", `gitdir: ${forcedAdminDir}\n`);
+          yield* writeTextFile(forcedPath, "src/index.ts", "export const ok = true;\n");
+          yield* writeTextFile(forcedAdminDir, "HEAD", "saved\n");
+          removeWorktreeContents(
+            forcedPath,
+            forcedMark,
+            process.pid,
+            readHeadState(forcedAdminDir),
+            true,
+          );
+          assert.isTrue(moved.some((entry) => entry.from === forcedPath));
+          assert.isFalse(fs.existsSync(forcedPath));
+        }),
+    );
+
     it.effect("matches stopped-removal asides case-insensitively on Windows", () =>
       Effect.gen(function* () {
         const pathService = yield* Path.Path;

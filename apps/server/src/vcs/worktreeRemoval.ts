@@ -276,6 +276,39 @@ const findStoppedRemovalInCommonDir = Effect.fn("WorktreeRemoval.findStoppedRemo
   },
 );
 
+const isSameAdminDir = Effect.fnUntraced(function* (
+  checkoutPath: string,
+  adminDir: string,
+  normalize: (target: string) => string,
+) {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const currentAdmin = Option.getOrNull(yield* linkedAdminDir(checkoutPath));
+  if (currentAdmin === null) return false;
+  return yield* Effect.all([fileSystem.realPath(currentAdmin), fileSystem.realPath(adminDir)]).pipe(
+    Effect.map(([a, b]) => normalize(a) === normalize(b)),
+    Effect.orElseSucceed(() => false),
+  );
+});
+
+const gitdirMatchesRealRoot = Effect.fnUntraced(function* (
+  adminDir: string,
+  realRoot: string,
+  normalize: (target: string) => string,
+) {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const gitdir = yield* fileSystem
+    .readFileString(path.join(adminDir, "gitdir"))
+    .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(null)));
+  if (gitdir === null) return true;
+  const backlink = path.resolve(adminDir, gitdir.trim());
+  if (path.basename(backlink) !== ".git") return false;
+  const backlinkRoot = yield* fileSystem
+    .realPath(path.dirname(backlink))
+    .pipe(Effect.orElseSucceed(() => null));
+  return backlinkRoot !== null && normalize(backlinkRoot) === normalize(realRoot);
+});
+
 /**
  * Puts back the files of a removal that was killed while it moved them (see
  * `worktreeContentsWorker.ts`). Hold the worktree's workspace lease: a running removal has the
@@ -300,17 +333,65 @@ export const undoStoppedRemoval = Effect.fn("WorktreeRemoval.undoStoppedRemoval"
   const rootStat = yield* fileSystem
     .lstat(targetPath)
     .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(null)));
-  const root = yield* canonicalSiblingPath(targetPath);
+  let root = yield* canonicalSiblingPath(targetPath);
+  let effectiveRootStat = rootStat;
   const canonicalAside = path.isAbsolute(aside) ? yield* canonicalSiblingPath(aside) : null;
+  let matchesAside =
+    canonicalAside !== null && isRemovalAsideFor(path, canonicalAside, root, normalize);
+  if (rootStat?.type === "SymbolicLink" && canonicalAside !== null && !matchesAside) {
+    // Follow a symlink alias only when its real directory belongs to this adminDir and owns aside.
+    const realTarget = yield* fileSystem
+      .realPath(targetPath)
+      .pipe(Effect.orElseSucceed(() => null));
+    if (realTarget !== null && isRemovalAsideFor(path, canonicalAside, realTarget, normalize)) {
+      const realTargetStat = yield* fileSystem
+        .lstat(realTarget)
+        .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(null)));
+      if (
+        realTargetStat?.type === "Directory" &&
+        (yield* isSameAdminDir(realTarget, adminDir, normalize)) &&
+        (yield* gitdirMatchesRealRoot(adminDir, realTarget, normalize))
+      ) {
+        root = realTarget;
+        effectiveRootStat = realTargetStat;
+        matchesAside = true;
+      }
+    }
+  }
   const asideStat =
-    canonicalAside !== null && isRemovalAsideFor(path, canonicalAside, root, normalize)
+    canonicalAside !== null && matchesAside
       ? yield* fileSystem
           .lstat(canonicalAside)
           .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(null)))
       : null;
+  if (canonicalAside !== null && !matchesAside) {
+    const existingAside = yield* fileSystem.lstat(canonicalAside).pipe(
+      Effect.as(true),
+      Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(false)),
+      Effect.orElseSucceed(() => true),
+    );
+    if (existingAside) {
+      return yield* PlatformError.systemError({
+        _tag: "AlreadyExists",
+        module: "FileSystem",
+        method: "rename",
+        pathOrDescriptor: canonicalAside,
+        description: `removal aside '${canonicalAside}' does not match '${root}'`,
+      });
+    }
+  }
+  if (canonicalAside !== null && asideStat !== null && asideStat.type !== "Directory") {
+    return yield* PlatformError.systemError({
+      _tag: "AlreadyExists",
+      module: "FileSystem",
+      method: "rename",
+      pathOrDescriptor: canonicalAside,
+      description: `removal aside '${canonicalAside}' is not a directory`,
+    });
+  }
   // A mark cut short while it was written names no such folder, and nothing had moved yet.
   if (canonicalAside !== null && asideStat?.type === "Directory") {
-    if (rootStat !== null && rootStat.type !== "Directory") {
+    if (effectiveRootStat !== null && effectiveRootStat.type !== "Directory") {
       return yield* PlatformError.systemError({
         _tag: "AlreadyExists",
         module: "FileSystem",
@@ -319,38 +400,26 @@ export const undoStoppedRemoval = Effect.fn("WorktreeRemoval.undoStoppedRemoval"
         description: `another repository or worktree exists at '${root}'`,
       });
     }
-    if (rootStat !== null) {
+    if (effectiveRootStat !== null) {
       const hasGitEntry = yield* fileSystem.lstat(path.join(root, ".git")).pipe(
         Effect.as(true),
         Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(false)),
       );
-      if (hasGitEntry) {
-        const currentAdmin = Option.getOrNull(yield* linkedAdminDir(root));
-        const sameAdmin =
-          currentAdmin !== null &&
-          (yield* Effect.all([
-            fileSystem.realPath(currentAdmin),
-            fileSystem.realPath(adminDir),
-          ]).pipe(
-            Effect.map(([a, b]) => normalize(a) === normalize(b)),
-            Effect.orElseSucceed(() => false),
-          ));
-        if (!sameAdmin) {
-          return yield* PlatformError.systemError({
-            _tag: "AlreadyExists",
-            module: "FileSystem",
-            method: "rename",
-            pathOrDescriptor: root,
-            description: `another repository or worktree exists at '${root}'`,
-          });
-        }
+      if (hasGitEntry && !(yield* isSameAdminDir(root, adminDir, normalize))) {
+        return yield* PlatformError.systemError({
+          _tag: "AlreadyExists",
+          module: "FileSystem",
+          method: "rename",
+          pathOrDescriptor: root,
+          description: `another repository or worktree exists at '${root}'`,
+        });
       }
     }
     yield* Effect.logWarning("undoing a stopped worktree removal", {
       worktreePath,
       aside: canonicalAside,
     });
-    if (rootStat === null) yield* fileSystem.rename(canonicalAside, root);
+    if (effectiveRootStat === null) yield* fileSystem.rename(canonicalAside, root);
     else if (!(yield* putBack(canonicalAside, root)))
       yield* Effect.logWarning("kept files a stopped worktree removal moved and that exist again", {
         worktreePath,

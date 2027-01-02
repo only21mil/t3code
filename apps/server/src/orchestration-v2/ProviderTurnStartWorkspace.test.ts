@@ -15,6 +15,7 @@ import { symlinksSupported } from "@t3tools/shared/testing/symlinks";
 import * as ServerConfig from "../config.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
+import { scratchFolderRoot } from "../project/ManagedProjectFolders.ts";
 import * as ProjectEnrichmentService from "../project/ProjectEnrichmentService.ts";
 import * as ProjectFaviconResolver from "../project/ProjectFaviconResolver.ts";
 import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
@@ -738,6 +739,90 @@ it.effect.skipIf(!symlinksSupported)(
       assert.isTrue(yield* fs.exists(path.join(aside, ".env")));
       assert.isTrue(yield* fs.exists(path.join(adminDir, "t3-removing")));
     }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect.skipIf(!symlinksSupported)(
+  "recovers a stopped removal of a task-folder worktree with a broken leftover symlink and rejects a regular file",
+  () =>
+    Effect.gen(function* () {
+      const { fs, path, baseDir, workspaceRoot, worktreePath, git, restore, thread } =
+        yield* fixture;
+      const store = yield* TaskFolderStore.TaskFolderStore;
+      yield* git(workspaceRoot, ["worktree", "add", "-b", thread.branch, worktreePath]);
+      const adminDir = yield* git(worktreePath, ["rev-parse", "--absolute-git-dir"]);
+      yield* fs.writeFileString(path.join(worktreePath, ".env"), "SECRET=1\n");
+      const aside = `${worktreePath}.removing-abc123`;
+      yield* fs.writeFileString(path.join(adminDir, "t3-removing"), aside);
+      yield* fs.rename(worktreePath, aside);
+      yield* store.put({
+        root: worktreePath,
+        projectId: thread.projectId,
+        projectRoot: workspaceRoot,
+        anchor: workspaceRoot,
+        projectPath: worktreePath,
+        projectIsWorktree: true,
+        repositories: [],
+      });
+
+      // (a) Broken node_modules symlink makes isOnlyLeftoverEntries fail with NotFound.
+      yield* fs.makeDirectory(worktreePath, { recursive: true });
+      yield* fs.symlink(
+        path.join(baseDir, "missing-target"),
+        path.join(worktreePath, "node_modules"),
+      );
+      yield* restore.restore(thread);
+      assert.isTrue(yield* fs.exists(path.join(worktreePath, ".git")));
+      assert.equal(yield* fs.readFileString(path.join(worktreePath, ".env")), "SECRET=1\n");
+      assert.isFalse(yield* fs.exists(aside));
+      assert.isFalse(yield* fs.exists(path.join(adminDir, "t3-removing")));
+
+      // (b) Regular file at projectPath makes exists(.git) fail with BadResource/ENOTDIR.
+      yield* fs.writeFileString(path.join(adminDir, "t3-removing"), aside);
+      yield* fs.rename(worktreePath, aside);
+      yield* fs.writeFileString(worktreePath, "occupied-by-file\n");
+      const error = yield* Effect.flip(restore.restore(thread));
+      assert.equal(error._tag, "WorktreeRecreateError");
+      if (error._tag === "WorktreeRecreateError") {
+        assert.equal(error.keptFolder, worktreePath);
+        assert.equal(error.hasFiles, true);
+      }
+      assert.equal(yield* fs.readFileString(worktreePath), "occupied-by-file\n");
+      assert.isTrue(yield* fs.exists(path.join(aside, ".env")));
+      assert.isTrue(yield* fs.exists(path.join(adminDir, "t3-removing")));
+    }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("reads settings once and skips symlink lstat on a normal scratch-folder turn", () =>
+  Effect.gen(function* () {
+    const { fs, path, baseDir, thread } = yield* fixture;
+    const scratchRoot = scratchFolderRoot(baseDir, path);
+    const scratchPath = path.join(scratchRoot, "scratch-thread");
+    yield* fs.makeDirectory(scratchPath, { recursive: true });
+    const baseSettings = yield* ServerSettings.ServerSettingsService;
+    let getSettingsCalls = 0;
+    const countingSettings = ServerSettings.ServerSettingsService.of({
+      ...baseSettings,
+      getSettings: baseSettings.getSettings.pipe(
+        Effect.tap(() => Effect.sync(() => getSettingsCalls++)),
+      ),
+    });
+    const resolvedScratch = path.resolve(scratchPath);
+    let lstatCalls = 0;
+    const countingFs: FileSystem.FileSystem = {
+      ...fs,
+      lstat: (target) => {
+        if (path.resolve(target) === resolvedScratch) lstatCalls++;
+        return fs.lstat(target);
+      },
+    };
+    const restore = yield* WorktreeRestore.makeRestoreMissingWorktree(() => Effect.void).pipe(
+      Effect.provideService(ServerSettings.ServerSettingsService, countingSettings),
+      Effect.provideService(FileSystem.FileSystem, countingFs),
+    );
+    yield* restore({ ...thread, worktreePath: scratchPath, branch: null });
+    assert.equal(getSettingsCalls, 1);
+    assert.equal(lstatCalls, 0);
+  }).pipe(Effect.provide(layerTest)),
 );
 
 it.effect("leaves setup pending when a task folder's own folder is recreated", () =>
