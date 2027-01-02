@@ -235,15 +235,21 @@ final class T3TunnelWebView: ExpoView, WKNavigationDelegate {
   private func reportError(_ error: Error) {
     let error = error as NSError
     if error.domain == NSURLErrorDomain && error.code == NSURLErrorCancelled { return }
-    let failingUrl = (error.userInfo[NSURLErrorFailingURLStringErrorKey] as? String)
-      .flatMap(URL.init(string:)).map(T3Loopback.shown)?.absoluteString
+    let failing = (error.userInfo[NSURLErrorFailingURLStringErrorKey] as? String)
+      .flatMap(URL.init(string:))
+    let failingUrl = failing.map(T3Loopback.shown)?.absoluteString
+    let failingPort = (failing ?? failedUrl ?? webView?.url ?? requestedUrl)
+      .flatMap(T3Loopback.tunnelPort)
     onLoadError([
       "code": error.code,
       "description": error.localizedDescription,
       "url": failingUrl ?? "",
       "debug": "\(error.domain) \(error.code), port \(proxyPort.map(String.init) ?? "none"), " + T3TunnelDiagnostics.shared.summary,
-      "cause": environmentId
-        .flatMap { T3EnvironmentProxy.forEnvironment($0).lastFailure?.rawValue } ?? "",
+      "cause": environmentId.flatMap { envId in
+        failingPort.flatMap {
+          T3EnvironmentProxy.forEnvironment(envId).lastFailure(forPort: $0)?.rawValue
+        }
+      } ?? "",
     ])
   }
 }
@@ -339,7 +345,9 @@ private final class T3EnvironmentProxy {
     )
   }
 
-  var lastFailure: T3TunnelFailure? { listener?.lastFailure }
+  func lastFailure(forPort port: UInt16) -> T3TunnelFailure? {
+    listener?.lastFailure(forPort: port)
+  }
 
   private func ready(_ port: UInt16) {
     self.port = port
@@ -376,6 +384,18 @@ enum T3Loopback {
   static func shown(_ url: URL) -> URL {
     guard url.host(percentEncoded: false)?.lowercased() == standInHost else { return url }
     return replacingHost(url, with: "localhost")
+  }
+
+  static func tunnelPort(_ url: URL) -> UInt16? {
+    guard let host = url.host(percentEncoded: false)?.lowercased(),
+      host == standInHost || isLoopbackHost(host)
+    else { return nil }
+    if let port = url.port { return UInt16(exactly: port) }
+    switch url.scheme?.lowercased() {
+    case "https", "wss": return 443
+    case "http", "ws": return 80
+    default: return nil
+    }
   }
 
   private static func replacingHost(_ url: URL, with host: String) -> URL {
