@@ -118,7 +118,8 @@ function singlePatchPath(input: Record<string, unknown>) {
   if (!patch || /^\*\*\* Move to:/m.test(patch)) return undefined;
   const [first, second] = patch.matchAll(/^\*\*\* (?:Update|Add|Delete) File:(.*)/gm);
   if (second) return undefined;
-  return first?.[1]?.trim() || undefined;
+  const path = first?.[1]?.replace(/^ /, "");
+  return path && path.trim().length > 0 ? path : undefined;
 }
 
 function openCodeFileOperation(status: string | undefined) {

@@ -95,6 +95,11 @@ describe("openCodeToolTurnItem", () => {
 
   it.each([
     ["running", "patch", "*** Update File: src/my file.ts\r\n@@\r\n-old\r\n+new", "src/my file.ts"],
+    ["running", "apply_patch", "*** Update File: trailing.ts \n@@\n-a\n+b", "trailing.ts "],
+    ["failed", "patch", "*** Update File: trailing.ts \r\n@@\r\n-a\r\n+b", "trailing.ts "],
+    ["running", "apply_patch", "*** Update File:  leading.ts ", " leading.ts "],
+    ["running", "apply_patch", "*** Update File:nospace.ts ", "nospace.ts "],
+    ["running", "apply_patch", "*** Update File:   ", "apply_patch"],
     ["failed", "patch", "*** Add File: new.ts\n+new", "new.ts"],
     ["running", "apply_patch", "*** Delete File: old.ts", "old.ts"],
     ["running", "patch", "*** Delete File: a.ts\n*** Add File: b.ts\n+new", "patch"],
@@ -339,5 +344,22 @@ describe("openCodeToolTurnItem", () => {
         completedMetadata: undefined,
       }),
     ).toMatchObject({ results: [{ fileName: " src " }] });
+    expect(
+      decodeTurnItem(
+        encodeTurnItem(
+          openCodeToolTurnItem(
+            { ...base, status: "running" },
+            {
+              name: "apply_patch",
+              input: {
+                patchText: "*** Begin Patch\n*** Update File: trailing.ts \n*** End Patch\n",
+              },
+              output: undefined,
+              completedMetadata: undefined,
+            },
+          ),
+        ),
+      ),
+    ).toMatchObject({ fileName: "trailing.ts " });
   });
 });
