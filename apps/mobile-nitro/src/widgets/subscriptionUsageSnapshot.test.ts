@@ -73,6 +73,98 @@ describe("subscriptionUsageSnapshot", () => {
     expect(JSON.stringify(snapshot)).not.toContain("alice@example.com");
   });
 
+  it("reformats reset labels after the system time zone changes", () => {
+    const previous = process.env.TZ;
+    const originalZone = previous ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
+    const checkedAt = "2026-12-01T10:00:00.000Z";
+    const snapshotFor = (resetsAt: string, at = checkedAt) =>
+      buildSubscriptionUsageSnapshot(
+        new Map([
+          [
+            "env-1",
+            presentation({
+              driver: "claudeAgent",
+              checkedAt: at,
+              remainingUsedPercent: 30,
+              resetsAt,
+              email: "alice@example.com",
+            }),
+          ],
+        ]) as never,
+        "t3nitro://settings/usage?tab=limits",
+      ).providers[0]!.windows[0]!;
+    const expectedResetTime = (iso: string, timeZone: string) =>
+      new Intl.DateTimeFormat(undefined, {
+        month: "short",
+        day: "numeric",
+        hour: "numeric",
+        minute: "2-digit",
+        timeZone,
+      }).format(Date.parse(iso));
+    const expectedTime = (iso: string, timeZone: string) =>
+      new Intl.DateTimeFormat(undefined, {
+        hour: "numeric",
+        minute: "2-digit",
+        timeZone,
+      }).format(Date.parse(iso));
+    const expectedWeekdayTime = (iso: string, timeZone: string) =>
+      new Intl.DateTimeFormat(undefined, {
+        weekday: "short",
+        hour: "numeric",
+        minute: "2-digit",
+        timeZone,
+      }).format(Date.parse(iso));
+    const expectedMonthDay = (iso: string, timeZone: string) =>
+      new Intl.DateTimeFormat(undefined, {
+        month: "short",
+        day: "numeric",
+        timeZone,
+      }).format(Date.parse(iso));
+    const sameDayReset = "2026-12-01T15:00:00.000Z";
+    const weekdayReset = "2026-12-03T15:00:00.000Z";
+    const monthDayReset = "2026-12-20T06:30:00.000Z";
+    const boundaryCheckedAt = "2026-12-01T05:00:00.000Z";
+    const boundaryReset = "2026-12-01T07:00:00.000Z";
+    try {
+      process.env.TZ = "America/Chicago";
+      expect(snapshotFor(sameDayReset).reset).toBe(
+        `Next reset ${expectedResetTime(sameDayReset, "America/Chicago")}`,
+      );
+      expect(snapshotFor(sameDayReset).accounts?.[0]?.reset).toBe(
+        expectedTime(sameDayReset, "America/Chicago"),
+      );
+      expect(snapshotFor(weekdayReset).accounts?.[0]?.reset).toBe(
+        expectedWeekdayTime(weekdayReset, "America/Chicago"),
+      );
+      expect(snapshotFor(monthDayReset).accounts?.[0]?.reset).toBe(
+        expectedMonthDay(monthDayReset, "America/Chicago"),
+      );
+      expect(snapshotFor(boundaryReset, boundaryCheckedAt).accounts?.[0]?.reset).toBe(
+        expectedWeekdayTime(boundaryReset, "America/Chicago"),
+      );
+
+      process.env.TZ = "America/Los_Angeles";
+      expect(snapshotFor(sameDayReset).reset).toBe(
+        `Next reset ${expectedResetTime(sameDayReset, "America/Los_Angeles")}`,
+      );
+      expect(snapshotFor(sameDayReset).accounts?.[0]?.reset).toBe(
+        expectedTime(sameDayReset, "America/Los_Angeles"),
+      );
+      expect(snapshotFor(weekdayReset).accounts?.[0]?.reset).toBe(
+        expectedWeekdayTime(weekdayReset, "America/Los_Angeles"),
+      );
+      expect(snapshotFor(monthDayReset).accounts?.[0]?.reset).toBe(
+        expectedMonthDay(monthDayReset, "America/Los_Angeles"),
+      );
+      expect(snapshotFor(boundaryReset, boundaryCheckedAt).accounts?.[0]?.reset).toBe(
+        expectedTime(boundaryReset, "America/Los_Angeles"),
+      );
+    } finally {
+      process.env.TZ = originalZone;
+      if (previous === undefined) delete process.env.TZ;
+    }
+  });
+
   it("throttles refreshes per environment by WIDGET_REFRESH_INTERVAL", async () => {
     const refresh = vi.fn(async (_id: string) => undefined);
     const run = createWidgetRefresher(refresh);

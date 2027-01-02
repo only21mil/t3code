@@ -106,32 +106,37 @@ function accountName(account: LimitAccount, resolve: MessageResolver): string {
 }
 
 // toLocaleString builds a new ICU NSDateFormatter per call, which costs milliseconds on Hermes.
-let timeFormatter: Intl.DateTimeFormat | undefined;
-let weekdayTimeFormatter: Intl.DateTimeFormat | undefined;
-let monthDayFormatter: Intl.DateTimeFormat | undefined;
-let resetTimeFormatter: Intl.DateTimeFormat | undefined;
+// Formatters pin their zone, and Hermes keeps Date's cold-start offset (react/react-native#59131).
+let cachedZone: string | undefined;
+const formatters = new Map<string, Intl.DateTimeFormat>();
+
+function getFormatter(key: string, options: Intl.DateTimeFormatOptions): Intl.DateTimeFormat {
+  const { timeZone } = new Intl.DateTimeFormat().resolvedOptions();
+  if (timeZone !== cachedZone) {
+    cachedZone = timeZone;
+    formatters.clear();
+  }
+  let formatter = formatters.get(key);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat(undefined, { ...options, timeZone });
+    formatters.set(key, formatter);
+  }
+  return formatter;
+}
 
 function clockLabel(at: number, from: number): string {
-  const atDate = new Date(at);
-  const fromDate = new Date(from);
-  if (
-    atDate.getFullYear() === fromDate.getFullYear() &&
-    atDate.getMonth() === fromDate.getMonth() &&
-    atDate.getDate() === fromDate.getDate()
-  ) {
-    timeFormatter ??= new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
-    return timeFormatter.format(atDate);
+  const day = getFormatter("day", { year: "numeric", month: "numeric", day: "numeric" });
+  if (day.format(at) === day.format(from)) {
+    return getFormatter("time", { hour: "numeric", minute: "2-digit" }).format(at);
   }
   if (at - from < 6 * 86_400_000) {
-    weekdayTimeFormatter ??= new Intl.DateTimeFormat(undefined, {
+    return getFormatter("weekdayTime", {
       weekday: "short",
       hour: "numeric",
       minute: "2-digit",
-    });
-    return weekdayTimeFormatter.format(atDate);
+    }).format(at);
   }
-  monthDayFormatter ??= new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
-  return monthDayFormatter.format(atDate);
+  return getFormatter("monthDay", { month: "short", day: "numeric" }).format(at);
 }
 
 function widgetAccounts(window: LimitPoolWindow, resolve: MessageResolver): WidgetLimitAccount[] {
@@ -174,15 +179,13 @@ function widgetAccounts(window: LimitPoolWindow, resolve: MessageResolver): Widg
 const isUpcoming = (reset: LimitPoolWindow["resets"][number]) =>
   reset.at > Date.parse(reset.member.account.limits.checkedAt);
 
-const resetTime = (at: number) => {
-  resetTimeFormatter ??= new Intl.DateTimeFormat(undefined, {
+const resetTime = (at: number) =>
+  getFormatter("resetTime", {
     month: "short",
     day: "numeric",
     hour: "numeric",
     minute: "2-digit",
-  });
-  return resetTimeFormatter.format(new Date(at));
-};
+  }).format(at);
 
 function subscriptionUsageText(
   resolve: MessageResolver,
