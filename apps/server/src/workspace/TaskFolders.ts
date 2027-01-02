@@ -2169,11 +2169,15 @@ const make = Effect.gen(function* () {
         Effect.provideService(Path.Path, path),
         Effect.mapError(restoreFailed),
       );
-    let projectPresent = yield* exists(taskFolder.projectPath);
-    if (taskFolder.projectIsWorktree && !projectPresent) {
-      if (yield* recoverStopped(taskFolder.projectPath)) {
+    let projectPresent: boolean;
+    if (taskFolder.projectIsWorktree) {
+      projectPresent = yield* exists(path.join(taskFolder.projectPath, ".git"));
+      if (!projectPresent) {
+        yield* recoverStopped(taskFolder.projectPath);
         projectPresent = yield* exists(taskFolder.projectPath);
       }
+    } else {
+      projectPresent = yield* exists(taskFolder.projectPath);
     }
     const initialUnlinked = yield* Effect.filter(taskFolder.repositories, (repository) =>
       linkedGitDir(repository).pipe(Effect.map((gitDir) => gitDir === null)),
