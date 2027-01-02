@@ -88,4 +88,88 @@ describe("closedViewStore", () => {
     expect(saved).not.toContain("private.example");
     expect(saved).not.toContain("Private page");
   });
+
+  it("normalizes and deduplicates saved pull request IDs across repository casing", async () => {
+    const upperId = "pull-request:project-a:github.com:PingDotGG%2FT3Code:4909";
+    const lowerId = "pull-request:project-a:github.com:pingdotgg%2Ft3code:4909";
+    const filler = Array.from({ length: 19 }, (_, index): ClosedViewEntry => ({
+      id: `file-${index}`,
+      kind: "panel-tab",
+      threadRef: refA,
+      surface: {
+        kind: "file",
+        id: `file:src/file-${index}.ts`,
+        relativePath: `src/file-${index}.ts`,
+        revealLine: null,
+        revealRequestId: index,
+      },
+    }));
+
+    const { storage, name } = useClosedViewStore.persist.getOptions();
+    await storage!.setItem(name!, {
+      version: 3,
+      state: {
+        entries: [
+          {
+            id: "pr-mixed",
+            kind: "panel-tab",
+            threadRef: refA,
+            surface: {
+              id: upperId,
+              kind: "pull-request",
+              projectId: "project-a",
+              host: "GitHub.com",
+              repository: "PingDotGG/T3Code",
+              number: 4909,
+            },
+          },
+          {
+            id: "pr-lower-older",
+            kind: "panel-tab",
+            threadRef: refA,
+            surface: {
+              id: lowerId,
+              kind: "pull-request",
+              projectId: "project-a",
+              host: "github.com",
+              repository: "pingdotgg/t3code",
+              number: 4909,
+            },
+          },
+          ...filler,
+        ],
+      },
+    });
+    await useClosedViewStore.persist.rehydrate();
+
+    const migrated = useClosedViewStore.getState().entries;
+    expect(migrated).toHaveLength(20);
+    expect(migrated[0]).toMatchObject({
+      id: "pr-mixed",
+      surface: {
+        id: lowerId,
+        host: "github.com",
+        repository: "PingDotGG/T3Code",
+        number: 4909,
+      },
+    });
+    expect(migrated.at(-1)?.id).toBe("file-18");
+
+    const reopenedId = useClosedViewStore.getState().remember({
+      kind: "panel-tab",
+      threadRef: refA,
+      surface: {
+        id: lowerId,
+        kind: "pull-request",
+        projectId: "project-a",
+        host: "github.com",
+        repository: "pingdotgg/t3code",
+        number: 4909,
+      },
+    });
+    const afterClose = useClosedViewStore.getState().entries;
+    expect(afterClose).toHaveLength(20);
+    expect(afterClose[0]?.id).toBe(reopenedId);
+    expect(afterClose.at(-1)?.id).toBe("file-18");
+  });
 });

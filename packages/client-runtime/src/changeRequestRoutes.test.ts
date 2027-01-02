@@ -39,4 +39,31 @@ describe("sameChangeRequestRoute", () => {
     ).toBe(false);
     expect(sameChangeRequestRoute("Issue", issue, { ...issue, tracker: "gitlab" })).toBe(false);
   });
+
+  it("ignores repository and host casing for pull requests while keeping other boundaries", () => {
+    const mixed = {
+      ...pullRequest,
+      host: "GitHub.com",
+      repository: "Acme/App",
+    };
+    const lower = {
+      ...pullRequest,
+      host: "github.com",
+      repository: "acme/app",
+    };
+    expect(sameChangeRequestRoute("PullRequest", mixed, lower)).toBe(true);
+    expect(sameChangeRequestRoute("PullRequest", mixed, { ...lower, environmentId: "env-2" })).toBe(
+      false,
+    );
+    expect(sameChangeRequestRoute("PullRequest", mixed, { ...lower, projectId: "project-b" })).toBe(
+      false,
+    );
+    expect(
+      sameChangeRequestRoute("PullRequest", mixed, { ...lower, host: "ghe.example.com" }),
+    ).toBe(false);
+    expect(
+      sameChangeRequestRoute("PullRequest", mixed, { ...lower, repository: "acme/other" }),
+    ).toBe(false);
+    expect(sameChangeRequestRoute("PullRequest", mixed, { ...lower, number: 43 })).toBe(false);
+  });
 });

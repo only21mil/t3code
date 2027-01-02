@@ -120,6 +120,28 @@ describe("pushing a pull request", () => {
     expect(again.routes[2]?.params).toEqual(target);
   });
 
+  it("reuses the top pull request across repository and host casing", () => {
+    const shown = push(select(home(), threadA), pullRequest.name, {
+      ...pullRequest.params,
+      host: "GitHub.com",
+      repository: "Acme/App",
+    });
+    const lower = {
+      ...pullRequest.params,
+      host: "github.com",
+      repository: "acme/app",
+    };
+    const again = push(shown, pullRequest.name, lower);
+    expect(page(again)).toEqual({ names: ["Home", "Thread", "PullRequest"], index: 2 });
+    expect(again.routes[2]?.key).toBe(shown.routes[2]?.key);
+
+    const otherHost = push(again, pullRequest.name, { ...lower, host: "ghe.example.com" });
+    expect(page(otherHost)).toEqual({
+      names: ["Home", "Thread", "PullRequest", "PullRequest"],
+      index: 3,
+    });
+  });
+
   it("opens a new page over the one native Back is popping", () => {
     const shown = push(select(home(), threadA), pullRequest.name, pullRequest.params);
     setNativelyPoppingWorkspaceRoute(shown.routes[2]?.key ?? null);

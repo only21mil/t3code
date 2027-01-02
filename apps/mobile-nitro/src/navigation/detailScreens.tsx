@@ -116,7 +116,7 @@ export function detailScreens(m: MessageResolver) {
         getId={({ params }) =>
           params.fromLinkedList
             ? undefined
-            : `${params.environmentId}:${params.projectId}:${params.host ?? ""}:${params.repository}:${params.number}`
+            : `${params.environmentId}:${params.projectId}:${(params.host ?? "").toLowerCase()}:${params.repository.toLowerCase()}:${params.number}`
         }
         options={({ route }) => ({ title: route.params.title })}
       />

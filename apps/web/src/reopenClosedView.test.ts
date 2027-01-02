@@ -167,4 +167,55 @@ describe("planNextReopen", () => {
     expect(plan.drop.map((e) => e.id)).toEqual(dropped);
     expect(plan.restore?.id ?? null).toBe(restored);
   });
+
+  it("drops a migrated mixed-case closed PR tab when that PR is already open", async () => {
+    const { storage, name } = useClosedViewStore.persist.getOptions();
+    await storage!.setItem(name!, {
+      version: 3,
+      state: {
+        entries: [
+          {
+            id: "pr-old",
+            kind: "panel-tab",
+            threadRef,
+            surface: {
+              id: "pull-request:project-a:github.com:PingDotGG%2FT3Code:4909",
+              kind: "pull-request",
+              projectId: "project-a",
+              host: "github.com",
+              repository: "PingDotGG/T3Code",
+              number: 4909,
+            },
+          },
+          {
+            id: "file-old",
+            kind: "panel-tab",
+            threadRef,
+            surface: {
+              id: "file:src/app.ts",
+              kind: "file",
+              relativePath: "src/app.ts",
+              revealLine: null,
+              revealRequestId: 1,
+            },
+          },
+        ],
+      },
+    });
+    await useClosedViewStore.persist.rehydrate();
+
+    useRightPanelStore.getState().openPullRequest(threadRef, {
+      projectId: "project-a",
+      host: "github.com",
+      repository: "pingdotgg/t3code",
+      number: 4909,
+    });
+    const panel = selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, threadRef);
+    const plan = planNextReopen(useClosedViewStore.getState().entries, () => ({
+      ...known,
+      panel,
+    }));
+    expect(plan.drop.map((e) => e.id)).toEqual(["pr-old"]);
+    expect(plan.restore?.id).toBe("file-old");
+  });
 });

@@ -10,7 +10,7 @@ import { createJSONStorage, persist } from "zustand/middleware";
 import { decodeLinkedThreadSurface } from "./linkedThreadSurface";
 import { createMemoryStorage, resolveStorage } from "./lib/storage";
 import { randomUUID } from "./lib/utils";
-import { decodeThreadSurface, type RightPanelSurface } from "./rightPanelStore";
+import { decodeThreadSurface, pullRequestSurface, type RightPanelSurface } from "./rightPanelStore";
 
 export type ClosedView =
   | {
@@ -129,6 +129,22 @@ const renamedSideChatTab = (entry: unknown): unknown => {
   return { ...view, surface: decodeThreadSurface(view.surface) };
 };
 
+const normalizedClosedView = (entry: ClosedViewEntry): ClosedViewEntry => {
+  if (entry.kind !== "panel-tab" || entry.surface.kind !== "pull-request") return entry;
+  const surface = pullRequestSurface(entry.surface);
+  return surface.id === entry.surface.id && surface.host === entry.surface.host
+    ? entry
+    : { ...entry, surface };
+};
+
+const uniqueClosedViews = (entries: ClosedViewEntry[]): ClosedViewEntry[] => {
+  const kept: ClosedViewEntry[] = [];
+  for (const entry of entries) {
+    if (!kept.some((existing) => sameTarget(existing, entry))) kept.push(entry);
+  }
+  return kept;
+};
+
 export const useClosedViewStore = create<ClosedViewStoreState>()(
   persist(
     (set) => ({
@@ -167,13 +183,19 @@ export const useClosedViewStore = create<ClosedViewStoreState>()(
           return createMemoryStorage();
         }
       }),
-      version: 3,
+      version: 4,
       migrate: (persisted) => {
         const entries = (persisted as Partial<Pick<ClosedViewStoreState, "entries">> | null)
           ?.entries;
         return {
           entries: Array.isArray(entries)
-            ? entries.map(renamedSideChatTab).filter(isClosedViewEntry).filter(isPersistentView)
+            ? uniqueClosedViews(
+                entries
+                  .map(renamedSideChatTab)
+                  .filter(isClosedViewEntry)
+                  .filter(isPersistentView)
+                  .map(normalizedClosedView),
+              )
             : [],
         };
       },
