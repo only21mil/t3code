@@ -88,12 +88,29 @@ describe("continueIssuePage", () => {
     );
     expect(next.nextCursors).toEqual({ "github.com acme/api": "c2", "linear.app ENG": "l1" });
     expect(next.errors).toEqual([failure]);
+    expect(next.moreFailed).toBe(true);
     const done = continueIssuePage(
       next,
       answer({}),
       issueCursorsForHost(next.nextCursors, "github.com"),
     );
     expect(done.nextCursors).toEqual({ "linear.app ENG": "l1" });
+    expect(done.moreFailed).toBe(true);
+
+    const linearRequestFailed = continueIssuePage(first, { failure: "offline" }, linear);
+    const afterGithub = continueIssuePage(
+      linearRequestFailed,
+      answer({ entries: [entry({ key: "2" })], nextCursors: { "github.com acme/api": "c2" } }),
+      github,
+    );
+    expect(afterGithub.moreFailures).toEqual({ "linear.app ENG": "offline" });
+    expect(afterGithub.moreFailure).toBe("offline");
+    expect(afterGithub.moreFailed).toBe(true);
+
+    const linearRecovered = continueIssuePage(afterGithub, answer({}), linear);
+    expect(linearRecovered.moreFailures).toEqual({});
+    expect(linearRecovered.moreFailure).toBeNull();
+    expect(linearRecovered.moreFailed).toBe(false);
   });
 });
 

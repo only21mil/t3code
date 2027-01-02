@@ -207,6 +207,9 @@ export function continueIssuePage(
   }
   const moreErrors = page.moreErrors.filter((more) => !more.asked.some((key) => key in asked));
   if (next.errors.length > 0) moreErrors.push({ asked: Object.keys(asked), errors: next.errors });
+  const moreFailures = Object.fromEntries(
+    Object.entries(page.moreFailures).filter(([key]) => !(key in asked)),
+  );
   return {
     list: page.list,
     answer: page.answer,
@@ -217,12 +220,10 @@ export function continueIssuePage(
       ...Object.fromEntries(Object.entries(page.nextCursors).filter(([key]) => !(key in asked))),
       ...next.nextCursors,
     },
-    moreFailure: null,
-    moreFailures: Object.fromEntries(
-      Object.entries(page.moreFailures).filter(([key]) => !(key in asked)),
-    ),
+    moreFailure: Object.values(moreFailures)[0] ?? null,
+    moreFailures,
     // A scope that failed keeps its cursor, so the page failed even though the request answered.
-    moreFailed: next.errors.length > 0,
+    moreFailed: moreErrors.length > 0 || Object.keys(moreFailures).length > 0,
     depth: {
       ...page.depth,
       ...Object.fromEntries(Object.keys(asked).map((key) => [key, (page.depth[key] ?? 0) + 1])),
