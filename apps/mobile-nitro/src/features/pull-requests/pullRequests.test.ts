@@ -29,7 +29,11 @@ import {
   withShownPullRequestStats,
 } from "./pullRequestList.ts";
 import type { PullRequestActionSubject } from "@t3tools/client-runtime/pull-request-actions";
-import { pullRequestReviewSummary, resolveMergeMethod } from "./pullRequestPresentation.ts";
+import {
+  pullRequestFilesCount,
+  pullRequestReviewSummary,
+  resolveMergeMethod,
+} from "./pullRequestPresentation.ts";
 
 const projectId = ProjectId.make("project");
 
@@ -358,5 +362,18 @@ describe("pull request merge method", () => {
     expect(resolveMergeMethod(detail, null, "rebase", "merge")).toBe("rebase");
     expect(resolveMergeMethod(detail, null, "squash", "rebase")).toBe("rebase");
     expect(resolveMergeMethod(detail, null, null, null)).toBe("merge");
+  });
+});
+
+describe("pullRequestFilesCount", () => {
+  it("reports total PR count while paging, '+' when total is unknown or tests are hidden, and exact count once loaded", () => {
+    expect(pullRequestFilesCount(30, 45, true, false)).toEqual({ count: 45, hasMore: false });
+    expect(pullRequestFilesCount(30, undefined, true, false)).toEqual({ count: 30, hasMore: true });
+    expect(pullRequestFilesCount(30, 0, true, false)).toEqual({ count: 30, hasMore: true });
+    expect(pullRequestFilesCount(24, 45, true, true)).toEqual({ count: 24, hasMore: true });
+    expect(pullRequestFilesCount(24, 45, false, true)).toEqual({ count: 24, hasMore: false });
+    expect(pullRequestFilesCount(0, 45, true, true)).toEqual({ count: 0, hasMore: true });
+    expect(pullRequestFilesCount(46, 45, true, false)).toEqual({ count: 46, hasMore: true });
+    expect(pullRequestFilesCount(1, 1, false, false)).toEqual({ count: 1, hasMore: false });
   });
 });

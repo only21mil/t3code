@@ -896,6 +896,7 @@
   "83af7104b683b346": "Repository root",
   "376c1a919cb09310": "Load more files",
   "49360e90b2c3fd8e": "Loading changed files",
+  "4b385e7de73cb88a": [["count", "plural", { "one": [["count"], "+ files"], "other": [["count"], "+ files"] }]],
   "a23040dd4c83ab42": [["count", "plural", { "one": [["count"], " viewed"], "other": [["count"], " viewed"] }]],
   "ba911d207550f59d": "test files hidden",
   "301b6a247f93d3b3": "Search authors",

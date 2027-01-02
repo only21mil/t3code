@@ -896,6 +896,7 @@
   "83af7104b683b346": "Raíz del repositorio",
   "376c1a919cb09310": "Cargar más archivos",
   "49360e90b2c3fd8e": "Cargando archivos modificados",
+  "4b385e7de73cb88a": [["count", "plural", { "one": [["count"], "+ archivos"], "other": [["count"], "+ archivos"] }]],
   "a23040dd4c83ab42": [["count", "plural", { "one": [["count"], " visto"], "other": [["count"], " vistos"] }]],
   "ba911d207550f59d": "archivos de prueba ocultos",
   "301b6a247f93d3b3": "Buscar autores",

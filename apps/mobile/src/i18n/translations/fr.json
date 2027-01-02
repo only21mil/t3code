@@ -896,6 +896,7 @@
   "83af7104b683b346": "Racine du dépôt",
   "376c1a919cb09310": "Charger plus de fichiers",
   "49360e90b2c3fd8e": "Chargement des fichiers modifiés",
+  "4b385e7de73cb88a": [["count", "plural", { "one": [["count"], "+ fichiers"], "other": [["count"], "+ fichiers"] }]],
   "a23040dd4c83ab42": [["count", "plural", { "one": [["count"], " consulté"], "other": [["count"], " consultés"] }]],
   "ba911d207550f59d": "fichiers de test masqués",
   "301b6a247f93d3b3": "Rechercher des auteurs",

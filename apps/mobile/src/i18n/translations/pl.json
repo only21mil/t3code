@@ -896,6 +896,7 @@
   "83af7104b683b346": "Katalog główny repozytorium",
   "376c1a919cb09310": "Wczytaj więcej plików",
   "49360e90b2c3fd8e": "Wczytywanie zmienionych plików",
+  "4b385e7de73cb88a": [["count", "plural", { "few": [["count"], "+ pliki"], "many": [["count"], "+ plików"], "one": [["count"], "+ plik"], "other": [["count"], "+ plików"] }]],
   "a23040dd4c83ab42": [["count", "plural", { "few": [["count"], " obejrzane"], "many": [["count"], " obejrzanych"], "one": [["count"], " obejrzany"], "other": [["count"], " obejrzanych"] }]],
   "ba911d207550f59d": "pliki testów ukryte",
   "301b6a247f93d3b3": "Szukaj autorów",

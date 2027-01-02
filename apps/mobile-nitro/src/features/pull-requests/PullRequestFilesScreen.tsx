@@ -29,6 +29,7 @@ import {
   usePullRequestFilesViewed,
   withoutTestFiles,
 } from "./pullRequestDiff.ts";
+import { pullRequestFilesCount } from "./pullRequestPresentation.ts";
 import { useSafeArea } from "../../ui/safeArea.ts";
 
 type Rows = {
@@ -268,10 +269,20 @@ export function PullRequestFilesScreen(props?: { readonly inspector?: PullReques
       return;
     }
     const viewedCount = parsed.files.filter((file) => viewed.isViewed(file.path)).length;
+    const filesCount = pullRequestFilesCount(
+      parsed.fileCount,
+      detail?.changedFiles,
+      diff.nextCursor !== null,
+      hideTests,
+    );
     const summary = [
-      m(
-        msg`${plural({ count: parsed.fileCount }, { one: part`${{ count: parsed.fileCount }} file`, other: part`${{ count: parsed.fileCount }} files` })}`,
-      ),
+      filesCount.hasMore
+        ? m(
+            msg`${plural({ count: filesCount.count }, { one: part`${{ count: filesCount.count }}+ files`, other: part`${{ count: filesCount.count }}+ files` })}`,
+          )
+        : m(
+            msg`${plural({ count: filesCount.count }, { one: part`${{ count: filesCount.count }} file`, other: part`${{ count: filesCount.count }} files` })}`,
+          ),
       `+${parsed.additions} −${parsed.deletions}`,
       viewed.supported
         ? m(
@@ -310,6 +321,7 @@ export function PullRequestFilesScreen(props?: { readonly inspector?: PullReques
     rows.replaceData(items);
   }, [
     parsed,
+    detail?.changedFiles,
     diff.error,
     diff.pending,
     diff.nextCursor,
