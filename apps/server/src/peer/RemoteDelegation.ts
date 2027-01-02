@@ -12,7 +12,6 @@ import { canonicalJsonDigest } from "@t3tools/contracts/canonicalDigest";
 import { repositoryGroupingKeyOf } from "@t3tools/contracts/environment";
 import {
   ORCHESTRATION_V2_BACKGROUND_WORK_RUNNING_CODE,
-  type OrchestrationV2LinkedThreadClaim,
   type OrchestrationV2RemoteTaskChild,
   type OrchestrationV2Subagent,
 } from "@t3tools/contracts/orchestrationV2";
@@ -35,10 +34,12 @@ import { type ProviderInstanceId, ProviderDriverKind } from "@t3tools/contracts/
 import * as Arr from "effect/Array";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
+import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Hex from "effect/encoding/Hex";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schedule from "effect/Schedule";
@@ -75,7 +76,6 @@ import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
 import { forkParked } from "../serverActivation.ts";
 import { holdsClaim } from "../orchestration-v2/captain.ts";
-import { OrchestratorDispatchError } from "../orchestration-v2/Orchestrator.ts";
 import * as CaptainClaims from "./CaptainClaims.ts";
 import * as PeerForwarding from "./PeerForwarding.ts";
 import {
@@ -228,6 +228,7 @@ const make = Effect.gen(function* () {
   const followRetry = yield* FollowRetrySchedule;
   const claimRecoveryRetry = yield* ClaimRecoveryRetrySchedule;
   const forwarding = yield* PeerForwarding.PeerForwarding;
+  const digest = yield* Digest.Digest;
   const links = yield* PeerLinks.PeerLinks;
   const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
   const threads = yield* ThreadManagement.ThreadManagementService;
@@ -855,6 +856,22 @@ const make = Effect.gen(function* () {
       ? captainClaims.lost(scope.thread.threadId, remote.claimId)
       : Effect.void;
 
+  /** Length-prefixed tuple encoding for unambiguous keys without JSON.stringify. */
+  const encodeTuple = (parts: ReadonlyArray<string | number>) =>
+    parts
+      .map((part) => {
+        const text = String(part);
+        return `${text.length}:${text}`;
+      })
+      .join(",");
+
+  /** Keeps remote stop request ids bounded and unambiguous over long thread or claim ids. */
+  const stopRequestId = (key: string, threadId: ThreadId) =>
+    digest.digest(Digest.sha256, new TextEncoder().encode(encodeTuple([key, threadId]))).pipe(
+      Effect.map((bytes) => `stop:${Hex.encode(bytes)}`),
+      Effect.orDie,
+    );
+
   /**
    * Stops the task's own thread there as its Stop button does: its running turn, queued
    * messages, pull request watches and delegated tasks. `key` names the stop (the follower
@@ -866,19 +883,22 @@ const make = Effect.gen(function* () {
     key: string,
     reason?: string,
   ) =>
-    forwarding
-      .interruptThread(
-        scope,
-        remote.environmentId,
-        {
-          threadId: remote.threadId,
-          stop: true,
-          ...(reason === undefined ? {} : { reason }),
-          clientRequestId: `${key}:${remote.threadId}`,
-        },
-        remote.claimId,
-      )
-      .pipe(Effect.flatMap(({ status }) => afterStop(scope, remote, status)));
+    stopRequestId(key, remote.threadId).pipe(
+      Effect.flatMap((clientRequestId) =>
+        forwarding.interruptThread(
+          scope,
+          remote.environmentId,
+          {
+            threadId: remote.threadId,
+            stop: true,
+            ...(reason === undefined ? {} : { reason }),
+            clientRequestId,
+          },
+          remote.claimId,
+        ),
+      ),
+      Effect.flatMap(({ status }) => afterStop(scope, remote, status)),
+    );
 
   /**
    * Stops the task there. A follow-up whose run there is still queued shares the thread with
@@ -909,19 +929,22 @@ const make = Effect.gen(function* () {
         ),
         Effect.flatMap((runScoped) =>
           runScoped
-            ? forwarding
-                .interruptThread(
-                  scope,
-                  remote.environmentId,
-                  {
-                    threadId: remote.threadId,
-                    runId,
-                    ...(reason === undefined ? {} : { reason }),
-                    clientRequestId: `${key}:${remote.threadId}`,
-                  },
-                  remote.claimId,
-                )
-                .pipe(Effect.flatMap(({ status }) => afterStop(scope, remote, status)))
+            ? stopRequestId(key, remote.threadId).pipe(
+                Effect.flatMap((clientRequestId) =>
+                  forwarding.interruptThread(
+                    scope,
+                    remote.environmentId,
+                    {
+                      threadId: remote.threadId,
+                      runId,
+                      ...(reason === undefined ? {} : { reason }),
+                      clientRequestId,
+                    },
+                    remote.claimId,
+                  ),
+                ),
+                Effect.flatMap(({ status }) => afterStop(scope, remote, status)),
+              )
             : stopThere(scope, remote, key, reason),
         ),
       );
@@ -1808,43 +1831,127 @@ const make = Effect.gen(function* () {
     Effect.ignore,
   );
 
-  const stopClaim = Effect.fn("RemoteDelegation.stopClaim")(function* (input: {
-    readonly parentThreadId: ThreadId;
-    readonly claim: OrchestrationV2LinkedThreadClaim;
-    readonly commandId: CommandId;
-    readonly reason?: string | undefined;
-  }) {
-    const { thread } = yield* threads.getThreadRecords(input.parentThreadId, []);
-    if (!holdsClaim(thread, input.claim.claimId)) return;
+  const isFinalClaimError = (environmentId: EnvironmentId, error: OrchestratorMcpFailure) =>
+    isFinal(error)
+      ? Effect.succeed(true)
+      : error.code === "invalid_request"
+        ? links.get(environmentId).pipe(
+            Effect.map(Option.isNone),
+            Effect.orElseSucceed(() => false),
+          )
+        : Effect.succeed(false);
+
+  const ackClaimStop = (captainThreadId: ThreadId, claimId: string, stopCount: number) =>
+    threads.dispatch({
+      type: "thread.linked-thread.stopped",
+      commandId: CommandId.make(
+        `command:linked-thread-stopped:${canonicalJsonDigest([captainThreadId, claimId, stopCount])}`,
+      ),
+      threadId: captainThreadId,
+      claimId,
+      stopCount,
+    });
+
+  const stopClaimOnce = Effect.fn("RemoteDelegation.stopClaimOnce")(function* (
+    captainThreadId: ThreadId,
+    claimId: string,
+  ) {
+    const { thread } = yield* threads.getThreadRecords(captainThreadId, []);
+    if (thread.deletedAt !== null || !holdsClaim(thread, claimId)) return true;
+    const claim = thread.linkedThreads?.find((candidate) => candidate.claimId === claimId);
+    if (claim === undefined || claim.stoppedThere !== false) return true;
+    const stopCount = claim.stopCount ?? 0;
     const remote: OrchestrationV2RemoteTaskChild = {
-      environmentId: input.claim.environmentId,
-      threadId: input.claim.threadId,
-      label: input.claim.label,
-      title: input.claim.title,
-      claimId: input.claim.claimId,
+      environmentId: claim.environmentId,
+      threadId: claim.threadId,
+      label: claim.label,
+      title: claim.title,
+      claimId: claim.claimId,
     };
     const scope = followScope(
-      { threadId: input.parentThreadId, providerInstanceId: thread.providerInstanceId },
+      { threadId: captainThreadId, providerInstanceId: thread.providerInstanceId },
       remote,
     );
-    yield* stopThere(
-      scope,
-      remote,
-      `${input.commandId}:claim:${input.claim.claimId}`,
-      input.reason,
-    ).pipe(
-      Effect.mapError(
-        (cause) =>
-          new OrchestratorDispatchError({
-            commandId: input.commandId,
-            commandType: "thread.stop",
-            cause,
-          }),
+    const key = encodeTuple(["claim", claim.claimId, stopCount]);
+    yield* stopThere(scope, remote, key, claim.stopReason?.slice(0, 2_000)).pipe(
+      Effect.catchIf(isModeRefusal, (error) =>
+        Effect.logWarning("A linked environment refused to stop a claimed thread", {
+          captainThreadId,
+          claimId,
+          reason: error.message,
+        }),
       ),
+      Effect.catchTags({
+        OrchestratorMcpFailure: (error) =>
+          isFinalClaimError(claim.environmentId, error).pipe(
+            Effect.flatMap((done) =>
+              done
+                ? Effect.logWarning("Unable to reach a claimed thread to stop it", {
+                    captainThreadId,
+                    claimId,
+                    reason: error.message,
+                  })
+                : Effect.fail(error),
+            ),
+          ),
+      }),
+    );
+    yield* ackClaimStop(captainThreadId, claimId, stopCount);
+    const { thread: after } = yield* threads.getThreadRecords(captainThreadId, []);
+    const updated = after.linkedThreads?.find((candidate) => candidate.claimId === claimId);
+    return (
+      after.deletedAt !== null ||
+      updated === undefined ||
+      !holdsClaim(after, claimId) ||
+      updated.stoppedThere !== false
     );
   });
 
-  yield* threads.setRemoteClaimStopper?.(stopClaim) ?? Effect.void;
+  const stoppingClaims = new Map<string, { again: boolean }>();
+
+  const stopClaimOne = (captainThreadId: ThreadId, claimId: string) =>
+    Effect.suspend(() => {
+      const mapKey = encodeTuple([captainThreadId, claimId]);
+      const running = stoppingClaims.get(mapKey);
+      if (running !== undefined) {
+        running.again = true;
+        return Effect.void;
+      }
+      const state = { again: false };
+      stoppingClaims.set(mapKey, state);
+      let defects = 0;
+      const noDefect = Effect.sync(() => {
+        defects = 0;
+      });
+      return stopClaimOnce(captainThreadId, claimId).pipe(
+        Effect.tap(noDefect),
+        Effect.repeat({ while: (done) => !done }),
+        Effect.tapError(() => noDefect),
+        Effect.tapDefect(() =>
+          Effect.sync(() => {
+            defects += 1;
+          }),
+        ),
+        failOnDefect,
+        Effect.retry({ schedule: followRetry, while: () => defects < FOLLOW_MAX_DEFECTS }),
+        Effect.ignoreCause({ log: true }),
+        Effect.repeat({
+          while: () => {
+            if (state.again) {
+              state.again = false;
+              return true;
+            }
+            stoppingClaims.delete(mapKey);
+            return false;
+          },
+        }),
+        Effect.ensuring(
+          Effect.sync(() => {
+            if (stoppingClaims.get(mapKey) === state) stoppingClaims.delete(mapKey);
+          }),
+        ),
+      );
+    });
 
   const start: RemoteDelegation["Service"]["start"] = () =>
     forkParked(
@@ -1853,16 +1960,39 @@ const make = Effect.gen(function* () {
         // A finished task's follower has ended, so a Stop here that owes its
         // thread there a stop starts it again. Started before the scan below;
         // a Stop that slips between the two stays owed for the next start.
-        yield* Stream.runForEach(threads.streamReactorEvents("lifecycle"), (event) =>
-          event.type === "subagent.updated" &&
-          (event.payload.remoteChild?.stoppedThere === false ||
-            // A takeover records the work it found under way without following it itself.
-            (event.payload.remoteChild?.claimId !== undefined && event.payload.result === null))
-            ? followOne(event.threadId, event.payload.id).pipe(Effect.forkIn(followers))
-            : Effect.void,
-        ).pipe(
+        yield* Stream.runForEach(threads.streamReactorEvents("lifecycle"), (event) => {
+          if (
+            event.type === "subagent.updated" &&
+            (event.payload.remoteChild?.stoppedThere === false ||
+              // A takeover records the work it found under way without following it itself.
+              (event.payload.remoteChild?.claimId !== undefined && event.payload.result === null))
+          ) {
+            return followOne(event.threadId, event.payload.id).pipe(Effect.forkIn(followers));
+          }
+          if (event.type === "thread.tags-updated" && event.payload.linkedThreads !== undefined) {
+            const owed = event.payload.linkedThreads.filter(
+              (claim) => claim.stoppedThere === false,
+            );
+            if (owed.length > 0) {
+              return Effect.forEach(
+                owed,
+                (claim) =>
+                  stopClaimOne(event.threadId, claim.claimId).pipe(Effect.forkIn(followers)),
+                { discard: true },
+              );
+            }
+          }
+          return Effect.void;
+        }).pipe(
           Effect.ignoreCause({ log: true }),
           Effect.forkIn(followers, { startImmediately: true }),
+        );
+        const owedClaims = yield* projections.getLinkedClaimsOwingStop;
+        yield* Effect.forEach(
+          owedClaims,
+          ({ captainThreadId, claimId }) =>
+            stopClaimOne(captainThreadId, claimId).pipe(Effect.forkIn(followers)),
+          { discard: true },
         );
         const open = yield* projections.getOpenRemoteDelegatedTasks;
         yield* Effect.forEach(

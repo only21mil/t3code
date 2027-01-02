@@ -1226,6 +1226,11 @@ export interface ProjectionStoreV2Shape {
     ReadonlyArray<{ readonly parentThreadId: ThreadId; readonly taskId: NodeId }>,
     ProjectionStoreV2Error
   >;
+  /** Claimed remote threads on undeleted captains whose latest stop has not yet reached them. */
+  readonly getLinkedClaimsOwingStop: Effect.Effect<
+    ReadonlyArray<{ readonly captainThreadId: ThreadId; readonly claimId: string }>,
+    ProjectionStoreV2Error
+  >;
   /** Undeleted threads, archived ones included, whose `delegatedFrom` names this environment. */
   readonly listThreadsDelegatedFrom: (
     environmentId: EnvironmentId,
@@ -14900,6 +14905,32 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       Effect.mapError((cause) => new ProjectionStoreSetupError({ cause })),
     );
 
+    const getLinkedClaimsOwingStop: ProjectionStoreV2Shape["getLinkedClaimsOwingStop"] = sql<{
+      readonly thread_id: string;
+      readonly claim_id: string;
+    }>`
+      SELECT t.thread_id, json_extract(claim.value, '$.claimId') AS claim_id
+      FROM orchestration_v2_projection_threads t
+        JOIN json_each(
+          CASE
+            WHEN json_valid(t.payload_json) AND json_type(t.payload_json, '$.linkedThreads') = 'array'
+            THEN json_extract(t.payload_json, '$.linkedThreads')
+            ELSE '[]'
+          END
+        ) AS claim
+      WHERE t.deleted_at IS NULL
+        AND json_type(claim.value, '$.stoppedThere') = 'false'
+        AND json_type(claim.value, '$.claimId') = 'text'
+    `.pipe(
+      Effect.map((rows) =>
+        rows.map((row) => ({
+          captainThreadId: ThreadId.make(row.thread_id),
+          claimId: row.claim_id,
+        })),
+      ),
+      Effect.mapError((cause) => new ProjectionStoreSetupError({ cause })),
+    );
+
     const findRecordedRemoteChildren: ProjectionStoreV2Shape["findRecordedRemoteChildren"] =
       Effect.fn("ProjectionStore.findRecordedRemoteChildren")(
         function* (parentThreadId, childThreadIds) {
@@ -16611,6 +16642,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       getThreadWorktreePaths: independent(getThreadWorktreePaths),
       getWorktreeUse: shellRead(getWorktreeUse),
       getOpenRemoteDelegatedTasks: getOpenRemoteDelegatedTasks.pipe(NodeSqliteClient.readOnly),
+      getLinkedClaimsOwingStop: getLinkedClaimsOwingStop.pipe(NodeSqliteClient.readOnly),
       listThreadsDelegatedFrom: independent(listThreadsDelegatedFrom),
       findRecordedRemoteChildren: independent(findRecordedRemoteChildren),
       hasRecoveredDelegationClaims: independent(hasRecoveredDelegationClaims),

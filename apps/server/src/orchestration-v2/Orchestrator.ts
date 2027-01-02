@@ -1091,6 +1091,7 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "thread.delegated-from.release":
     case "thread.captain-claim.set":
     case "thread.linked-thread.set":
+    case "thread.linked-thread.stopped":
     case "provider.switch":
       return command.threadId;
     case "delegated_task.request":
@@ -14226,6 +14227,46 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     });
   });
 
+  const dispatchLinkedThreadStopped = Effect.fn("orchestrationV2.dispatch.linkedThreadStopped")(
+    function* (
+      command: Extract<
+        OrchestrationV2InternalCommand,
+        { readonly type: "thread.linked-thread.stopped" }
+      >,
+      events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+    ) {
+      const captain = yield* projectionStore
+        .getThread(command.threadId)
+        .pipe(mapDispatchError(command));
+      const claims = captain.linkedThreads;
+      if (claims === undefined) return;
+      const target = claims.find((claim) => claim.claimId === command.claimId);
+      if (
+        target === undefined ||
+        target.stopCount !== command.stopCount ||
+        target.stoppedThere === true
+      ) {
+        return;
+      }
+      const now = yield* DateTime.now;
+      const linkedThreads = claims.map((claim) => {
+        if (claim.claimId !== command.claimId) return claim;
+        const { stopReason: _reason, ...rest } = claim;
+        return { ...rest, stoppedThere: true };
+      });
+      yield* emit(
+        events,
+        command,
+      )({
+        type: "thread.tags-updated",
+        threadId: captain.id,
+        providerInstanceId: captain.providerInstanceId,
+        occurredAt: now,
+        payload: { ...captain, linkedThreads },
+      });
+    },
+  );
+
   const dispatchLinkedThreadSet = Effect.fn("orchestrationV2.dispatch.linkedThreadSet")(function* (
     command: Extract<OrchestrationV2InternalCommand, { readonly type: "thread.linked-thread.set" }>,
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
@@ -19919,6 +19960,53 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }).length > 0
         ? latestRun
         : undefined);
+    const markClaimOnlyStopsOwed = Effect.fnUntraced(function* () {
+      const writtenEvents = yield* Ref.get(events);
+      let latestThread = projection.thread;
+      for (let index = writtenEvents.length - 1; index >= 0; index -= 1) {
+        const event = writtenEvents[index];
+        if (
+          event !== undefined &&
+          event.threadId === command.threadId &&
+          (event.type === "thread.tags-updated" || event.type === "thread.metadata-updated")
+        ) {
+          latestThread = event.payload;
+          break;
+        }
+      }
+      if (!isCaptainHere(latestThread) || !latestThread.linkedThreads?.length) return;
+      const taskClaimIds = new Set(
+        projection.subagents.flatMap((task) =>
+          task.origin === "app_owned" &&
+          task.childThreadId === null &&
+          task.remoteChild?.claimId !== undefined
+            ? [task.remoteChild.claimId]
+            : [],
+        ),
+      );
+      if (!latestThread.linkedThreads.some((claim) => !taskClaimIds.has(claim.claimId))) return;
+      const now = yield* DateTime.now;
+      const linkedThreads = latestThread.linkedThreads.map((claim) => {
+        if (taskClaimIds.has(claim.claimId)) return claim;
+        const { stopReason: _previousReason, ...rest } = claim;
+        return {
+          ...rest,
+          stoppedThere: false,
+          stopCount: (claim.stopCount ?? 0) + 1,
+          ...(command.reason === undefined ? {} : { stopReason: command.reason }),
+        };
+      });
+      yield* emit(
+        events,
+        command,
+      )({
+        type: "thread.tags-updated",
+        threadId: latestThread.id,
+        providerInstanceId: latestThread.providerInstanceId,
+        occurredAt: now,
+        payload: { ...latestThread, linkedThreads },
+      });
+    });
     if (target !== undefined) {
       const interruptEvents = yield* Ref.make<Array<OrchestrationV2DomainEvent>>([]);
       const interruptEffects = yield* Ref.make<Array<PendingOrchestrationEffectV2>>([]);
@@ -19945,6 +20033,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         yield* Ref.update(effects, (existing) => [...existing, ...enqueued]);
         yield* cancelIdleOrphans({ command, events, projection });
         yield* stopDelegatedTasks;
+        yield* markClaimOnlyStopsOwed();
         return interrupted.value;
       }
       yield* Effect.logWarning("thread.stop could not interrupt the running turn", {
@@ -20011,6 +20100,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     yield* holdStoppedThread({ command, events, projection, cohortRunIds: [], now });
     yield* cancelIdleOrphans({ command, events, projection });
     yield* stopDelegatedTasks;
+    yield* markClaimOnlyStopsOwed();
     return undefined;
   });
 
@@ -22758,6 +22848,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         break;
       case "thread.linked-thread.set":
         runFieldUpdates = yield* dispatchLinkedThreadSet(command, events);
+        break;
+      case "thread.linked-thread.stopped":
+        yield* dispatchLinkedThreadStopped(command, events);
         break;
       case "delegated_task.remote.complete":
         updateDelegatedCompletionOnlyRunId = yield* dispatchRemoteDelegatedTaskComplete(
