@@ -1353,6 +1353,15 @@ function groupTimelineEntriesByTurn(
         }
         group.steerSegments.push({ startIndex: group.entries.length, steer: entry });
       }
+      if (
+        pendingBoundary !== null &&
+        (pendingBoundary.anchorEntryId === entry.id || steerRunId === responseKey)
+      ) {
+        const nextEntry = timelineEntries[index + 1];
+        pendingBoundary = nextEntry
+          ? { createdAt: pendingBoundary.createdAt, anchorEntryId: nextEntry.id }
+          : null;
+      }
       continue;
     }
     const ownRunId = foldRunId(entry, runlessKey, responseKey);
@@ -1371,14 +1380,12 @@ function groupTimelineEntriesByTurn(
     if (!group) {
       // After a history gap, the last loaded prompt can belong to an earlier run.
       // A prompt without a run ID can't be told apart, so it still counts.
+      const boundary = runlessKey !== null || responseKey === runId ? pendingBoundary : null;
       group = {
         entries: [],
         runless: runId === runlessKey,
-        startBoundary:
-          runlessKey !== null || responseKey === runId
-            ? (pendingBoundary?.createdAt ?? null)
-            : null,
-        anchorEntryId: pendingBoundary?.anchorEntryId ?? entry.id,
+        startBoundary: boundary?.createdAt ?? null,
+        anchorEntryId: boundary?.anchorEntryId ?? entry.id,
         steerSegments: [],
         wakeSegments: [],
         wakeNoticeIndexes: new Set(),

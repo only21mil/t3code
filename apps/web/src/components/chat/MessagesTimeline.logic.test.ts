@@ -698,6 +698,88 @@ describe("deriveMessagesTimelineRows", () => {
     expect(bothFolded[3]).toMatchObject({ id: `turn-fold:${segmentKey}`, agents: { running: 2 } });
   });
 
+  it("anchors a settled turn fold after pre-output steers instead of above them", () => {
+    const runId = RunId.make("pre-output-steered-run");
+    const time = (second: number) => new Date(Date.UTC(2026, 0, 1, 0, 0, second)).toISOString();
+    const message = (
+      id: string,
+      second: number,
+      role: "user" | "assistant",
+      inputIntent?: "turn_start" | "steer",
+    ): TimelineEntry => ({
+      kind: "message",
+      id,
+      createdAt: time(second),
+      message: {
+        id: MessageId.make(id),
+        role,
+        text: id,
+        runId,
+        ...(inputIntent ? { inputIntent } : {}),
+        createdAt: time(second),
+        updatedAt: time(second),
+        streaming: false,
+      },
+    });
+    const work = (id: string, second: number): TimelineEntry => ({
+      kind: "work",
+      id,
+      createdAt: time(second),
+      entry: { id, createdAt: time(second), runId, label: "Ran command", tone: "tool" },
+    });
+    const timelineEntries: TimelineEntry[] = [
+      message("prompt", 0, "user", "turn_start"),
+      message("steer-1", 2, "user", "steer"),
+      message("steer-2", 4, "user", "steer"),
+      work("work-after-steer", 6),
+      message("final", 20, "assistant"),
+    ];
+    const rows = (expandedRunIds: ReadonlySet<RunId>) =>
+      deriveMessagesTimelineRows({
+        timelineEntries,
+        isWorking: false,
+        expandedRunIds,
+        turnDiffSummaries: [],
+        supportsConversationRollback: false,
+      });
+
+    const collapsed = rows(new Set());
+    expect(collapsed.map((row) => row.id)).toEqual([
+      "prompt",
+      "steer-1",
+      "steer-2",
+      `turn-fold:${runId}`,
+      "final",
+    ]);
+    expect(collapsed[3]).toMatchObject({ label: "Worked for 20s", createdAt: time(0) });
+
+    expect(rows(new Set([runId])).map((row) => row.id)).toEqual([
+      "prompt",
+      "steer-1",
+      "steer-2",
+      `turn-fold:${runId}`,
+      "work-after-steer",
+      "final",
+    ]);
+
+    const [prompt, steer1, steer2, workAfterSteer, final] = timelineEntries;
+    const preSteerEvent: TimelineEntry = {
+      kind: "event",
+      id: "pre-steer-event",
+      createdAt: time(1),
+      projectedItem: { item: { type: "thread_created" } } as never,
+    };
+    expect(
+      deriveMessagesTimelineRows({
+        timelineEntries: [prompt!, preSteerEvent, steer1!, steer2!, workAfterSteer!, final!],
+        isWorking: false,
+        expandedRunIds: new Set(),
+        turnDiffSummaries: [],
+        supportsConversationRollback: false,
+      }).map((row) => row.id),
+    ).toEqual(["prompt", "pre-steer-event", "steer-1", "steer-2", `turn-fold:${runId}`, "final"]);
+  });
+
   it("keeps the previous turn folded while a newly sent message awaits its turn", () => {
     const rows = deriveMessagesTimelineRows({
       timelineEntries: [
@@ -1521,6 +1603,32 @@ describe("v2 run and attempt history", () => {
       supportsConversationRollback: false,
     });
     expect(afterGap.find((row) => row.kind === "turn-fold")?.label).toBe("Worked for 17s");
+
+    const preGapEvent: TimelineEntry = {
+      id: "pre-gap-event",
+      kind: "event",
+      createdAt: "2026-01-01T00:00:02Z",
+      projectedItem: { item: { type: "thread_created" } } as never,
+    };
+    const [earlierUser, ...restEntries] = timelineEntries.map((entry) =>
+      entry.kind === "message" && entry.message.role === "user"
+        ? { ...entry, message: { ...entry.message, runId: RunId.make("earlier") } }
+        : entry,
+    );
+    const afterGapWithEvent = deriveMessagesTimelineRows({
+      timelineEntries: [earlierUser!, preGapEvent, ...restEntries],
+      historyGaps: [{ seamItemId: "assistant-thought-entry", ordinal: 90 }],
+      isWorking: false,
+      turnDiffSummaries: [],
+      supportsConversationRollback: false,
+    });
+    expect(afterGapWithEvent.map((row) => row.id)).toEqual([
+      "user-entry",
+      "pre-gap-event",
+      "turn-fold:turn-1",
+      "thread-created-entry",
+      "assistant-final-entry",
+    ]);
 
     const expandedRows = deriveMessagesTimelineRows({
       timelineEntries,
