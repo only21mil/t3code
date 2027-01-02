@@ -290,6 +290,14 @@ export const make = Effect.gen(function* () {
 
   const fail = (message: string) => new DesktopCliCommandError({ message });
   const exists = (target: string) => fs.exists(target).pipe(Effect.orElseSucceed(() => false));
+  const readPathMarker = (marker: string) =>
+    fs.readFileString(marker).pipe(
+      Effect.map((content) => {
+        const entry = content.trim();
+        return entry.length > 0 ? Option.some(entry) : Option.none<string>();
+      }),
+      Effect.orElseSucceed(() => Option.none<string>()),
+    );
   // Read before this launch writes either one: an app that ran before left its launcher or
   // settings. Its user may have removed t3 or chosen another, so only Settings installs there.
   const freshInstall =
@@ -424,9 +432,10 @@ export const make = Effect.gen(function* () {
 
   const installedAt = Effect.gen(function* () {
     if (windows) {
-      if (!(yield* exists(ownedPathMarker))) return Option.none<string>();
+      const owned = yield* readPathMarker(ownedPathMarker);
+      if (Option.isNone(owned)) return Option.none<string>();
       const entries = pathEntries(yield* readUserPath, ";");
-      return entries.some((entry) => sameWindowsPath(entry, binDirectory))
+      return entries.some((entry) => sameWindowsPath(entry, owned.value))
         ? Option.some(launcher)
         : Option.none<string>();
     }
@@ -621,6 +630,15 @@ export const make = Effect.gen(function* () {
       }
       const entries = pathEntries(yield* readUserPath, ";");
       const present = entries.some((entry) => sameWindowsPath(entry, binDirectory));
+      const owned = yield* readPathMarker(ownedPathMarker);
+      const pending = yield* readPathMarker(pendingPathMarker);
+      const legacyOwnedEntry =
+        Option.isSome(owned) &&
+        !sameWindowsPath(owned.value, binDirectory) &&
+        entries.some((entry) => sameWindowsPath(entry, owned.value))
+          ? owned.value
+          : undefined;
+      const pendingMatches = Option.isSome(pending) && sameWindowsPath(pending.value, binDirectory);
       if (!present) {
         yield* fs
           .writeFileString(pendingPathMarker, `${binDirectory}\n`)
@@ -629,9 +647,15 @@ export const make = Effect.gen(function* () {
               fail("Could not record t3 on your PATH, so it was left unchanged."),
             ),
           );
+        const nextEntries =
+          legacyOwnedEntry !== undefined
+            ? entries.map((entry) =>
+                sameWindowsPath(entry, legacyOwnedEntry) ? binDirectory : entry,
+              )
+            : [...entries, binDirectory];
         // PowerShell can fail after setting PATH (e.g. on the change notification), so the pending
         // record is dropped only when the entry did not land.
-        yield* writeUserPath([...entries, binDirectory].join(";")).pipe(
+        yield* writeUserPath(nextEntries.join(";")).pipe(
           Effect.tapError(() =>
             readUserPath.pipe(
               Effect.map((value) =>
@@ -646,7 +670,12 @@ export const make = Effect.gen(function* () {
         );
       }
       // An entry already present is ours only if an earlier install began adding it.
-      if (!present || (!(yield* exists(ownedPathMarker)) && (yield* exists(pendingPathMarker)))) {
+      if (
+        !present ||
+        (pendingMatches &&
+          legacyOwnedEntry === undefined &&
+          (Option.isNone(owned) || !sameWindowsPath(owned.value, binDirectory)))
+      ) {
         yield* fs
           .writeFileString(ownedPathMarker, `${binDirectory}\n`)
           .pipe(Effect.mapError(() => fail("Added t3 to your PATH but could not record it.")));
@@ -718,9 +747,10 @@ export const make = Effect.gen(function* () {
     const distro = yield* wslDistro;
     if (Option.isSome(distro)) return yield* runInWsl(distro.value, "uninstall");
     if (windows) {
-      if (yield* exists(ownedPathMarker)) {
+      const owned = yield* readPathMarker(ownedPathMarker);
+      if (Option.isSome(owned)) {
         const entries = pathEntries(yield* readUserPath, ";");
-        const kept = entries.filter((entry) => !sameWindowsPath(entry, binDirectory));
+        const kept = entries.filter((entry) => !sameWindowsPath(entry, owned.value));
         if (kept.length !== entries.length) yield* writeUserPath(kept.join(";"));
         yield* fs.remove(ownedPathMarker).pipe(Effect.ignore);
       }

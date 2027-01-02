@@ -248,16 +248,17 @@ it.layer(NodeServices.layer)("DesktopCliCommand", (it) => {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
       const home = yield* fs.realPath(yield* fs.makeTempDirectoryScoped());
+      const launchDir = yield* fs.realPath(yield* fs.makeTempDirectoryScoped());
       const otherDir = yield* fs.makeTempDirectoryScoped();
       const previousCwd = process.cwd();
       yield* Effect.acquireRelease(
-        Effect.sync(() => process.chdir(home)),
+        Effect.sync(() => process.chdir(launchDir)),
         () => Effect.sync(() => process.chdir(previousCwd)),
       );
       const localBin = path.join(home, ".local", "bin");
       const link = path.join(localBin, "t3");
       const env = { PATH: localBin };
-      const absoluteBaseDir = path.join(home, "work-profile");
+      const absoluteBaseDir = path.join(launchDir, "work-profile");
       const expectedLauncher = path.join(absoluteBaseDir, "bin", "t3");
       const command = yield* commandIn({ home, baseDir: "./work-profile", env });
 
@@ -301,6 +302,118 @@ it.layer(NodeServices.layer)("DesktopCliCommand", (it) => {
       expect(yield* fs.realPath(link)).toBe(expectedLauncher);
       expect((yield* command.uninstall).installedPath).toBeNull();
       expect(yield* fs.exists(link)).toBe(false);
+    }),
+  );
+
+  it.effect("matches recorded Windows PATH entries and preserves user-added absolute entries", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const home = yield* fs.realPath(yield* fs.makeTempDirectoryScoped());
+      const launchDir = yield* fs.realPath(yield* fs.makeTempDirectoryScoped());
+      const previousCwd = process.cwd();
+      yield* Effect.acquireRelease(
+        Effect.sync(() => process.chdir(launchDir)),
+        () => Effect.sync(() => process.chdir(previousCwd)),
+      );
+      const relativeBaseDir = "./work-profile";
+      const relativeBin = path.join("work-profile", "bin");
+      const absoluteBaseDir = path.join(launchDir, "work-profile");
+      const absoluteBin = path.join(absoluteBaseDir, "bin");
+      const expectedLauncher = path.join(absoluteBin, "t3.cmd");
+      const markerPath = path.join(relativeBaseDir, "userdata", "cli-command-path-entry");
+      const pendingMarkerPath = path.join(
+        relativeBaseDir,
+        "userdata",
+        "cli-command-path-entry-pending",
+      );
+
+      // Pre-upgrade relative entry plus a user-added absolute entry: keep Remove for the old
+      // entry, do not claim or overwrite the user entry on reinstall, and remove only the old
+      // recorded entry on uninstall.
+      const both = fakePowerShell(`C:\\Tools;${relativeBin};${absoluteBin}`);
+      const bothCmd = yield* commandIn(
+        { home, baseDir: relativeBaseDir, platform: "win32", env: { PATH: "" } },
+        both.spawner,
+        undefined,
+        async () => [{ value: both.registry.path, expand: false }],
+      );
+      yield* fs.makeDirectory(absoluteBin, { recursive: true });
+      yield* fs.writeFileString(expectedLauncher, `@echo off\r\nrem ${DesktopCliShim.MARKER}\r\n`);
+      yield* fs.writeFileString(markerPath, `${relativeBin}\n`);
+      expect(yield* bothCmd.state).toMatchObject({
+        installedPath: expectedLauncher,
+        launcherPath: expectedLauncher,
+      });
+      yield* bothCmd.install;
+      expect(both.registry.path).toBe(`C:\\Tools;${relativeBin};${absoluteBin}`);
+      expect((yield* fs.readFileString(markerPath)).trim()).toBe(relativeBin);
+      yield* bothCmd.uninstall;
+      expect(both.registry.path).toBe(`C:\\Tools;${absoluteBin}`);
+      expect(yield* fs.exists(markerPath)).toBe(false);
+
+      // Only the user-added absolute entry exists while the marker still names the old relative
+      // entry: neither state, install, nor uninstall claims or removes the user's entry.
+      const userOnly = fakePowerShell(`C:\\Tools;${absoluteBin}`);
+      const userOnlyCmd = yield* commandIn(
+        { home, baseDir: relativeBaseDir, platform: "win32", env: { PATH: "" } },
+        userOnly.spawner,
+        undefined,
+        async () => [{ value: userOnly.registry.path, expand: false }],
+      );
+      yield* fs.writeFileString(markerPath, `${relativeBin}\n`);
+      expect((yield* userOnlyCmd.state).installedPath).toBeNull();
+      yield* userOnlyCmd.install;
+      expect(userOnly.registry.path).toBe(`C:\\Tools;${absoluteBin}`);
+      expect((yield* fs.readFileString(markerPath)).trim()).toBe(relativeBin);
+      yield* userOnlyCmd.uninstall;
+      expect(userOnly.registry.path).toBe(`C:\\Tools;${absoluteBin}`);
+
+      // Only the pre-upgrade relative entry exists: reinstall upgrades it in place and records
+      // the absolute entry so uninstall removes that upgraded entry.
+      const legacyOnly = fakePowerShell(`C:\\Tools;${relativeBin}`);
+      const legacyOnlyCmd = yield* commandIn(
+        { home, baseDir: relativeBaseDir, platform: "win32", env: { PATH: "" } },
+        legacyOnly.spawner,
+        undefined,
+        async () => [{ value: legacyOnly.registry.path, expand: false }],
+      );
+      yield* fs.writeFileString(markerPath, `${relativeBin}\n`);
+      expect(yield* legacyOnlyCmd.state).toMatchObject({ installedPath: expectedLauncher });
+      yield* legacyOnlyCmd.install;
+      expect(legacyOnly.registry.path).toBe(`C:\\Tools;${absoluteBin}`);
+      expect((yield* fs.readFileString(markerPath)).trim()).toBe(absoluteBin);
+      yield* legacyOnlyCmd.uninstall;
+      expect(legacyOnly.registry.path).toBe("C:\\Tools");
+
+      // Stale pre-upgrade pending marker never claims a manually added absolute entry.
+      const stalePending = fakePowerShell(`C:\\Tools;${absoluteBin}`);
+      const stalePendingCmd = yield* commandIn(
+        { home, baseDir: relativeBaseDir, platform: "win32", env: { PATH: "" } },
+        stalePending.spawner,
+        undefined,
+        async () => [{ value: stalePending.registry.path, expand: false }],
+      );
+      yield* fs.writeFileString(pendingMarkerPath, `${relativeBin}\n`);
+      yield* stalePendingCmd.install;
+      expect(yield* fs.exists(markerPath)).toBe(false);
+      expect(stalePending.registry.path).toBe(`C:\\Tools;${absoluteBin}`);
+      yield* fs.remove(pendingMarkerPath).pipe(Effect.ignore);
+
+      // Retry after an upgrade write replaced the relative entry but failed before updating the
+      // ownership marker claims the absolute entry and clears the pending marker.
+      const retry = fakePowerShell(`C:\\Tools;${absoluteBin}`);
+      const retryCmd = yield* commandIn(
+        { home, baseDir: relativeBaseDir, platform: "win32", env: { PATH: "" } },
+        retry.spawner,
+        undefined,
+        async () => [{ value: retry.registry.path, expand: false }],
+      );
+      yield* fs.writeFileString(markerPath, `${relativeBin}\n`);
+      yield* fs.writeFileString(pendingMarkerPath, `${absoluteBin}\n`);
+      yield* retryCmd.install;
+      expect((yield* fs.readFileString(markerPath)).trim()).toBe(absoluteBin);
+      expect(yield* fs.exists(pendingMarkerPath)).toBe(false);
     }),
   );
 

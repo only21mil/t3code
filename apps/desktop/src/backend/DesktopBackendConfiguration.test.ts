@@ -280,6 +280,75 @@ describe("DesktopBackendConfiguration", () => {
     ),
   );
 
+  it.effect("resolvePrimary aligns a relative T3CODE_HOME across desktop cwd and backend", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const homeDirectory = yield* fileSystem.realPath(
+        yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "t3-desktop-backend-home-",
+        }),
+      );
+      const launchDir = yield* fileSystem.realPath(
+        yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "t3-desktop-backend-cwd-",
+        }),
+      );
+      const previousCwd = process.cwd();
+      yield* Effect.acquireRelease(
+        Effect.sync(() => process.chdir(launchDir)),
+        () => Effect.sync(() => process.chdir(previousCwd)),
+      );
+      const hostEnv = { T3CODE_HOME: "./work-profile" };
+      const expectedHome = path.join(launchDir, "work-profile");
+
+      const { environment, config } = yield* Effect.gen(function* () {
+        const environment = yield* DesktopEnvironment.DesktopEnvironment;
+        const configuration = yield* DesktopBackendConfiguration.DesktopBackendConfiguration;
+        return { environment, config: yield* configuration.resolvePrimary };
+      }).pipe(
+        Effect.provide(
+          layerBackendConfiguration().pipe(
+            Layer.provideMerge(layerServerExposure),
+            Layer.provideMerge(DesktopAppSettings.layerTest()),
+            Layer.provideMerge(DesktopWslEnvironment.layerTest()),
+            Layer.provideMerge(DesktopWslServerTree.layerTest()),
+            Layer.provideMerge(
+              DesktopEnvironment.layer({
+                dirname: "/repo/apps/desktop/src",
+                homeDirectory,
+                platform: "linux",
+                processArch: "x64",
+                appVersion: "1.2.3",
+                appPath: "/repo",
+                isPackaged: true,
+                resourcesPath: "/missing/resources",
+                runningUnderArm64Translation: false,
+              }).pipe(
+                Layer.provide(
+                  Layer.mergeAll(
+                    NodeServices.layer,
+                    NodeCrypto.layer,
+                    DesktopConfig.layerTest(hostEnv),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+        Effect.provideService(HostProcess.Environment, hostEnv),
+      );
+
+      assert.equal(environment.baseDir, expectedHome);
+      assert.equal(config.cwd, homeDirectory);
+      assert.notEqual(launchDir, homeDirectory);
+      assert.equal(config.bootstrap.t3Home, expectedHome);
+      const childEnv = { ...(config.extendEnv ? hostEnv : {}), ...config.env };
+      assert.equal(childEnv.T3CODE_HOME, expectedHome);
+      assert.equal(path.resolve(config.cwd, childEnv.T3CODE_HOME ?? ""), expectedHome);
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
   it.effect("resolvePrimary keeps the app's Windows health detector out of the backend", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
