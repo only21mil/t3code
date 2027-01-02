@@ -137,6 +137,42 @@ describe("parseElicitationForm", () => {
     );
   });
 
+  it("does not repeat the form message on later untitled fields without a description", () => {
+    const message = "Audit summary";
+    const afterTitled = parseElicitationForm(
+      {
+        type: "object",
+        properties: {
+          first: { type: "string", title: "First" },
+          notes: { type: "string" },
+          third: { type: "string", title: "Third" },
+        },
+      },
+      message,
+    );
+    assert(afterTitled !== undefined);
+    assert.deepStrictEqual(
+      afterTitled.questions.map((question) => question.question),
+      [`First\n\n${message}`, "notes", "Third"],
+    );
+
+    const afterUntitled = parseElicitationForm(
+      {
+        type: "object",
+        properties: {
+          first: { type: "string" },
+          second: { type: "string" },
+        },
+      },
+      message,
+    );
+    assert(afterUntitled !== undefined);
+    assert.deepStrictEqual(
+      afterUntitled.questions.map((question) => question.question),
+      [message, "second"],
+    );
+  });
+
   it("requires a multi-select only for a required minimum and accepts none otherwise", () => {
     const items = { type: "string", enum: ["web", "mobile"] };
     const form = parseElicitationForm(

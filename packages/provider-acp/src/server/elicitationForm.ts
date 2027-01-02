@@ -331,13 +331,14 @@ export function parseElicitationForm(
     // truncate or scroll long question text.
     const titleAsks = severalQuestions && title !== undefined && description === undefined;
     const intro = messageShown || text(message) === title ? undefined : text(message);
+    const question = titleAsks
+      ? [title, intro].filter((part) => part !== undefined).join("\n\n")
+      : (description ?? (messageShown ? id : message));
     if (description === undefined) messageShown = true;
     questions.push({
       id,
       header: titleAsks || title === undefined ? `Question ${questions.length + 1}` : title,
-      question: titleAsks
-        ? [title, intro].filter((part) => part !== undefined).join("\n\n")
-        : (description ?? message),
+      question,
       options,
       ...(kind === "text" ||
       kind === "number" ||
