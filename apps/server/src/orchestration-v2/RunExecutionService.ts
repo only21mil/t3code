@@ -59,6 +59,7 @@ import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { PROVIDER_STOP_REASON_SIGNAL } from "@t3tools/provider-core/server/subagentProjection";
 import * as ProviderEventIngestor from "./ProviderEventIngestor.ts";
+import { awaitProviderSubscriptionReleaseWork } from "./ProviderSessionManager.ts";
 import { readMessageMediaSizes, readViewedImageSize } from "../assets/MessageMediaSizes.ts";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
@@ -2903,8 +2904,12 @@ export const layer: Layer.Layer<
                       : undefined;
                   const runtimeLost = streamError !== undefined && streamError.raisedByT3 !== true;
                   if (yield* Ref.get(rootRunFinalized)) {
-                    if (runtimeLost || rejectedProgress)
+                    if (runtimeLost || rejectedProgress) {
+                      if (runtimeLost && !rejectedProgress) {
+                        yield* awaitProviderSubscriptionReleaseWork(eventSubscription);
+                      }
                       yield* endWorkLostAfterRootRun(failureObservedAt);
+                    }
                     return;
                   }
                   const providerThread = yield* Ref.get(latestProviderThread);
