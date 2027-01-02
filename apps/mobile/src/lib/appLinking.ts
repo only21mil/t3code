@@ -94,6 +94,22 @@ export function takeCachedAndroidNotificationPath(
  */
 export const FILE_PATH_LINK_PARAM = ":path(.+)";
 
+/**
+ * Joins file route path segments (`fileRoutePathSegments`) with `/` instead of React
+ * Navigation's default comma-joined array coercion.
+ */
+export function stringifyFileRoutePath(value: unknown): string {
+  return Array.isArray(value) ? value.map(String).join("/") : String(value);
+}
+
+/** React Navigation linking config for a file route whose `path` param may be `string[]`. */
+export function filePathLinkConfig(prefix: string) {
+  return {
+    path: `${prefix}/${FILE_PATH_LINK_PARAM}`,
+    stringify: { path: stringifyFileRoutePath },
+  };
+}
+
 const ABSOLUTE_FILE_LINK =
   /^((?:[a-z][\w+.-]*:)?\/*(?:[^/?#]+\/+(?:--\/+)?)?(?:threads\/[^/?#]+\/[^/?#]+|new\/draft)\/files)\/\/(?=[^/?#])/i;
 

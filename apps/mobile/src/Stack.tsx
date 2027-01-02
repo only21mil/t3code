@@ -25,7 +25,7 @@ import { useResolveClassNames } from "uniwind";
 
 import { AppText as Text } from "./components/ui/AppText";
 import { androidWorkspaceDestinationAnimation } from "./lib/android-workspace-navigation";
-import { FILE_PATH_LINK_PARAM, THREAD_LINK_PATH } from "./lib/appLinking";
+import { filePathLinkConfig, THREAD_LINK_PATH } from "./lib/appLinking";
 import { getCompactBrandHeaderOptions } from "./features/layout/workspace/brand-header-options";
 import { WorkspaceConnectionStatusProvider } from "./features/home/WorkspaceConnectionTitle";
 import { WorkspaceRootScreen } from "./features/layout/workspace/WorkspaceRootScreen";
@@ -905,7 +905,7 @@ const RootStackConfig = createWorkspaceStackNavigator({
       options: pageRoute({ header: "solid" }),
     }),
     NewTaskFile: createNativeStackScreen({
-      linking: `new/draft/files/${FILE_PATH_LINK_PARAM}`,
+      linking: filePathLinkConfig("new/draft/files"),
       screen: ThreadFileScreen,
       options: pageRoute({ header: "solid" }),
     }),
@@ -960,7 +960,7 @@ const RootStackConfig = createWorkspaceStackNavigator({
     }),
     ThreadFile: createNativeStackScreen({
       screen: ThreadFileScreen,
-      linking: `${THREAD_LINKING_PREFIX}/files/${FILE_PATH_LINK_PARAM}`,
+      linking: filePathLinkConfig(`${THREAD_LINKING_PREFIX}/files`),
       options: pageRoute(),
     }),
     ThreadMcpApp: createNativeStackScreen({

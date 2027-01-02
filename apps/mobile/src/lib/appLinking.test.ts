@@ -5,7 +5,7 @@ import type { NavigationState } from "@react-navigation/native";
 import {
   APP_LINK_PREFIXES,
   consumeInitialAppURL,
-  FILE_PATH_LINK_PARAM,
+  filePathLinkConfig,
   findLinkedRoute,
   findStackRoute,
   preserveAbsoluteFileLinkPath,
@@ -186,7 +186,8 @@ describe("file deep links", () => {
   const nativeRequire = NodeModule.createRequire(
     NodeModule.createRequire(import.meta.url).resolve("@react-navigation/native/package.json"),
   );
-  const { getStateFromPath } = nativeRequire("@react-navigation/core") as {
+  const { getPathFromState, getStateFromPath } = nativeRequire("@react-navigation/core") as {
+    readonly getPathFromState: typeof import("@react-navigation/native").getPathFromState;
     readonly getStateFromPath: typeof import("@react-navigation/native").getStateFromPath;
   };
   const { extractPathFromURL } = nativeRequire("./lib/module/extractPathFromURL.js") as {
@@ -194,8 +195,8 @@ describe("file deep links", () => {
   };
   const screens = {
     ThreadFiles: "threads/:environmentId/:threadId/files",
-    ThreadFile: `threads/:environmentId/:threadId/files/${FILE_PATH_LINK_PARAM}`,
-    NewTaskFile: `new/draft/files/${FILE_PATH_LINK_PARAM}`,
+    ThreadFile: filePathLinkConfig("threads/:environmentId/:threadId/files"),
+    NewTaskFile: filePathLinkConfig("new/draft/files"),
     NotFound: "*",
   };
 
@@ -227,6 +228,51 @@ describe("file deep links", () => {
       }),
     ]);
   });
+
+  it.each([
+    [
+      "ThreadFile",
+      { environmentId: "env-1", threadId: "thread-1", path: ["", "home", "me", "a.ts"] },
+      "/threads/env-1/thread-1/files/%2Fhome%2Fme%2Fa.ts",
+      "/home/me/a.ts",
+    ],
+    [
+      "ThreadFile",
+      { environmentId: "env-1", threadId: "thread-1", path: ["packages", "a.ts"] },
+      "/threads/env-1/thread-1/files/packages%2Fa.ts",
+      "packages/a.ts",
+    ],
+    [
+      "ThreadFile",
+      { environmentId: "env-1", threadId: "thread-1", path: ["", "home", "me", "a,b.ts"] },
+      "/threads/env-1/thread-1/files/%2Fhome%2Fme%2Fa,b.ts",
+      "/home/me/a,b.ts",
+    ],
+    [
+      "ThreadFile",
+      { environmentId: "env-1", threadId: "thread-1", path: ["", "home", "me", "my file.ts"] },
+      "/threads/env-1/thread-1/files/%2Fhome%2Fme%2Fmy%20file.ts",
+      "/home/me/my file.ts",
+    ],
+    [
+      "NewTaskFile",
+      { path: ["", "home", "me", "a.ts"] },
+      "/new/draft/files/%2Fhome%2Fme%2Fa.ts",
+      "/home/me/a.ts",
+    ],
+  ])(
+    "serializes and round-trips %s array path params as %s",
+    (name, params, expected, roundTrip) => {
+      const serialized = getPathFromState({ routes: [{ name, params }] }, { screens });
+      expect(serialized).toBe(expected);
+      expect(getStateFromPath(serialized, { screens })?.routes).toEqual([
+        expect.objectContaining({
+          name,
+          params: expect.objectContaining({ path: roundTrip }),
+        }),
+      ]);
+    },
+  );
 });
 
 describe("cloud-only deep links", () => {
