@@ -1,6 +1,12 @@
+import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { PullRequestRef } from "@t3tools/contracts/pullRequest";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
-import { type PendingReviewComment, usePullRequestReviewStore } from "./pullRequestReviewStore";
+import {
+  type PendingReviewComment,
+  pullRequestReviewKey,
+  usePullRequestReviewStore,
+} from "./pullRequestReviewStore";
 import { createMemoryStorage } from "../../lib/storage";
 
 function comment(id: string, body = id): PendingReviewComment {
@@ -10,6 +16,65 @@ function comment(id: string, body = id): PendingReviewComment {
 describe("pull request review drafts", () => {
   beforeEach(() => {
     usePullRequestReviewStore.setState({ drafts: {}, summaries: {}, commentBodies: {} });
+  });
+
+  it("scopes review drafts by environmentId when servers share a pull request reference", async () => {
+    const reference: PullRequestRef = {
+      projectId: ProjectId.make("project-1"),
+      host: "GitHub.com",
+      repository: "Acme/App",
+      number: 7,
+    };
+    const keyA = pullRequestReviewKey(EnvironmentId.make("env-a"), reference);
+    const keyB = pullRequestReviewKey(EnvironmentId.make("env-b"), reference);
+    const legacyKey = JSON.stringify(["project-1", "github.com", "acme/app", 7]);
+    expect(keyA).not.toBe(keyB);
+    expect(
+      pullRequestReviewKey(EnvironmentId.make("env-a"), {
+        ...reference,
+        host: "github.com",
+        repository: "acme/app",
+      }),
+    ).toBe(keyA);
+
+    const storageKey = "t3code:pull-request-review-drafts:v1";
+    const memoryStorage = createMemoryStorage();
+    memoryStorage.setItem(
+      storageKey,
+      JSON.stringify({
+        state: {
+          drafts: {},
+          summaries: { [legacyKey]: "Legacy summary" },
+          commentBodies: {},
+        },
+        version: 0,
+      }),
+    );
+    vi.stubGlobal("localStorage", memoryStorage);
+    vi.resetModules();
+    try {
+      const { usePullRequestReviewStore: store } = await import("./pullRequestReviewStore");
+      store.getState().addComment(keyA, comment("from-a"));
+      store.getState().setSummary(keyA, "Summary A");
+      store.getState().setCommentBody(keyA, "Comment A");
+
+      const state = store.getState();
+      expect(state.drafts[keyA]).toEqual([comment("from-a")]);
+      expect(state.summaries[keyA]).toBe("Summary A");
+      expect(state.commentBodies[keyA]).toBe("Comment A");
+      expect(state.drafts[keyB]).toBeUndefined();
+      expect(state.summaries[keyB]).toBeUndefined();
+      expect(state.commentBodies[keyB]).toBeUndefined();
+
+      const saved = JSON.parse(String(memoryStorage.getItem(storageKey))) as {
+        state: { summaries: Record<string, string> };
+      };
+      expect(saved.state.summaries[legacyKey]).toBe("Legacy summary");
+      expect(saved.state.summaries[keyA]).toBe("Summary A");
+    } finally {
+      vi.unstubAllGlobals();
+      vi.resetModules();
+    }
   });
 
   it("removes only the line comments included in a submitted snapshot", () => {
