@@ -783,6 +783,107 @@ describe("Working shelf (beta)", () => {
       expect(
         resolveSidebarDropTarget(settledReturnList, "a1", "m1", { keepsGroup: true }),
       ).toBeNull();
+
+      // A grouped Settled row keeps its group without setting `joins` unless adjacent to its own
+      // group, so Pinned and Active drops receive true unit bounds instead of `{before, null}`.
+      const settledGroupedList: readonly SidebarListItem[] = [
+        marker("pinned-header"),
+        row("p1", "pinned"),
+        row("p2", "pinned"),
+        row("p3", "pinned"),
+        marker("pinned-divider"),
+        heading("G"),
+        member("g1", "G"),
+        heading("H"),
+        member("h1", "H"),
+        row("a1", "active"),
+        row("a2", "active"),
+        marker("settled-header"),
+        { kind: "thread", key: "z", section: "settled", group: "Z" },
+      ];
+      expect(resolveSidebarDropTarget(settledGroupedList, "z", "p1")).toMatchObject({
+        section: "pinned",
+        group: "Z",
+        bounds: { before: null, after: "p1" },
+      });
+      expect(resolveSidebarDropTarget(settledGroupedList, "z", "p2")).toMatchObject({
+        section: "pinned",
+        group: "Z",
+        bounds: { before: "p1", after: "p2" },
+      });
+      expect(resolveSidebarDropTarget(settledGroupedList, "z", "p3")).toMatchObject({
+        section: "pinned",
+        group: "Z",
+        bounds: { before: "p2", after: "p3" },
+      });
+      expect(resolveSidebarDropTarget(settledGroupedList, "z", "heading:H")).toMatchObject({
+        section: "active",
+        group: "Z",
+        bounds: { before: "g1", after: "h1" },
+      });
+      // Returning a grouped non-captain thread over Active loose rows or the shelf header keeps
+      // its group and resolves bounds to the nearest group position.
+      expect(resolveSidebarDropTarget(settledGroupedList, "z", "a2")).toMatchObject({
+        section: "active",
+        group: "Z",
+        bounds: { before: "h1", after: null },
+      });
+      expect(
+        resolveSidebarDropTarget(settledGroupedList, "z", sidebarMarkerId("settled-header")),
+      ).toMatchObject({
+        section: "active",
+        group: "Z",
+        bounds: { before: "h1", after: null },
+      });
+      // With a captain in Active, returning a grouped non-captain thread above the captain is rejected.
+      const settledGroupedWithCaptain: readonly SidebarListItem[] = [
+        marker("pinned-divider"),
+        { kind: "thread", key: "c1", section: "active", captain: true },
+        heading("G"),
+        member("g1", "G"),
+        row("a1", "active"),
+        marker("settled-header"),
+        { kind: "thread", key: "z", section: "settled", group: "Z" },
+      ];
+      expect(resolveSidebarDropTarget(settledGroupedWithCaptain, "z", "c1")).toBeNull();
+      expect(resolveSidebarDropTarget(settledGroupedWithCaptain, "z", "a1")).toMatchObject({
+        section: "active",
+        group: "Z",
+        bounds: { before: "g1", after: null },
+      });
+
+      // With another captain keeping CG in tier 0 and no loose captain, C2 can leave CG over g2 or A.
+      const multiCaptainGroupList: readonly SidebarListItem[] = [
+        marker("pinned-divider"),
+        heading("CG"),
+        member("cg1", "CG", true),
+        member("cg2", "CG", true),
+        member("m1", "CG"),
+        heading("G"),
+        member("g1", "G"),
+        member("g2", "G"),
+        row("a1", "active"),
+        marker("settled-header"),
+      ];
+      expect(resolveSidebarDropTarget(multiCaptainGroupList, "cg2", "heading:CG")).toBeNull();
+      expect(resolveSidebarDropTarget(multiCaptainGroupList, "cg2", "g2")).toMatchObject({
+        section: "active",
+        group: null,
+        bounds: { before: null, after: null },
+      });
+      expect(resolveSidebarDropTarget(multiCaptainGroupList, "cg2", "a1")).toMatchObject({
+        section: "active",
+        group: null,
+        bounds: { before: null, after: null },
+      });
+      // When a loose captain slot already exists, dropping cg2 over g2 or a1 stays rejected.
+      const withLooseCaptain: readonly SidebarListItem[] = [
+        ...multiCaptainGroupList.slice(0, 5),
+        { kind: "thread", key: "c3", section: "active", captain: true },
+        ...multiCaptainGroupList.slice(5),
+      ];
+      expect(resolveSidebarDropTarget(withLooseCaptain, "cg2", "g2")).toBeNull();
+      expect(resolveSidebarDropTarget(withLooseCaptain, "cg2", "a1")).toBeNull();
     });
 
     describe("thread groups", () => {

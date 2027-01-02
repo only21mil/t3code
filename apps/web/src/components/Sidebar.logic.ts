@@ -357,6 +357,7 @@ export function resolveSidebarDropTarget(
   const activeRows: string[] = [];
   const captainGroups = new Set<string>();
   let needsBounds = active.kind === "group" || active.group !== undefined;
+  let hasLooseCaptain = false;
   let currentSection: SidebarSection = "pinned";
   for (const item of moved) {
     if (item.kind === "marker") {
@@ -376,6 +377,7 @@ export function resolveSidebarDropTarget(
         if (section === "active") needsBounds = true;
         const itemGroup = item === active ? (group ?? undefined) : item.group;
         if (itemGroup !== undefined) captainGroups.add(itemGroup);
+        else if (item !== active) hasLooseCaptain = true;
       }
     } else if (currentSection === section) needsBounds = true;
   }
@@ -398,9 +400,22 @@ export function resolveSidebarDropTarget(
   const dropLeads =
     group === null ? active.kind === "thread" && active.captain === true : captainGroups.has(group);
   const dropTier = (dropLeads ? 0 : 2) + (group === null ? 1 : 0);
+  const returningRegularGroup =
+    (active.section === "snoozed" || active.section === "settled") && group !== null && !dropLeads;
+  const leavesCaptainGroup =
+    active.kind === "thread" &&
+    active.captain === true &&
+    active.group !== undefined &&
+    group === null &&
+    captainGroups.has(active.group) &&
+    !hasLooseCaptain;
   const crosses =
     (below !== undefined && below.kind !== "marker" && tier(below) < dropTier) ||
-    (before !== undefined && before.kind !== "marker" && tier(before) > dropTier);
+    (!returningRegularGroup &&
+      !leavesCaptainGroup &&
+      before !== undefined &&
+      before.kind !== "marker" &&
+      tier(before) > dropTier);
   if (section === "active" && crosses) return null;
   // The first member of a row's unit: the row itself, or the first member of its group.
   const lead = (index: number, step: 1 | -1): string | null => {
@@ -424,7 +439,11 @@ export function resolveSidebarDropTarget(
     // A heading that lost its only member to this drag has no unit.
     return inGroup(member, item.group!) ? sidebarListItemId(member!) : lead(index + step, step);
   };
-  const joins = active.kind === "thread" && group !== null;
+  const joins =
+    active.kind === "thread" &&
+    group !== null &&
+    (before?.kind === "group" || before?.kind === "thread") &&
+    before.group === group;
   const next = items[activeIndex + 1];
   const heir =
     active.kind === "thread" &&

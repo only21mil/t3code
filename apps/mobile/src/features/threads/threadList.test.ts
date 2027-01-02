@@ -1037,6 +1037,101 @@ describe("pending mobile thread moves", () => {
     expect(
       groupPlanner(id("P"), { section: "active", targetId: id("A"), placement: "before" }),
     ).not.toBeNull();
+
+    // Section-level targetId: null clamps ordinary threads below captains while explicit targets stay rejected.
+    const settled = makeThread({
+      id: ThreadId.make("S"),
+      title: "S",
+      modelSelection,
+      settledOverride: "settled",
+      settledAt: NOW,
+    });
+    const sectionPlanner = createThreadMovePlanner({
+      ordered: [c, a, thread("T", "t")],
+      allThreads: [c, a, thread("T", "t"), pinned, settled],
+      section: "active",
+      reorderableEnvironmentIds: writable,
+    });
+    const pinnedPlan = sectionPlanner(id("P"), {
+      section: "active",
+      targetId: null,
+      placement: "before",
+    });
+    expect(pinnedPlan).toEqual([{ id: id("P"), orderKey: expect.any(String) }]);
+    expect(pinnedPlan![0]!.orderKey < "m").toBe(true);
+    const settledPlan = sectionPlanner(id("S"), {
+      section: "active",
+      targetId: null,
+      placement: "before",
+    });
+    expect(settledPlan).toEqual([{ id: id("S"), orderKey: expect.any(String) }]);
+    expect(settledPlan![0]!.orderKey < "m").toBe(true);
+    expect(
+      sectionPlanner(id("P"), { section: "active", targetId: id("C"), placement: "before" }),
+    ).toBeNull();
+    // Spread fallback when the first ordinary row holds minimum key "a" stays within the ordinary tier.
+    const spreadSectionPlanner = createThreadMovePlanner({
+      ordered,
+      allThreads: [...ordered, pinned, settled],
+      section: "active",
+      reorderableEnvironmentIds: writable,
+    });
+    const spreadPlan = spreadSectionPlanner(id("P"), {
+      section: "active",
+      targetId: null,
+      placement: "before",
+    });
+    expect(spreadPlan?.map((entry) => entry.id)).toEqual([id("P"), id("B"), id("A")]);
+
+    // Works when the captain is the only Active row.
+    const captainOnlyPlanner = createThreadMovePlanner({
+      ordered: [c],
+      allThreads: [c, pinned, settled],
+      section: "active",
+      reorderableEnvironmentIds: writable,
+    });
+    expect(
+      captainOnlyPlanner(id("P"), { section: "active", targetId: null, placement: "before" }),
+    ).toEqual([{ id: id("P"), orderKey: expect.any(String) }]);
+    expect(
+      captainOnlyPlanner(id("S"), { section: "active", targetId: null, placement: "before" }),
+    ).toEqual([{ id: id("S"), orderKey: expect.any(String) }]);
+
+    // An offline captain with a reversed key does not block reordering online ordinary rows.
+    const offlineEnvId = EnvironmentId.make("environment-offline");
+    const offlineCaptain = makeThread({
+      id: ThreadId.make("OC"),
+      environmentId: offlineEnvId,
+      title: "OC",
+      modelSelection,
+      activeOrderKey: "z",
+      captain: { promotedAt: NOW },
+    });
+    const ordA = thread("OA", "h");
+    const ordB = thread("OB", "m");
+    const mixedOrdered = getThreadListOrderedSection({
+      threads: [ordB, ordA, offlineCaptain],
+      section: "active",
+      now: NOW,
+    });
+    expect(mixedOrdered.map((row) => row.id)).toEqual(["OC", "OA", "OB"]);
+    const mixedPlanner = createThreadMovePlanner({
+      ordered: mixedOrdered,
+      allThreads: mixedOrdered,
+      section: "active",
+      reorderableEnvironmentIds: writable,
+    });
+    const moveUp = mixedPlanner(id("OB"), "up");
+    expect(moveUp).toEqual([{ id: id("OB"), orderKey: expect.any(String) }]);
+    expect(moveUp![0]!.orderKey < "h").toBe(true);
+    const mixedAvailability = computeThreadMoveAvailability({
+      ordered: mixedOrdered,
+      allThreads: mixedOrdered,
+      section: "active",
+      reorderableEnvironmentIds: writable,
+    });
+    expect(mixedAvailability.get(id("OB"))).toEqual({ canMoveUp: true, canMoveDown: false });
+    expect(mixedAvailability.get(id("OA"))).toEqual({ canMoveUp: false, canMoveDown: true });
   });
 
   it("moves a pinned group member up past the visible row above it", () => {
