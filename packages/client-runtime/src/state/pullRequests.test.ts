@@ -1,14 +1,26 @@
-import { ProjectId } from "@t3tools/contracts/baseSchemas";
+import {
+  IsoDateTime,
+  PositiveInt,
+  ProjectId,
+  TrimmedNonEmptyString,
+} from "@t3tools/contracts/baseSchemas";
+import type { PullRequestListEntry, PullRequestSummary } from "@t3tools/contracts/pullRequest";
+import { SourceControlProviderKind } from "@t3tools/contracts/sourceControl";
+import type { ThreadPullRequestLink } from "@t3tools/contracts/threadPullRequest";
 import { expect, it } from "@effect/vitest";
 
 import {
+  acceptsObservedMergeability,
   advanceScopedPullRequestRefreshState,
   appendPullRequestRefreshLog,
+  comparePullRequestSummaries,
   EMPTY_PULL_REQUEST_REFRESH_LOG,
+  newestPullRequestSummary,
   pullRequestRefreshMatchesList,
   pullRequestRefreshMatchesListStats,
   pullRequestRefreshMatchesRef,
   pullRequestRefreshMatchesStack,
+  reconcileThreadPullRequestSnapshots,
 } from "./pullRequests.ts";
 
 it("filters scoped pull request refresh events, handles reconnect gaps, and survives ring wraparound", () => {
@@ -595,4 +607,112 @@ it("matches Azure DevOps URL, legacy, shorthand, and selector panels against can
   expect(pullRequestRefreshMatchesListStats(coldAzureMutation, { refs: [otherOrgLegacyRef] })).toBe(
     false,
   );
+});
+
+it("handles unparseable updatedAt timestamps without returning NaN", () => {
+  const valid = { state: "open" as const, updatedAt: "2026-09-10T00:00:00Z", observedAt: 100 };
+  const empty = { state: "open" as const, updatedAt: "", observedAt: 200 };
+  const invalid = { state: "open" as const, updatedAt: "not-a-date", observedAt: 300 };
+
+  expect(comparePullRequestSummaries(empty, valid)).toBeGreaterThan(0);
+  expect(comparePullRequestSummaries(valid, empty)).toBeLessThan(0);
+  expect(comparePullRequestSummaries(invalid, valid)).toBeGreaterThan(0);
+  expect(comparePullRequestSummaries(valid, invalid)).toBeLessThan(0);
+
+  // When neither updatedAt parses, fall back to observedAt (or 0 when both are absent).
+  expect(comparePullRequestSummaries(empty, invalid)).toBeGreaterThan(0);
+  expect(comparePullRequestSummaries(invalid, empty)).toBeLessThan(0);
+  expect(
+    comparePullRequestSummaries(
+      { state: "open", updatedAt: "" },
+      { state: "open", updatedAt: "not-a-date" },
+    ),
+  ).toBe(0);
+
+  // Merged state still takes precedence over an unparseable timestamp.
+  expect(
+    comparePullRequestSummaries(
+      { state: "merged", updatedAt: "not-a-date" },
+      { state: "open", updatedAt: "2026-09-10T00:00:00Z" },
+    ),
+  ).toBeLessThan(0);
+
+  const makeSummary = (updatedAt: string, observedAt: number): PullRequestSummary => ({
+    provider: SourceControlProviderKind.make("github"),
+    projectId: ProjectId.make("project-1"),
+    repository: "acme/web",
+    number: 7,
+    title: "Widget",
+    url: "https://github.com/acme/web/pull/7",
+    state: "open",
+    isDraft: false,
+    headBranch: "feat/widget",
+    baseBranch: "main",
+    updatedAt,
+    observedAt,
+    author: { login: "octocat", name: null, avatarUrl: null },
+    mergeability: "mergeable",
+  });
+  const validSummary = makeSummary("2026-09-10T00:00:00Z", 100);
+  const emptySummary = makeSummary("", 200);
+  expect(newestPullRequestSummary(emptySummary, validSummary)).toBe(validSummary);
+  expect(newestPullRequestSummary(validSummary, emptySummary)).toBe(validSummary);
+
+  const link: ThreadPullRequestLink = {
+    host: TrimmedNonEmptyString.make("github.com"),
+    repository: TrimmedNonEmptyString.make("acme/web"),
+    number: PositiveInt.make(7),
+    url: TrimmedNonEmptyString.make("https://github.com/acme/web/pull/7"),
+    source: "manual",
+    linkedAt: IsoDateTime.make("2026-09-01T00:00:00Z"),
+    snapshot: {
+      state: "open",
+      title: TrimmedNonEmptyString.make("Saved title"),
+      headBranch: TrimmedNonEmptyString.make("feat/widget"),
+      baseBranch: TrimmedNonEmptyString.make("main"),
+      isDraft: false,
+      updatedAt: IsoDateTime.make("2026-09-10T00:00:00Z"),
+      syncedAt: IsoDateTime.make("2026-09-10T00:00:00Z"),
+    },
+    stack: null,
+  };
+  const links = [link];
+  expect(
+    reconcileThreadPullRequestSnapshots(links, () => ({
+      state: "open",
+      isDraft: false,
+      title: "Bad date title",
+      updatedAt: "not-a-date",
+    })),
+  ).toBe(links);
+
+  const makeEntry = (updatedAt: string, observedAt: number): PullRequestListEntry => ({
+    provider: SourceControlProviderKind.make("github"),
+    projectId: ProjectId.make("project-1"),
+    repository: "acme/web",
+    number: 7,
+    title: "Widget",
+    url: "https://github.com/acme/web/pull/7",
+    state: "open",
+    isDraft: false,
+    headBranch: "feat/widget",
+    baseBranch: "main",
+    updatedAt,
+    observedAt,
+    author: { login: "octocat", name: null, avatarUrl: null },
+    host: "github.com",
+    projectTitle: "web",
+    mergeability: "unknown",
+    additions: 1,
+    deletions: 0,
+    createdAt: "2026-09-01T00:00:00Z",
+    viewerReviewRequested: false,
+    labels: [],
+  });
+  expect(
+    acceptsObservedMergeability(makeEntry("", 100), makeSummary("2026-09-10T00:00:00Z", 50)),
+  ).toBe(true);
+  expect(
+    acceptsObservedMergeability(makeEntry("2026-09-10T00:00:00Z", 50), makeSummary("", 100)),
+  ).toBe(false);
 });

@@ -497,8 +497,15 @@ export function comparePullRequestSummaries(
 ): number {
   const merged = Number(incoming.state === "merged") - Number(current.state === "merged");
   if (merged !== 0) return merged;
-  const updated = Date.parse(incoming.updatedAt) - Date.parse(current.updatedAt);
-  if (updated !== 0) return updated;
+  const incomingUpdated = Date.parse(incoming.updatedAt);
+  const currentUpdated = Date.parse(current.updatedAt);
+  const incomingValid = Number.isFinite(incomingUpdated);
+  const currentValid = Number.isFinite(currentUpdated);
+  if (incomingValid && currentValid) {
+    if (incomingUpdated !== currentUpdated) return incomingUpdated - currentUpdated;
+  } else if (incomingValid !== currentValid) {
+    return incomingValid ? 1 : -1;
+  }
   if (current.observedAt === undefined && incoming.observedAt === undefined) return 0;
   return (incoming.observedAt ?? -Infinity) - (current.observedAt ?? -Infinity);
 }
