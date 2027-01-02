@@ -1125,10 +1125,13 @@ it.effect("a launch that omits its workspace follows the new-threads-in-a-worktr
 it.effect("a defaulted worktree launch checks the project folder and its repositories", () =>
   Effect.gen(function* () {
     const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
     const commitArgs = ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "--allow-empty"];
-    for (const [checkout, expected] of [
+    for (const [checkout, expected, count = 0] of [
       ["not a repository", "root"],
-      ["nested repository", "task folder"],
+      ["nested repository", "task folder", 1],
+      ["nine nested repositories", "task folder", 9],
+      ["nested repository without commits", "root", 1],
       ["custom layout", "task folder"],
       ["no commit yet", "root"],
       ["branch tip object missing", "worktree"],
@@ -1143,14 +1146,20 @@ it.effect("a defaulted worktree launch checks the project folder and its reposit
         defaultThreadEnvMode: "worktree",
       });
       const git = yield* GitVcsDriver.GitVcsDriver.pipe(Effect.provideContext(built));
-      if (checkout === "nested repository") {
-        const cwd = `${repo}/app`;
-        yield* fileSystem.makeDirectory(cwd);
-        for (const args of [
-          ["init", "-b", "main"],
-          [...commitArgs, "-m", "init"],
-        ])
-          yield* git.execute({ operation: "test.setupRepo", cwd, args });
+      const nested = Array.from({ length: count }, (_, i) => ({
+        path: path.join(repo, `app${i}`),
+      }));
+      if (count > 0) {
+        for (const { path: cwd } of nested) {
+          yield* fileSystem.makeDirectory(cwd);
+          yield* git.execute({ operation: "test.setupRepo", cwd, args: ["init", "-b", "main"] });
+          if (expected === "task folder")
+            yield* git.execute({
+              operation: "test.setupRepo",
+              cwd,
+              args: [...commitArgs, "-m", "init"],
+            });
+        }
       } else if (checkout === "custom layout") {
         yield* fileSystem.writeFileString(
           `${repo}/t3.json`,
@@ -1187,6 +1196,7 @@ it.effect("a defaulted worktree launch checks the project folder and its reposit
           type: "worktree",
           baseRef: "HEAD",
           startFromOrigin: true,
+          ...(count === 9 ? { repositories: nested, discoveredOptional: true } : {}),
         });
       } else {
         expect(

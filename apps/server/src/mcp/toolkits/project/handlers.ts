@@ -18,12 +18,14 @@ import {
 import type { Project as ProjectRecord } from "@t3tools/contracts/project";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import { T3_PROJECT_FILE_NAME } from "@t3tools/contracts/t3ProjectFile";
-import type { TaskFolderError } from "@t3tools/contracts/workspaceFolders";
+import {
+  TASK_FOLDER_DEFAULT_REPOSITORIES_MAX,
+  type TaskFolderError,
+} from "@t3tools/contracts/workspaceFolders";
 import type * as Tool from "effect/ai/Tool";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
-import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import { OrchestratorRuntimeModeAboveCeilingError } from "../../../orchestration-v2/Orchestrator.ts";
 import { outputRequestProblem } from "../../../orchestration-v2/runOutput.ts";
@@ -39,6 +41,7 @@ import { mutateProjectWithClone } from "../../../project/ProjectMutation.ts";
 import * as ManagedProjectFolders from "../../../project/ManagedProjectFolders.ts";
 import * as Repositories from "../../../sourceControl/SourceControlRepositoryService.ts";
 import * as GitVcsDriver from "../../../vcs/GitVcsDriver.ts";
+import * as TaskFolders from "../../../workspace/TaskFolders.ts";
 import * as WorkspacePaths from "../../../workspace/WorkspacePaths.ts";
 import * as ServerSettings from "../../../serverSettings.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
@@ -168,7 +171,7 @@ const NON_REPOSITORY_FATAL =
 const defaultWorktreeStrategy = Effect.fn("mcp.defaultWorktreeStrategy")(function* (
   workspaceRoot: string,
 ): Effect.fn.Return<
-  OrchestrationV2ThreadLaunchWorkspaceStrategy | undefined,
+  OrchestrationV2ThreadLaunchWorkspaceStrategy | { type: "plain" } | undefined,
   OrchestratorMcpFailure,
   GitVcsDriver.GitVcsDriver
 > {
@@ -191,9 +194,7 @@ const defaultWorktreeStrategy = Effect.fn("mcp.defaultWorktreeStrategy")(functio
     })
     .pipe(Effect.orElseSucceed(() => null));
   if (commit?.exitCode === 1) return undefined;
-  // A plain folder can still have a task folder. Each repository chooses its own base.
-  if (commit !== null && NON_REPOSITORY_FATAL.test(commit.stderr))
-    return { type: "worktree", baseRef: GitRefName.make("HEAD") };
+  if (commit !== null && NON_REPOSITORY_FATAL.test(commit.stderr)) return { type: "plain" };
   if (commit?.exitCode !== 0) return yield* unreadable;
   // symbolic-ref skips the index, so a held index lock cannot drop the launch into the shared checkout.
   const head = yield* git
@@ -209,6 +210,32 @@ const defaultWorktreeStrategy = Effect.fn("mcp.defaultWorktreeStrategy")(functio
   const branch = head?.exitCode === 0 ? trimAsciiWhitespace(head.stdout) : "";
   if (branch.length === 0) return yield* unreadable;
   return { type: "worktree" as const, baseRef: branch };
+});
+
+// A plain folder has no base branch to validate. Each repository uses its own default.
+const plainFolderStrategy = Effect.fn("mcp.plainFolderStrategy")(function* (
+  projectId: ProjectId,
+  startFromOrigin: boolean | undefined,
+): Effect.fn.Return<
+  OrchestrationV2ThreadLaunchWorkspaceStrategy,
+  OrchestratorMcpFailure,
+  TaskFolders.TaskFolders
+> {
+  const folders = yield* TaskFolders.TaskFolders;
+  const plan = yield* folders
+    .plan({ projectId, uncapped: true })
+    .pipe(Effect.mapError(unavailable));
+  if (plan === null || (!plan.laysOutFolder && plan.repositories.length === 0))
+    return { type: "root" };
+  const strategy = { type: "worktree" as const, baseRef: GitRefName.make("HEAD"), startFromOrigin };
+  // Above the default limit, omitting the selection would leave out every repository.
+  if (plan.laysOutFolder || plan.repositories.length <= TASK_FOLDER_DEFAULT_REPOSITORIES_MAX)
+    return strategy;
+  return {
+    ...strategy,
+    repositories: plan.repositories.map(({ path }) => ({ path })),
+    discoveredOptional: true,
+  };
 });
 
 const access = Effect.gen(function* () {
@@ -542,7 +569,7 @@ const launchesThread = McpToolAccess.startsThreads(
           : workspaceStrategy;
       // An omitted startFromOrigin follows the new-worktree setting, as the composer and
       // t3_worktree_handoff do. Otherwise a stale local branch silently becomes the base.
-      let strategy =
+      const strategy =
         projectSettings !== undefined &&
         requestedStrategy?.type === "worktree" &&
         requestedStrategy.startFromOrigin === undefined
@@ -552,28 +579,19 @@ const launchesThread = McpToolAccess.startsThreads(
             }
           : requestedStrategy;
       // Reject unresolved base refs and blocked branch names before accepting a launch; worktree provisioning happens later.
-      if (!replaying && strategy?.type === "worktree") {
-        const launches = yield* ThreadLaunch.ThreadLaunchService;
-        const checked = yield* Effect.result(
-          launches.checkWorktreeBase({ projectId, workspaceStrategy: strategy }),
+      if (!replaying && strategy?.type === "worktree")
+        yield* ThreadLaunch.ThreadLaunchService.pipe(
+          Effect.flatMap((launches) =>
+            launches.checkWorktreeBase({ projectId, workspaceStrategy: strategy }),
+          ),
+          Effect.mapError(
+            (error) =>
+              new OrchestratorMcpFailure({
+                code: "invalid_request",
+                message: `${error.message} No thread was created. ${worktreeCheckHint(error, strategy)}`,
+              }),
+          ),
         );
-        if (Result.isFailure(checked)) {
-          const error = checked.failure;
-          // Only a default may fall back when the folder has neither a repository nor a layout.
-          if (
-            workspaceStrategy === undefined &&
-            strategy.baseRef === "HEAD" &&
-            error._tag === "ThreadLaunchNotRepositoryError"
-          ) {
-            strategy = { type: "root" };
-          } else {
-            return yield* new OrchestratorMcpFailure({
-              code: "invalid_request",
-              message: `${error.message} No thread was created. ${worktreeCheckHint(error, strategy)}`,
-            });
-          }
-        }
-      }
       // A caller outside a thread has nothing to inherit, so it starts with the
       // project's effective defaults, as the composer does. Its mode stays
       // within the ceiling it was approved with.
@@ -657,7 +675,10 @@ const launchesThread = McpToolAccess.startsThreads(
         interactionMode,
         // A worker gets its caller's tools as they are now; later changes stay with the caller.
         ...(caller?.toolOverrides === undefined ? {} : { toolOverrides: caller.toolOverrides }),
-        workspaceStrategy: strategy ?? { type: "root" },
+        workspaceStrategy:
+          strategy?.type === "plain"
+            ? yield* plainFolderStrategy(projectId, projectSettings?.newWorktreesStartFromOrigin)
+            : (strategy ?? { type: "root" }),
         // A blank message is no message: clients that fill every optional field send "".
         ...(!input.message?.trim() && attachments.length === 0
           ? {}
