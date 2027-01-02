@@ -2540,6 +2540,33 @@ describe("AcpRegistryAdapter", () => {
       }).pipe(Effect.provide(layerTest)),
   );
 
+  it.effect(
+    "fails a fresh registry v2 session on running then idle end_turn error without a user echo while ignoring stale idle",
+    () =>
+      Effect.gen(function* () {
+        const reg = yield* openRegistryHarness({
+          runtime: {
+            onPrompt: (_p, _o, ctrl) =>
+              emit(
+                ctrl,
+                u.idle("end_turn"),
+                u.state("running"),
+                u.idle("end_turn", { error: { code: -32603, message: "boom" } }),
+              ).pipe(
+                Effect.as({
+                  stopReason: "end_turn",
+                  error: { code: -32603, message: "boom" },
+                }),
+              ),
+          },
+        });
+        const { terminal } = yield* reg.thread.turn("test prompt");
+        assert.equal(terminal.status, "failed");
+        assert.equal(terminal.failure?.code, "-32603");
+        assert.equal(terminal.failure?.message, "boom");
+      }).pipe(Effect.provide(layerTest)),
+  );
+
   it.effect("keeps Claude activity after a refused Stop and closes it on retry", () =>
     Effect.gen(function* () {
       const turn1Started = yield* Deferred.make<void>();

@@ -8610,6 +8610,14 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             if (update.sessionUpdate === "state_update") {
               agentWork = update;
               agentBackgroundWork = update.background ?? null;
+              if (
+                context !== null &&
+                !context.finalized &&
+                update.state === "running" &&
+                (yield* Deferred.isDone(context.promptDispatched))
+              ) {
+                context.workAccepted = true;
+              }
               // An open turn publishes the roster when it completes.
               yield* refreshSettledBackgroundRoster(notification.sessionId);
             }
@@ -12812,10 +12820,10 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   if (settle.compactSession !== undefined) {
                     yield* markSessionCompacted(context.nativeThreadId);
                   } else if (
-                    result.stopReason !== "cancelled" &&
-                    result.stopReason !== "refusal" &&
-                    result.stopReason !== "error" &&
-                    result.error == null
+                    result.error == null &&
+                    (result.stopReason === "end_turn" ||
+                      result.stopReason === "max_tokens" ||
+                      result.stopReason === "max_turn_requests")
                   ) {
                     const promptParts = settle.promptParts;
                     confirmInstructions(promptParts?.sentInstructions);

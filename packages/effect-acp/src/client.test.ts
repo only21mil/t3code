@@ -858,6 +858,44 @@ it.layer(NodeServices.layer)("effect-acp client", (it) => {
         }),
       );
       assert.deepEqual(yield* Fiber.join(cancelledPrompt), { stopReason: "cancelled" });
+      for (const { raw, expected } of [
+        {
+          raw: { stopReason: "end_turn", error: { code: -32603, message: "boom" } },
+          expected: { stopReason: "end_turn", error: { code: -32603, message: "boom" } },
+        },
+        {
+          raw: { stopReason: "end_turn", usage: {}, error: { code: -32603, message: "boom" } },
+          expected: { stopReason: "end_turn", error: { code: -32603, message: "boom" } },
+        },
+        {
+          raw: { stopReason: "interrupted" },
+          expected: { stopReason: "interrupted" },
+        },
+        {
+          raw: { stopReason: "" },
+          expected: { stopReason: "" },
+        },
+        {
+          raw: { stopReason: "error", error: { code: -32603, message: "boom" } },
+          expected: { stopReason: "error", error: { code: -32603, message: "boom" } },
+        },
+      ]) {
+        const nextPrompt = yield* acp.agent
+          .prompt({ sessionId: "pi-session-1", prompt: [{ type: "text", text: "check" }] })
+          .pipe(Effect.forkScoped);
+        const nextRequest = yield* Queue.take(output).pipe(
+          Effect.flatMap(Schema.decodeEffect(Schema.fromJsonString(PromptRequestV1))),
+        );
+        yield* Queue.offer(
+          input,
+          yield* encodeJsonl(Schema.Unknown, {
+            jsonrpc: "2.0",
+            id: nextRequest.id,
+            result: raw,
+          }),
+        );
+        assert.deepEqual(yield* Fiber.join(nextPrompt), expected);
+      }
       assert.deepEqual(yield* Ref.get(updates), [
         {
           sessionId: "pi-session-1",

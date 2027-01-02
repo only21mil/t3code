@@ -1340,19 +1340,40 @@ describe("AcpAdapter", () => {
       expectedCode: "interrupted",
       expectedMessage: "The agent stopped unexpectedly (interrupted).",
     },
+    {
+      label: "empty stopReason",
+      response: { stopReason: "" },
+      expectedCode: null,
+      expectedMessage: "The agent stopped unexpectedly.",
+    },
   ] as const)(
-    "fails a prompt that settles with $label instead of completing it",
+    "fails a prompt that settles with $label and leaves appContext undelivered",
     ({ response, expectedCode, expectedMessage }) =>
       Effect.gen(function* () {
+        const responses: Array<EffectAcpSchema.PromptResponse> = [response, END_TURN];
+        const prompts: Array<string> = [];
         const acp = yield* openAcpHarness({
           runtime: {
-            onPrompt: () => Effect.succeed(response),
+            onPrompt: (payload) => {
+              prompts.push(promptText(payload));
+              return Effect.succeed(responses.shift() ?? END_TURN);
+            },
           },
         });
-        const { terminal } = yield* acp.thread.turn("Run the task.");
+        const appContext = [
+          {
+            key: "mcp_app_item-1",
+            text: "Keep retrying this context.",
+            updatedAt: "2026-11-23T14:02:17.000Z",
+          },
+        ];
+        const { terminal } = yield* acp.thread.turn("Run the task.", { appContext });
         assert.equal(terminal.status, "failed");
         assert.equal(terminal.failure?.code, expectedCode);
         assert.equal(terminal.failure?.message, expectedMessage);
+        const retry = yield* acp.thread.turn("Retry the task.", { appContext });
+        assert.equal(retry.terminal.status, "completed");
+        assert.include(prompts[1] ?? "", "Keep retrying this context.");
       }).pipe(Effect.provide(layerTest)),
   );
 
