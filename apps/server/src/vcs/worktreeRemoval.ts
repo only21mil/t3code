@@ -121,6 +121,25 @@ const putBack = Effect.fnUntraced(function* (
   return emptied;
 });
 
+const isRemovalAsideFor = (path: Path.Path, aside: string, worktreePath: string | null) =>
+  path.isAbsolute(aside) &&
+  (worktreePath === null
+    ? path.basename(aside).includes(".removing-")
+    : path.basename(aside).startsWith(`${path.basename(worktreePath)}.removing-`));
+
+/** True when `adminDir`'s removal marker still names an existing moved checkout sibling. */
+export const hasPendingRemovalAside = Effect.fn("WorktreeRemoval.hasPendingRemovalAside")(
+  function* (adminDir: string, worktreePath: string | null) {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const aside = yield* fileSystem
+      .readFileString(path.join(adminDir, REMOVAL_MARK))
+      .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(null)));
+    if (aside === null || !isRemovalAsideFor(path, aside, worktreePath)) return false;
+    return yield* fileSystem.exists(aside).pipe(Effect.orElseSucceed(() => true));
+  },
+);
+
 /**
  * Puts back the files of a removal that was killed while it moved them (see
  * `worktreeContentsWorker.ts`). Hold the worktree's workspace lease: a running removal has the
@@ -138,15 +157,21 @@ export const undoStoppedRemoval = Effect.fn("WorktreeRemoval.undoStoppedRemoval"
     .readFileString(mark)
     .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(null)));
   if (aside === null) return;
-  const root = yield* fileSystem.realPath(worktreePath);
+  const rootExists = yield* fileSystem.lstat(worktreePath).pipe(
+    Effect.as(true),
+    Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(false)),
+  );
+  const root = rootExists
+    ? yield* fileSystem.realPath(worktreePath)
+    : yield* fileSystem.realPath(path.dirname(worktreePath)).pipe(
+        Effect.map((parent) => path.join(parent, path.basename(worktreePath))),
+        Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(null)),
+      );
   // A mark cut short while it was written names no such folder, and nothing had moved yet.
-  if (
-    path.isAbsolute(aside) &&
-    path.basename(aside).startsWith(`${path.basename(root)}.removing-`) &&
-    (yield* fileSystem.exists(aside))
-  ) {
+  if (root !== null && isRemovalAsideFor(path, aside, root) && (yield* fileSystem.exists(aside))) {
     yield* Effect.logWarning("undoing a stopped worktree removal", { worktreePath, aside });
-    if (!(yield* putBack(aside, root)))
+    if (!rootExists) yield* fileSystem.rename(aside, root);
+    else if (!(yield* putBack(aside, root)))
       yield* Effect.logWarning("kept files a stopped worktree removal moved and that exist again", {
         worktreePath,
         aside,

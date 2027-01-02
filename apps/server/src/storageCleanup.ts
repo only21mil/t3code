@@ -76,6 +76,7 @@ import * as CheckpointCaptureIndex from "./vcs/checkpointCaptureIndex.ts";
 import * as GitVcsDriver from "./vcs/GitVcsDriver.ts";
 import { isNonRepositoryGitStderr } from "./vcs/GitVcsDriverCore.ts";
 import {
+  hasPendingRemovalAside,
   isLinkedWorktree,
   linkedAdminDir,
   PAUSED_OPERATION_STATES,
@@ -1640,6 +1641,8 @@ const make = Effect.gen(function* () {
       // A removal Git refused keeps its checkout, and the next sweep looks at it again.
       if (yield* fs.exists(entry.path).pipe(Effect.orElseSucceed(() => true))) return;
       if (!(yield* fs.exists(adminDir).pipe(Effect.orElseSucceed(() => true)))) return;
+      // Keep the admin directory while its marker still points to a moved checkout sibling.
+      if (yield* hasPendingRemovalAside(adminDir, entry.path)) return;
       const others = (yield* readLeftovers).filter((leftover) => leftover.adminDir !== adminDir);
       yield* writeLeftovers([...others, { adminDir, entry }]);
     },
@@ -1657,6 +1660,13 @@ const make = Effect.gen(function* () {
       const current = yield* worktreeAdminDir(path.dirname(gitFile.value));
       if ((yield* fs.realPath(current)) === (yield* fs.realPath(adminDir))) return false;
     }
+    if (
+      yield* hasPendingRemovalAside(
+        adminDir,
+        Option.isSome(gitFile) ? path.dirname(gitFile.value) : null,
+      )
+    )
+      return false;
     yield* fs.remove(adminDir, { recursive: true });
     return true;
   });

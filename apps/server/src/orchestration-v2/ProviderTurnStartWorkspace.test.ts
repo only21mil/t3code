@@ -462,6 +462,24 @@ it.effect("keeps files written since a worktree removal was stopped", () =>
   }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect("restores a worktree whose entire directory was moved aside by a stopped removal", () =>
+  Effect.gen(function* () {
+    const { fs, path, workspaceRoot, worktreePath, git, restore, thread } = yield* fixture;
+    yield* git(workspaceRoot, ["worktree", "add", "-b", thread.branch, worktreePath]);
+    const adminDir = yield* git(worktreePath, ["rev-parse", "--absolute-git-dir"]);
+    yield* fs.writeFileString(path.join(worktreePath, ".env"), "SECRET=1\n");
+    const aside = `${worktreePath}.removing-abc123`;
+    yield* fs.writeFileString(path.join(adminDir, "t3-removing"), aside);
+    yield* fs.rename(worktreePath, aside);
+
+    yield* restore.restore(thread);
+    assert.isTrue(yield* fs.exists(path.join(worktreePath, ".git")));
+    assert.equal(yield* fs.readFileString(path.join(worktreePath, ".env")), "SECRET=1\n");
+    assert.isFalse(yield* fs.exists(aside));
+    assert.isFalse(yield* fs.exists(path.join(adminDir, "t3-removing")));
+  }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("leaves setup pending when a task folder's own folder is recreated", () =>
   Effect.gen(function* () {
     const { fs, path, workspaceRoot, worktreePath, restore, thread } = yield* fixture;

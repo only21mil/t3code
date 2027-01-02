@@ -104,6 +104,7 @@ function refuseImmutableFlags(
         env,
       });
       if (result.error || result.status !== 0) return "fallback-chmod";
+      const expectAbsolute = NodePath.isAbsolute(targets[0] ?? directoryFlagsOnly[0] ?? "");
       // Parse the flag prefix independently of the filename so embedded CRs are preserved.
       for (const line of result.stdout.split("\n")) {
         if (line === "") continue;
@@ -111,6 +112,9 @@ function refuseImmutableFlags(
         if (space >= 8 && /^[a-zA-Z-]+$/.test(line.slice(0, space))) {
           const flags = line.slice(0, space);
           const entryPath = line.slice(space + 1);
+          if (entryPath === "" || (expectAbsolute && !NodePath.isAbsolute(entryPath))) {
+            return "fallback-chmod";
+          }
           if (entryPath.endsWith("/..")) continue;
           if (flags.includes("i") || flags.includes("a")) throw epermUnlink(entryPath);
           continue;
@@ -692,8 +696,17 @@ export function removeWorktreeContents(
     }
     throw cause;
   }
+  // Deletion cannot be rolled back; clear the lock and mark so a killed deleteTree never
+  // causes recovery to restore a half-deleted checkout.
+  if (headLock !== undefined) {
+    fs.rmSync(headLock, { force: true });
+    headLock = undefined;
+  }
+  if (markWritten) {
+    fs.rmSync(mark, { force: true });
+    markWritten = false;
+  }
   for (const aside of asides) deleteTree(aside);
-  if (markWritten) fs.rmSync(mark, { force: true });
 }
 
 /**
