@@ -22,6 +22,7 @@ import { errorDisplayMessage } from "../errors/translatable.ts";
 import type { LinkRequestItem } from "../linkRequest.ts";
 import type { SecretRequestItem } from "../secretRequest.ts";
 import { parseThreadKey, threadKey } from "./entities.ts";
+import type { EnvironmentShellState } from "./environmentShells.ts";
 import {
   type EnvironmentThreadShell,
   type EnvironmentThreadStructure,
@@ -1027,6 +1028,7 @@ type CaptainLeadSubagent = {
         readonly environmentId: EnvironmentId;
         readonly threadId: ThreadId;
         readonly claimId?: string | undefined;
+        readonly pinned?: boolean | undefined;
       }
     | undefined;
 };
@@ -1085,28 +1087,73 @@ export function captainLinkedPinnedKeys(
 }
 
 /**
+ * Known remote pin states from a captain's link claims and ordinary remote delegated children.
+ * Keys with unknown pin state (absent from older servers) are omitted.
+ */
+export function captainRemotePinStates(
+  linkedThreads:
+    | ReadonlyArray<Pick<OrchestrationV2LinkedThreadClaim, "environmentId" | "threadId" | "pinned">>
+    | undefined,
+  rows?: ReadonlyArray<Pick<CaptainLeadRow, "subagent" | "rawSubagent">>,
+): ReadonlyMap<string, boolean> {
+  const states = new Map<string, boolean>();
+  if (linkedThreads !== undefined) {
+    for (const claim of linkedThreads) {
+      if (claim.pinned !== undefined) {
+        states.set(
+          threadKey({ environmentId: claim.environmentId, threadId: claim.threadId }),
+          claim.pinned,
+        );
+      }
+    }
+  }
+  if (rows !== undefined) {
+    for (const row of rows) {
+      const remote = (row.rawSubagent ?? row.subagent)?.remoteChild;
+      if (remote?.pinned !== undefined) {
+        states.set(
+          threadKey({ environmentId: remote.environmentId, threadId: remote.threadId }),
+          remote.pinned,
+        );
+      }
+    }
+  }
+  return states;
+}
+
+/**
  * Creates an atom resolving which of the given remote thread keys are pinned on their own machines.
- * A direct thread shell takes precedence; when absent, falls back to the captain's link claim.
+ * A live direct thread shell takes precedence; when absent or stale, the captain's recorded pin
+ * state wins. When neither is live/known, falls back to any cached direct shell.
  */
 export function createCaptainRemotePinnedKeysAtom(
   quietThreadShellAtom: (ref: ScopedThreadRef) => Atom.Atom<EnvironmentThreadShell | null>,
+  shellStateAtom?: (
+    environmentId: EnvironmentId,
+  ) => Atom.Atom<Pick<EnvironmentShellState, "status">>,
 ): (
   refs: ReadonlyArray<ScopedThreadRef>,
-  fallbackPinnedKeys?: ReadonlySet<string>,
+  fallbackPinned?: ReadonlyMap<string, boolean> | ReadonlySet<string>,
 ) => Atom.Atom<ReadonlySet<string>> {
   const emptyAtom = Atom.make<ReadonlySet<string>>(EMPTY_PINNED_KEYS).pipe(
     Atom.withLabel("captain-remote-pinned-keys:empty"),
   );
   const family = Atom.family((serialized: string) => {
     let previous: ReadonlySet<string> = EMPTY_PINNED_KEYS;
-    const targets = (JSON.parse(serialized) as ReadonlyArray<readonly [string, boolean]>).map(
-      ([key, fallbackPinned]) => ({ key, ref: parseThreadKey(key), fallbackPinned }),
-    );
+    const targets = (
+      JSON.parse(serialized) as ReadonlyArray<readonly [string, boolean | null]>
+    ).map(([key, fallbackPinned]) => ({ key, ref: parseThreadKey(key), fallbackPinned }));
     return Atom.make((get) => {
       const next = new Set<string>();
       for (const { key, ref, fallbackPinned } of targets) {
         const shell = get(quietThreadShellAtom(ref));
-        if (shell !== null ? shell.pinnedAt != null : fallbackPinned) {
+        const directLive =
+          shellStateAtom === undefined || get(shellStateAtom(ref.environmentId)).status === "live";
+        const pinned =
+          shell !== null && (directLive || fallbackPinned === null)
+            ? shell.pinnedAt != null
+            : fallbackPinned === true;
+        if (pinned) {
           next.add(key);
         }
       }
@@ -1121,12 +1168,21 @@ export function createCaptainRemotePinnedKeysAtom(
       return next;
     }).pipe(Atom.setIdleTTL(0), Atom.withLabel("captain-remote-pinned-keys"));
   });
-  return (refs, fallbackPinnedKeys) => {
+  return (refs, fallbackPinned) => {
     if (refs.length === 0) return emptyAtom;
-    const unique = new Map<string, boolean>();
+    const unique = new Map<string, boolean | null>();
     for (const ref of refs) {
       const key = threadKey(ref);
-      if (!unique.has(key)) unique.set(key, fallbackPinnedKeys?.has(key) === true);
+      if (unique.has(key)) continue;
+      const value =
+        fallbackPinned === undefined
+          ? null
+          : fallbackPinned instanceof Map
+            ? (fallbackPinned.get(key) ?? null)
+            : fallbackPinned.has(key)
+              ? true
+              : null;
+      unique.set(key, value);
     }
     const entries = [...unique.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
     return family(JSON.stringify(entries));

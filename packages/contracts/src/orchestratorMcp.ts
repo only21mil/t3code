@@ -1079,7 +1079,7 @@ export type OrchestratorMcpCaptainClaimResult = typeof OrchestratorMcpCaptainCla
 
 export const MAX_CAPTAIN_CLAIM_PIN_WATCH_CLAIMS = 200;
 
-/** Watches pin state for threads the calling environment holds under active captain claims. */
+/** Watches pin state for threads the calling environment holds under active captain claims or delegations. */
 export const OrchestratorMcpCaptainClaimPinsInput = Schema.Struct({
   claims: Schema.Array(
     Schema.Struct({
@@ -1089,6 +1089,17 @@ export const OrchestratorMcpCaptainClaimPinsInput = Schema.Struct({
       pinned: Schema.optional(Schema.Boolean),
     }),
   ).check(Schema.isMaxLength(MAX_CAPTAIN_CLAIM_PIN_WATCH_CLAIMS)),
+  delegated: Schema.optional(
+    Schema.Array(
+      Schema.Struct({
+        threadId: ThreadId,
+        captainEnvironmentId: EnvironmentId,
+        captainThreadId: ThreadId,
+        /** Pin state currently recorded by the caller. Absent when unknown. */
+        pinned: Schema.optional(Schema.Boolean),
+      }),
+    ).check(Schema.isMaxLength(MAX_CAPTAIN_CLAIM_PIN_WATCH_CLAIMS)),
+  ),
   timeoutMs: Schema.optional(PositiveInt),
 });
 export type OrchestratorMcpCaptainClaimPinsInput = typeof OrchestratorMcpCaptainClaimPinsInput.Type;
@@ -1100,6 +1111,15 @@ export const OrchestratorMcpCaptainClaimPinsResult = Schema.Struct({
       claimId: TrimmedNonEmptyString,
       pinned: Schema.Boolean,
     }),
+  ),
+  delegatedUpdates: Schema.optional(
+    Schema.Array(
+      Schema.Struct({
+        threadId: ThreadId,
+        captainThreadId: ThreadId,
+        pinned: Schema.Boolean,
+      }),
+    ),
   ),
   timedOut: Schema.Boolean,
 });
