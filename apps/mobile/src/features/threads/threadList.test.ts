@@ -1455,6 +1455,80 @@ describe("pending mobile thread moves", () => {
     expect(
       layout(apply([{ ...p, pinnedAt: null, pinOrderKey: null }, d, e, ord], inactiveDrop), null),
     ).toEqual(["D", "E", "P", "O"]);
+
+    // Returning a settled captain onto the lower half of its active ordinary group member keeps A,C.
+    const returningGroup = { id: "g-return", name: "Returning captain" };
+    const activeMember = row("A", "m", { group: returningGroup });
+    const returningCaptain = row("C", "a", {
+      group: returningGroup,
+      captain: true,
+      settledOverride: "settled",
+    });
+    const returningOrdered = getThreadListOrderedSection({
+      threads: [activeMember, returningCaptain],
+      section: "active",
+      now: NOW,
+    });
+    expect(returningOrdered.map((item) => item.id)).toEqual(["A"]);
+    const returningDrop = createThreadMovePlanner({
+      ordered: returningOrdered,
+      allThreads: [activeMember, returningCaptain],
+      section: "active",
+      now: NOW,
+      reorderableEnvironmentIds: new Set([environmentId]),
+    })(`${environmentId}:C`, {
+      section: "active",
+      targetId: `${environmentId}:A`,
+      placement: "after",
+    })!;
+    expect(
+      layout(
+        apply([activeMember, { ...returningCaptain, settledOverride: null }], returningDrop),
+        null,
+      ),
+    ).toEqual(["A", "C"]);
+    const returningPreview = threadArrangementPreviewTops({
+      sections: { arrangeablePinned: [], followers: [], active: returningOrdered },
+      threads: [activeMember, returningCaptain],
+      source: returningCaptain,
+      section: "active",
+      keys: new Map(returningDrop.map(({ id, orderKey }) => [id, orderKey])),
+      now: NOW,
+      boringSidebarEnabled: false,
+      workingShelfEnabled: false,
+      returnedAt: () => undefined,
+      headerHeight: 32,
+      rowHeight: 48,
+    })!;
+    expect(returningPreview.get(`${environmentId}:A`)).toBe(64);
+    expect(returningPreview.get(`${environmentId}:C`)).toBe(112);
+
+    // Same when the returning captain is snoozed instead of settled.
+    const snoozedReturningCaptain = row("ZC", "a", {
+      group: returningGroup,
+      captain: true,
+      snoozedUntil: "2099-01-01T00:00:00.000Z",
+    });
+    const snoozedReturningDrop = createThreadMovePlanner({
+      ordered: returningOrdered,
+      allThreads: [activeMember, snoozedReturningCaptain],
+      section: "active",
+      now: NOW,
+      reorderableEnvironmentIds: new Set([environmentId]),
+    })(`${environmentId}:ZC`, {
+      section: "active",
+      targetId: `${environmentId}:A`,
+      placement: "after",
+    })!;
+    expect(
+      layout(
+        apply(
+          [activeMember, { ...snoozedReturningCaptain, snoozedUntil: null }],
+          snoozedReturningDrop,
+        ),
+        null,
+      ),
+    ).toEqual(["A", "ZC"]);
   });
 });
 

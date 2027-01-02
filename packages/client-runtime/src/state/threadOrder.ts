@@ -207,7 +207,11 @@ function activeTiers(
   }
   const movedRow = options?.movedRow;
   if (movedRow) {
-    if (movedRow.captain) anyCaptain = true;
+    if (movedRow.captain) {
+      anyCaptain = true;
+      // Moving a captain into Active promotes its group before existing members are ranked.
+      if (movedRow.group) captainGroupIds.add(movedRow.group.id);
+    }
     if (movedRow.group) anyGroup = true;
     // A cross-section group move can bring unpinned captain followers back to Active.
     if (movedRow.group && options?.allRows && !captainGroupIds.has(movedRow.group.id)) {
