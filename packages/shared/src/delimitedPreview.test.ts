@@ -118,13 +118,38 @@ describe("delimited file previews", () => {
     ]);
     const afterSingleCell = createCsvPreviewDetector();
     expect(afterSingleCell.push("Product;Notes;Qty\nTea")).toBeUndefined();
-    expect(afterSingleCell.finish(true)).toBe(";");
+    expect(afterSingleCell.finish(true)).toBe(",");
     const afterSingleCellNewline = createCsvPreviewDetector();
     expect(afterSingleCellNewline.push("Product;Notes;Qty\nTea\n")).toBeUndefined();
-    expect(afterSingleCellNewline.finish(false)).toBe(";");
+    expect(afterSingleCellNewline.finish(false)).toBe(",");
     const splitAfterSingleCell = createCsvPreviewDetector();
     expect(splitAfterSingleCell.push("Product;Notes;Qty\nTea")).toBeUndefined();
     expect(splitAfterSingleCell.push('\n"Coffee";"Light\nroast";2\n"Milk";Cold;3')).toBe(";");
+    expect(parseDelimitedPreview("Score (1=bad; 5=good)\n4\n5", ",").rows).toEqual([
+      ["Score (1=bad; 5=good)"],
+      ["4"],
+      ["5"],
+    ]);
+    expect(
+      parseDelimitedPreview("Feedback; comments\nGreat\nToo slow", ",", { inputComplete: false })
+        .rows,
+    ).toEqual([["Feedback; comments"], ["Great"], ["Too slow"]]);
+    expect(parseDelimitedPreview("id,notes;more;extra\nfoo\nbar", ",").rows).toEqual([
+      ["id", "notes;more;extra"],
+      ["foo"],
+      ["bar"],
+    ]);
+    expect(
+      parseDelimitedPreview(
+        'Contacts; Europe\nNotes\nAlice,red;blue,"12 Main St\nLeeds"\nBob,green,London',
+        ",",
+      ).rows,
+    ).toEqual([
+      ["Contacts; Europe"],
+      ["Notes"],
+      ["Alice", "red;blue", "12 Main St\nLeeds"],
+      ["Bob", "green", "London"],
+    ]);
     expect(
       parseDelimitedPreview("Contacts; Europe; 2026\nNotes\nAlice,red;blue,12 Main St", ",").rows,
     ).toEqual([["Contacts; Europe; 2026"], ["Notes"], ["Alice", "red;blue", "12 Main St"]]);

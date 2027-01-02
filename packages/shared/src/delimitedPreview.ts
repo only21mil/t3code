@@ -156,14 +156,14 @@ export function createCsvPreviewDetector({ stripBom = true } = {}) {
       headerSemicolons = recordSemicolons;
       return headerSemicolons === 0 ? "," : undefined;
     }
+    dataRecords++;
     // A row with neither separator cannot distinguish comma from semicolon CSV.
     if (recordCommas === 0 && recordSemicolons === 0) return;
-    dataRecords++;
     // A comma-free header and a record that both hold semicolons are a ragged semicolon file, not
     // one column. Commas outside numbers mean a comma table under a title line with semicolons.
     if (recordSemicolons !== headerSemicolons)
       return headerCommas === 0 && recordSemicolons > 0 && onlyDecimalCommas ? ";" : ",";
-    if (headerCommas === 0 || recordCommas !== headerCommas) return ";";
+    if (headerCommas === 0 || recordCommas !== headerCommas) return quotedDelimiter ?? ";";
   }
 
   return {
