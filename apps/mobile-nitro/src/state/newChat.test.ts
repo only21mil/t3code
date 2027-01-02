@@ -1,6 +1,8 @@
 import { pullRequestComposerContext } from "@t3tools/client-runtime/pull-request-agent-tasks";
+import { pastedSecretReference } from "@t3tools/client-runtime/secret-request";
 import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { TRIAGE_PROMPT_FILE_NAME } from "@t3tools/contracts/server";
 import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import * as Atom from "effect/reactivity/Atom";
 import { beforeEach, expect, it, vi } from "vite-plus/test";
@@ -159,7 +161,10 @@ vi.mock("./threads.ts", () => ({
 
 import * as drafts from "./composerDrafts.ts";
 import {
+  activeVoiceDraftKeyAtom,
+  beginNewChat,
   beginNewChatFromPullRequest,
+  isNewChatDraftMachineLocked,
   moveUnsentNewChats,
   newChatDraftAtom,
   newChatSent,
@@ -195,6 +200,7 @@ beforeEach(() => {
   attachmentStore.clear();
   settingsAtoms.clear();
   saved.configs.clear();
+  appAtomRegistry.set(activeVoiceDraftKeyAtom, null);
   beginNewChatFromPullRequest({
     environmentId: EnvironmentId.make("env"),
     projectId: ProjectId.make("project"),
@@ -245,26 +251,27 @@ it("reopens only the unsent draft and moves its content when switching environme
 
   appAtomRegistry.set(newChatDraftAtom, saved);
   const other = EnvironmentId.make("other");
-  updateNewChat({ environmentId: other, projectId: null });
-  expect(drafts.readComposerDraft("env:unsent")).toEqual({ text: "", records: [] });
-  expect(drafts.readComposerDraft("other:unsent").text).toBe("Check the build");
-  expect(pending()).toEqual([]);
+  expect(updateNewChat({ environmentId: other, projectId: null })).toBe(true);
+  // While the destination has no project yet, the draft and its Unsent target stay on the source env.
+  expect(drafts.readComposerDraft("env:unsent")).toMatchObject({
+    text: "Check the build",
+    newChat: saved,
+  });
+  expect(drafts.readComposerDraft("other:unsent")).toEqual({ text: "", records: [] });
+  expect(pending()).toMatchObject([{ title: "Check the build", draftKey: "env:unsent" }]);
   selectNewChatProject(other, ProjectId.make("next"));
-  expect(drafts.readComposerDraft("other:unsent")).toEqual({
+  expect(drafts.readComposerDraft("env:unsent")).toEqual({ text: "", records: [] });
+  expect(drafts.readComposerDraft("other:unsent")).toMatchObject({
     text: "Check the build",
     records: [],
+    newChat: { environmentId: other, projectId: ProjectId.make("next"), threadId: "unsent" },
   });
   expect(appAtomRegistry.get(newChatDraftAtom)).toMatchObject({
     environmentId: other,
     projectId: ProjectId.make("next"),
   });
   expect(appAtomRegistry.get(newChatDraftAtom)).not.toHaveProperty("pullRequestReference");
-  // NewChatScreen persists newChat once projectId becomes non-null.
   const retargeted = appAtomRegistry.get(newChatDraftAtom)!;
-  drafts.setNewChatTarget(
-    { ...retargeted, environmentId: other, projectId: ProjectId.make("next") },
-    { attachments: [] },
-  );
   expect(pending()).toMatchObject([
     {
       title: "Check the build",
@@ -274,6 +281,283 @@ it("reopens only the unsent draft and moves its content when switching environme
   ]);
   drafts.setComposerDraftText("other:unsent", " ");
   expect(pending()).toEqual([]);
+});
+
+it("keeps an unsent draft recoverable in Unsent after switching to projectId null and starting a new chat", () => {
+  const envA = EnvironmentId.make("envA");
+  const envB = EnvironmentId.make("envB");
+  const projA = ProjectId.make("projA");
+  const threadId = ThreadId.make("switch-null");
+  const fromKey = `${envA}:${threadId}`;
+  const toKey = `${envB}:${threadId}`;
+  const draft = {
+    threadId,
+    environmentId: envA,
+    projectId: projA,
+    workspaceMode: null,
+    baseBranch: null,
+    startFromOrigin: null,
+    repositories: null,
+  };
+  appAtomRegistry.set(newChatDraftAtom, draft);
+  drafts.setComposerDraftText(fromKey, "Save me");
+  attachmentStore.set(fromKey, [photo]);
+  drafts.setNewChatTarget(draft, { attachments: [photo] });
+
+  expect(updateNewChat({ environmentId: envB, projectId: null })).toBe(true);
+
+  expect(drafts.readComposerDraft(fromKey)).toMatchObject({
+    text: "Save me",
+    newChat: draft,
+    newChatPicks: { attachments: [photo] },
+  });
+  expect(drafts.readComposerDraft(toKey)).toEqual({ text: "", records: [] });
+  expect(drafts.readComposerDraft(toKey).files).toBeUndefined();
+  expect(attachmentStore.get(fromKey)).toEqual([photo]);
+  expect(attachmentStore.get(toKey)).toBeUndefined();
+
+  beginNewChat();
+  expect(appAtomRegistry.get(pendingTasksAtom(undefined))).toMatchObject([
+    {
+      draftKey: fromKey,
+      environmentId: envA,
+      projectId: projA,
+      title: "Save me",
+    },
+  ]);
+  drafts.forgetNewChatTarget(fromKey);
+  drafts.clearComposerDraft(fromKey);
+});
+
+it("sets the destination newChat target before moving live attachments", () => {
+  const envA = EnvironmentId.make("envA");
+  const envB = EnvironmentId.make("envB");
+  const projA = ProjectId.make("projA");
+  const projB = ProjectId.make("projB");
+  const threadId = ThreadId.make("switch-order");
+  const fromKey = `${envA}:${threadId}`;
+  const toKey = `${envB}:${threadId}`;
+  const draft = {
+    threadId,
+    environmentId: envA,
+    projectId: projA,
+    workspaceMode: null,
+    baseBranch: null,
+    startFromOrigin: null,
+    repositories: null,
+  };
+  appAtomRegistry.set(newChatDraftAtom, draft);
+  attachmentStore.set(fromKey, [photo]);
+  drafts.setNewChatTarget(draft, { attachments: [photo] });
+
+  let destinationHadNewChatTarget = false;
+  moveDraftAttachments.mockImplementationOnce((from, to) => {
+    destinationHadNewChatTarget = drafts.readComposerDraft(to).newChat !== undefined;
+    const moved = attachmentStore.get(from) ?? [];
+    attachmentStore.set(to, [...moved]);
+    attachmentStore.delete(from);
+  });
+
+  selectNewChatProject(envB, projB);
+
+  expect(destinationHadNewChatTarget).toBe(true);
+  expect(drafts.readComposerDraft(toKey).files).toBeUndefined();
+  expect(drafts.readComposerDraft(toKey).newChat).toMatchObject({
+    environmentId: envB,
+    projectId: projB,
+  });
+  drafts.forgetNewChatTarget(toKey);
+  drafts.clearComposerDraft(toKey);
+});
+
+it("refuses to move a draft containing a pasted secret reference across environments", () => {
+  const envA = EnvironmentId.make("envA");
+  const envB = EnvironmentId.make("envB");
+  const projA = ProjectId.make("projA");
+  const projB = ProjectId.make("projB");
+  const threadId = ThreadId.make("switch-secret");
+  const fromKey = `${envA}:${threadId}`;
+  const toKey = `${envB}:${threadId}`;
+  const draft = {
+    threadId,
+    environmentId: envA,
+    projectId: projA,
+    workspaceMode: null,
+    baseBranch: null,
+    startFromOrigin: null,
+    repositories: null,
+  };
+  const secretText = `Use ${pastedSecretReference("API_KEY", "/Users/dev/.t3/secrets/files/0123456789abcdef0123456789abcdef")}`;
+  appAtomRegistry.set(newChatDraftAtom, draft);
+  drafts.setComposerDraftText(fromKey, secretText);
+  attachmentStore.set(fromKey, [photo]);
+  drafts.setNewChatTarget(draft, { attachments: [photo] });
+
+  expect(isNewChatDraftMachineLocked(draft)).toBe(true);
+  expect(updateNewChat({ environmentId: envB, projectId: null })).toBe(false);
+  expect(updateNewChat({ environmentId: envB, projectId: projB })).toBe(false);
+  selectNewChatProject(envB, projB);
+
+  expect(appAtomRegistry.get(newChatDraftAtom)).toEqual(draft);
+  expect(drafts.readComposerDraft(fromKey)).toMatchObject({ text: secretText, newChat: draft });
+  expect(drafts.readComposerDraft(toKey)).toEqual({ text: "", records: [] });
+  expect(attachmentStore.get(fromKey)).toEqual([photo]);
+  drafts.forgetNewChatTarget(fromKey);
+  drafts.clearComposerDraft(fromKey);
+});
+
+it("keeps a triage draft on its source environment until a destination prompt is prepared", () => {
+  const envA = EnvironmentId.make("envA");
+  const envB = EnvironmentId.make("envB");
+  const projA = ProjectId.make("projA");
+  const projB = ProjectId.make("projB");
+  const threadId = ThreadId.make("switch-triage");
+  const fromKey = `${envA}:${threadId}`;
+  const toKey = `${envB}:${threadId}`;
+  const draft = {
+    threadId,
+    environmentId: envA,
+    projectId: projA,
+    workspaceMode: null,
+    baseBranch: null,
+    startFromOrigin: null,
+    repositories: null,
+  };
+  const sourcePrompt = `Read [${TRIAGE_PROMPT_FILE_NAME}](file:///machine-a/playbook.md).\nExtra note.`;
+  const destPrompt = `Read [${TRIAGE_PROMPT_FILE_NAME}](file:///machine-b/playbook.md).`;
+  appAtomRegistry.set(newChatDraftAtom, draft);
+  drafts.setComposerDraftText(fromKey, sourcePrompt);
+  drafts.setNewChatTarget(draft, { attachments: [] });
+
+  expect(updateNewChat({ environmentId: envB, projectId: projB })).toBe(false);
+  expect(appAtomRegistry.get(newChatDraftAtom)).toEqual(draft);
+  expect(drafts.readComposerDraft(fromKey).text).toBe(sourcePrompt);
+  expect(drafts.readComposerDraft(toKey)).toEqual({ text: "", records: [] });
+
+  expect(
+    updateNewChat({ environmentId: envB, projectId: projB }, { preparedTriagePrompt: destPrompt }),
+  ).toBe(true);
+  expect(drafts.readComposerDraft(fromKey)).toEqual({ text: "", records: [] });
+  expect(drafts.readComposerDraft(toKey).text).toBe(
+    `Read [${TRIAGE_PROMPT_FILE_NAME}](file:///machine-b/playbook.md).\nExtra note.`,
+  );
+  drafts.forgetNewChatTarget(toKey);
+  drafts.clearComposerDraft(toKey);
+});
+
+it("keeps a draft on its source environment while voice dictation is active", () => {
+  const envA = EnvironmentId.make("envA");
+  const envB = EnvironmentId.make("envB");
+  const projA = ProjectId.make("projA");
+  const projB = ProjectId.make("projB");
+  const threadId = ThreadId.make("switch-voice");
+  const fromKey = `${envA}:${threadId}`;
+  const toKey = `${envB}:${threadId}`;
+  const draft = {
+    threadId,
+    environmentId: envA,
+    projectId: projA,
+    workspaceMode: null,
+    baseBranch: null,
+    startFromOrigin: null,
+    repositories: null,
+  };
+  appAtomRegistry.set(newChatDraftAtom, draft);
+  drafts.setComposerDraftText(fromKey, "Initial text");
+  drafts.setNewChatTarget(draft, { attachments: [] });
+  appAtomRegistry.set(activeVoiceDraftKeyAtom, fromKey);
+
+  expect(updateNewChat({ environmentId: envB, projectId: projB })).toBe(false);
+  expect(appAtomRegistry.get(newChatDraftAtom)).toEqual(draft);
+  expect(drafts.readComposerDraft(fromKey).text).toBe("Initial text");
+
+  // Transcription lands on the preserved source key before clearing the active flag.
+  drafts.setComposerDraftText(fromKey, "Initial text and transcript");
+  appAtomRegistry.set(activeVoiceDraftKeyAtom, null);
+
+  expect(updateNewChat({ environmentId: envB, projectId: projB })).toBe(true);
+  expect(drafts.readComposerDraft(fromKey)).toEqual({ text: "", records: [] });
+  expect(drafts.readComposerDraft(toKey).text).toBe("Initial text and transcript");
+  drafts.forgetNewChatTarget(toKey);
+  drafts.clearComposerDraft(toKey);
+});
+
+it("validates a migrated model pick against the destination fallback project once it resolves", () => {
+  const envA = EnvironmentId.make("envA");
+  const envB = EnvironmentId.make("envB");
+  const projA = ProjectId.make("projA");
+  const soleB = ProjectId.make("soleB");
+  const threadId = ThreadId.make("switch-fallback-model");
+  const fromKey = `${envA}:${threadId}`;
+  const toKey = `${envB}:${threadId}`;
+  const modelSelection = { instanceId: ProviderInstanceId.make("claudeAgent"), model: "opus" };
+  saved.configs.set(envB, {
+    settings: {
+      ...DEFAULT_SERVER_SETTINGS,
+      projectSettingsOverrides: {
+        [soleB]: {
+          providerInstances: {
+            claudeAgent: { enabled: false },
+          },
+        },
+      },
+    },
+    providers: [
+      {
+        instanceId: "claudeAgent",
+        driver: "claudeAgent",
+        enabled: true,
+        installed: true,
+        auth: { status: "authenticated" },
+        models: [
+          { slug: "opus", name: "opus", isCustom: false, isDefault: true, capabilities: null },
+        ],
+      },
+    ],
+  });
+  const draft = {
+    threadId,
+    environmentId: envA,
+    projectId: projA,
+    workspaceMode: null,
+    baseBranch: null,
+    startFromOrigin: null,
+    repositories: null,
+  };
+  appAtomRegistry.set(newChatDraftAtom, draft);
+  drafts.setComposerDraftText(fromKey, "Run on fallback");
+  const fromSettings = Atom.make<object>({
+    modelSelection,
+    runtimeMode: "full-access",
+  }).pipe(Atom.keepAlive);
+  settingsAtoms.set(fromKey, fromSettings);
+  drafts.setNewChatTarget(draft, {
+    modelSelection,
+    runtimeMode: "full-access",
+    attachments: [],
+  });
+
+  // Switching to envB with null project keeps the draft and pick on envA.
+  expect(updateNewChat({ environmentId: envB, projectId: null })).toBe(true);
+  expect(appAtomRegistry.get(fromSettings)).toEqual({
+    modelSelection,
+    runtimeMode: "full-access",
+  });
+  expect(drafts.readComposerDraft(toKey)).toEqual({ text: "", records: [] });
+
+  // Once envB's sole fallback project resolves, the disabled provider's pick is dropped.
+  expect(updateNewChat({ environmentId: envB, projectId: soleB })).toBe(true);
+  expect(appAtomRegistry.get(fromSettings)).toEqual({});
+  expect(appAtomRegistry.get(settingsAtoms.get(toKey)!)).toEqual({
+    runtimeMode: "full-access",
+  });
+  expect(drafts.readComposerDraft(toKey)).toMatchObject({
+    text: "Run on fallback",
+    newChat: { ...draft, environmentId: envB, projectId: soleB },
+    newChatPicks: { runtimeMode: "full-access", attachments: [] },
+  });
+  drafts.forgetNewChatTarget(toKey);
+  drafts.clearComposerDraft(toKey);
 });
 
 it("moves text, attachments, review comments, and compatible settings across environments without leaving an orphan", () => {

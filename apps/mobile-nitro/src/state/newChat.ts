@@ -2,6 +2,7 @@ import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { managedRuntimeModeDenial } from "@t3tools/client-runtime/contract-labels";
 import { rememberModelOptions } from "@t3tools/client-runtime/model-option-memory";
 import { deriveThreadTitleSeed } from "@t3tools/client-runtime/operations";
+import { pastedSecretReferenceFiles } from "@t3tools/client-runtime/secret-request";
 import {
   CommandId,
   EnvironmentId,
@@ -25,6 +26,7 @@ import {
   trimMessageText,
 } from "@t3tools/shared/model";
 import { resolveNewThreadEnvMode, resolveProjectSettings } from "@t3tools/shared/projectSettings";
+import { isTriagePrompt, replaceTriagePlaybookLink } from "@t3tools/shared/triagePrompt";
 import { resolveNewThreadModelSelection } from "@t3tools/shared/usageLimits";
 import * as Atom from "effect/reactivity/Atom";
 import { msg } from "gt-i18n";
@@ -49,6 +51,7 @@ import {
   forgetNewChatTarget,
   moveComposerDraft,
   readComposerDraft,
+  setComposerDraftText,
   setNewChatTarget,
   waitForComposerDraftsLoaded,
 } from "./composerDrafts.ts";
@@ -134,6 +137,42 @@ export const newChatDraftAtom = Atom.make<NewChatDraft | null>(null).pipe(
   Atom.keepAlive,
   Atom.withLabel("nitro:new-chat-draft"),
 );
+
+/** Draft key whose voice recording or transcription is in flight, kept on its environment until settled. */
+export const activeVoiceDraftKeyAtom = Atom.make<string | null>(null).pipe(
+  Atom.keepAlive,
+  Atom.withLabel("nitro:active-voice-draft-key"),
+);
+
+// When a draft switches to an environment with no project yet, its saved content stays on the
+// original key until a destination project is chosen, so leaving or relaunching keeps it in Unsent.
+let pendingMoveSource: ScopedThreadRef | null = null;
+
+function sourceRefOf(draft: NewChatDraft): ScopedThreadRef | null {
+  if (pendingMoveSource?.threadId === draft.threadId) return pendingMoveSource;
+  return draft.environmentId === null
+    ? null
+    : { environmentId: draft.environmentId, threadId: draft.threadId };
+}
+
+export function newChatDraftSourceKey(draft: NewChatDraft): string | null {
+  const sourceRef = sourceRefOf(draft);
+  return sourceRef === null ? null : `${sourceRef.environmentId}:${sourceRef.threadId}`;
+}
+
+export function isNewChatDraftMachineLocked(draft: NewChatDraft | null): boolean {
+  if (draft === null) return false;
+  const sourceKey = newChatDraftSourceKey(draft);
+  return (
+    sourceKey !== null && pastedSecretReferenceFiles(readComposerDraft(sourceKey).text).length > 0
+  );
+}
+
+export function isNewChatDraftVoiceActive(draft: NewChatDraft | null): boolean {
+  if (draft === null) return false;
+  const sourceKey = newChatDraftSourceKey(draft);
+  return sourceKey !== null && appAtomRegistry.get(activeVoiceDraftKeyAtom) === sourceKey;
+}
 
 function newChatTitle(text: string, attachments: ReadonlyArray<DraftAttachment>) {
   return deriveThreadTitleSeed(
@@ -325,6 +364,7 @@ export async function moveUnsentNewChats(
 
 /** Opens a draft: reuses the last project when `useLastProjectForNewThreads` is enabled. */
 export function beginNewChat(): void {
+  pendingMoveSource = null;
   const preferences = readPreferences();
   const previous = appAtomRegistry.get(newChatDraftAtom);
   const remembered = preferences.lastThreadProject;
@@ -351,6 +391,7 @@ export function beginNewChatFromPullRequest(input: {
   readonly projectId: ProjectId;
   readonly pullRequestReference: string;
 }): NewChatDraft {
+  pendingMoveSource = null;
   const draft: NewChatDraft = {
     ...freshDraft(),
     environmentId: input.environmentId,
@@ -364,6 +405,7 @@ export function beginNewChatFromPullRequest(input: {
 
 /** Opens a draft on one of a group's projects, for a thread that joins the group. */
 export function beginNewChatInGroup(projectRef: ScopedProjectRef, group: ThreadGroup): void {
+  pendingMoveSource = null;
   appAtomRegistry.set(newChatDraftAtom, {
     ...freshDraft(),
     environmentId: projectRef.environmentId,
@@ -372,14 +414,13 @@ export function beginNewChatInGroup(projectRef: ScopedProjectRef, group: ThreadG
   });
 }
 
-function moveNewChatDraftContent(from: NewChatDraft, to: NewChatDraft): void {
-  const fromEnv = from.environmentId;
-  const toEnv = to.environmentId;
-  if (fromEnv === null || toEnv === null || fromEnv === toEnv) return;
-  const fromRef: ScopedThreadRef = { environmentId: fromEnv, threadId: from.threadId };
-  const toRef: ScopedThreadRef = { environmentId: toEnv, threadId: to.threadId };
-  const fromKey = `${fromEnv}:${from.threadId}`;
-  const toKey = `${toEnv}:${to.threadId}`;
+type UpdateNewChatOptions = {
+  /** Prepared prompt from the destination machine so a triage draft updates its playbook link before moving. */
+  readonly preparedTriagePrompt?: string;
+};
+
+function readMoveSourceState(fromRef: ScopedThreadRef) {
+  const fromKey = `${fromRef.environmentId}:${fromRef.threadId}`;
   const source = readComposerDraft(fromKey);
   const ready = appAtomRegistry.get(newChatReadyAtom(fromKey));
   const liveAttachments = readDraftAttachments(fromKey);
@@ -389,7 +430,7 @@ function moveNewChatDraftContent(from: NewChatDraft, to: NewChatDraft): void {
   };
   const sourceSettings = appAtomRegistry.get(composerSettingsAtom(fromRef));
   const hasSourceSettings = Object.keys(sourceSettings).length > 0;
-  const effectiveSettings: ComposerSettings = hasSourceSettings ? sourceSettings : cachedSettings;
+  const hadPendingImports = draftImportsPending(fromKey);
   const hasSource =
     source.text !== "" ||
     source.records.length > 0 ||
@@ -397,21 +438,73 @@ function moveNewChatDraftContent(from: NewChatDraft, to: NewChatDraft): void {
     source.newChatPicks !== undefined ||
     liveAttachments.length > 0 ||
     cachedAttachments.length > 0 ||
-    draftImportsPending(fromKey) ||
+    hadPendingImports ||
     readPendingReviewComments(fromRef).length > 0 ||
     hasSourceSettings;
-  if (!hasSource) return;
+  return {
+    fromKey,
+    source,
+    liveAttachments,
+    cachedAttachments,
+    cachedSettings,
+    sourceSettings,
+    hasSourceSettings,
+    hadPendingImports,
+    hasSource,
+  };
+}
 
-  // Forget the old target before moving text/attachments so neither writes back to the old env key.
-  forgetNewChatTarget(fromKey);
-  if (source.text !== "" || source.records.length > 0) {
-    moveComposerDraft(fromKey, toKey);
+function canSwitchNewChatEnvironment(
+  fromRef: ScopedThreadRef,
+  toEnv: EnvironmentId,
+  options: UpdateNewChatOptions | undefined,
+): boolean {
+  if (fromRef.environmentId === toEnv) return true;
+  const fromKey = `${fromRef.environmentId}:${fromRef.threadId}`;
+  const text = readComposerDraft(fromKey).text;
+  if (pastedSecretReferenceFiles(text).length > 0) return false;
+  if (appAtomRegistry.get(activeVoiceDraftKeyAtom) === fromKey) return false;
+  if (isTriagePrompt(text) && options?.preparedTriagePrompt === undefined) return false;
+  return true;
+}
+
+function moveNewChatDraftContent(
+  fromRef: ScopedThreadRef,
+  to: NewChatDraft,
+  options: UpdateNewChatOptions | undefined,
+): void {
+  const fromEnv = fromRef.environmentId;
+  const toEnv = to.environmentId;
+  if (toEnv === null) return;
+  if (fromEnv === toEnv) {
+    if (pendingMoveSource?.threadId === to.threadId) pendingMoveSource = null;
+    return;
   }
-  moveDraftAttachments(fromKey, toKey, toEnv);
-  if (liveAttachments.length === 0 && cachedAttachments.length > 0) {
-    restoreDraftAttachments(toKey, toEnv, cachedAttachments);
+  const sourceState = readMoveSourceState(fromRef);
+  if (!sourceState.hasSource) {
+    if (pendingMoveSource?.threadId === to.threadId) pendingMoveSource = null;
+    return;
   }
-  moveReviewComments(fromRef, toRef);
+  // Keep the draft and its Unsent target on the original environment until a destination project is chosen.
+  if (to.projectId === null) {
+    pendingMoveSource = fromRef;
+    return;
+  }
+  pendingMoveSource = null;
+
+  const {
+    fromKey,
+    source,
+    liveAttachments,
+    cachedAttachments,
+    cachedSettings,
+    sourceSettings,
+    hasSourceSettings,
+    hadPendingImports,
+  } = sourceState;
+  const toRef: ScopedThreadRef = { environmentId: toEnv, threadId: to.threadId };
+  const toKey = `${toEnv}:${to.threadId}`;
+  const effectiveSettings: ComposerSettings = hasSourceSettings ? sourceSettings : cachedSettings;
 
   const { modelSelection, ...restSettings } = effectiveSettings;
   const config = appAtomRegistry.get(serverEnvironment.configValueAtom(toEnv));
@@ -422,29 +515,58 @@ function moveNewChatDraftContent(from: NewChatDraft, to: NewChatDraft): void {
       ? { modelSelection }
       : {}),
   };
+
+  // Forget the old target before moving text so moveComposerDraft does not copy the old env target.
+  forgetNewChatTarget(fromKey);
+  if (source.text !== "" || source.records.length > 0) {
+    moveComposerDraft(fromKey, toKey);
+  }
+  if (options?.preparedTriagePrompt !== undefined) {
+    const movedText = readComposerDraft(toKey).text;
+    const nextText = replaceTriagePlaybookLink(movedText, options.preparedTriagePrompt);
+    if (nextText !== movedText) setComposerDraftText(toKey, nextText);
+  }
+  const persistedAttachments = liveAttachments.length > 0 ? liveAttachments : cachedAttachments;
+  const shouldPersistTarget =
+    readComposerDraft(toKey).text.trim() !== "" ||
+    persistedAttachments.length > 0 ||
+    hadPendingImports;
+  // Set the destination target before moving attachments so setDraft never writes an orphan thread `files` entry.
+  if (shouldPersistTarget) {
+    setNewChatTarget(
+      { ...to, environmentId: toEnv, projectId: to.projectId },
+      { ...nextSettings, attachments: persistedAttachments },
+    );
+  }
+  moveDraftAttachments(fromKey, toKey, toEnv);
+  if (liveAttachments.length === 0 && cachedAttachments.length > 0) {
+    restoreDraftAttachments(toKey, toEnv, cachedAttachments);
+  }
+  if (
+    shouldPersistTarget &&
+    readComposerDraft(toKey).text.trim() === "" &&
+    readDraftAttachments(toKey).length === 0 &&
+    cachedAttachments.length === 0 &&
+    !draftImportsPending(toKey)
+  ) {
+    forgetNewChatTarget(toKey);
+  }
+  moveReviewComments(fromRef, toRef);
+
   if (hasSourceSettings || Object.keys(nextSettings).length > 0) {
     appAtomRegistry.set(composerSettingsAtom(toRef), nextSettings);
   }
   if (hasSourceSettings) {
     appAtomRegistry.set(composerSettingsAtom(fromRef), {});
   }
-
-  const movedAttachments = readDraftAttachments(toKey);
-  const persistedAttachments = movedAttachments.length > 0 ? movedAttachments : cachedAttachments;
-  if (
-    to.projectId !== null &&
-    (source.text.trim() !== "" || persistedAttachments.length > 0 || draftImportsPending(toKey))
-  ) {
-    setNewChatTarget(
-      { ...to, environmentId: toEnv, projectId: to.projectId },
-      { ...nextSettings, attachments: persistedAttachments },
-    );
-  }
 }
 
-export function updateNewChat(patch: Partial<Omit<NewChatDraft, "threadId">>): void {
+export function updateNewChat(
+  patch: Partial<Omit<NewChatDraft, "threadId">>,
+  options?: UpdateNewChatOptions,
+): boolean {
   const current = appAtomRegistry.get(newChatDraftAtom);
-  if (current === null) return;
+  if (current === null) return false;
   // A pull request belongs to the project it was opened on.
   const sameProject =
     (patch.environmentId === undefined || patch.environmentId === current.environmentId) &&
@@ -459,10 +581,19 @@ export function updateNewChat(patch: Partial<Omit<NewChatDraft, "threadId">>): v
     ...rest,
     ...(pullRequestReference !== undefined ? { pullRequestReference } : {}),
   };
+  const fromRef = sourceRefOf(current);
+  if (
+    fromRef !== null &&
+    next.environmentId !== null &&
+    !canSwitchNewChatEnvironment(fromRef, next.environmentId, options)
+  ) {
+    return false;
+  }
   Atom.batch(() => {
-    moveNewChatDraftContent(current, next);
+    if (fromRef !== null) moveNewChatDraftContent(fromRef, next, options);
     appAtomRegistry.set(newChatDraftAtom, next);
   });
+  return true;
 }
 
 export function projectSettingsOf(config: ServerConfig | null, project: EnvironmentProject | null) {
@@ -701,6 +832,7 @@ export async function editQueuedChat(chat: QueuedNewChat) {
 
 /** Starts the next draft once the sent one has left the screen, so it never shows blank. */
 export function resetNewChat(sent: NewChatDraft): void {
+  if (pendingMoveSource?.threadId === sent.threadId) pendingMoveSource = null;
   forgetNewChatTarget(`${sent.environmentId}:${sent.threadId}`);
   // The outbox already holds the chat; a kill before the delayed save would bring the draft back.
   void flushComposerDrafts();

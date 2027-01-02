@@ -1,6 +1,7 @@
 import { MACHINE_SYMBOLS } from "@t3tools/client-runtime/machine-symbols";
 import { useAtomValue } from "@effect/atom-react";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
+import { pastedSecretReferenceFiles } from "@t3tools/client-runtime/secret-request";
 import {
   isAtomCommandInterrupted,
   runAtomCommand,
@@ -37,6 +38,7 @@ import { readEnvironmentReady } from "../../state/threadOutbox.ts";
 import {
   type NewChatDraft,
   newChatDraftAtom,
+  newChatDraftSourceKey,
   newChatReadyAtom,
   resetNewChat,
   sendNewChat,
@@ -213,6 +215,12 @@ function NewChatContent(props: { readonly draft: NewChatDraft }) {
 
   const projectId = project?.id;
   const draftKey = `${environmentId}:${draft.threadId}`;
+  const sourceKey = newChatDraftSourceKey(draft);
+  const machineLocked = useAtomValue(
+    composerDraftsAtom,
+    (drafts) =>
+      sourceKey !== null && pastedSecretReferenceFiles(drafts[sourceKey]?.text ?? "").length > 0,
+  );
   const hasText = useAtomValue(composerDraftsAtom, (drafts) =>
     Boolean(drafts[draftKey]?.text.trim()),
   );
@@ -225,14 +233,16 @@ function NewChatContent(props: { readonly draft: NewChatDraft }) {
   const importsPending = useDraftImportsPending(draftKey);
   const hasContent = hasText || attachments.length > 0 || importsPending;
   const draftReady = useAtomValue(newChatReadyAtom(draftKey));
+  const awaitingMove = sourceKey !== null && sourceKey !== draftKey;
   useEffect(() => {
-    if (submitting || !draftReady) return;
+    if (submitting || !draftReady || awaitingMove) return;
     // An emptied draft leaves Unsent, so removed attachments do not return on relaunch.
     if (!hasContent) forgetNewChatTarget(draftKey);
     else if (environmentId !== null && projectId !== undefined) {
       setNewChatTarget({ ...draft, environmentId, projectId }, { ...settings, attachments });
     }
   }, [
+    awaitingMove,
     draft,
     draftKey,
     draftReady,
@@ -459,6 +469,7 @@ function NewChatContent(props: { readonly draft: NewChatDraft }) {
   const environmentControl = (
     <Pressable
       onPress={chooseEnvironment}
+      disabled={machineLocked}
       layout={{
         flexDirection: "row",
         alignItems: "center",
@@ -480,7 +491,7 @@ function NewChatContent(props: { readonly draft: NewChatDraft }) {
       >
         {m(msg`on ${{ label: environmentLabel }}`)}
       </Text>
-      <Icon name="chevron.right" size={11} color={theme.iconMuted} />
+      {machineLocked ? null : <Icon name="chevron.right" size={11} color={theme.iconMuted} />}
       {offlineDot}
     </Pressable>
   );
@@ -491,8 +502,7 @@ function NewChatContent(props: { readonly draft: NewChatDraft }) {
       <InlineControl
         icon={machineIcon}
         label={environmentLabel}
-        onPress={chooseEnvironment}
-        chevron
+        {...(machineLocked ? {} : { onPress: chooseEnvironment, chevron: true })}
         suffix={offlineDot}
       />
     </View>
@@ -672,7 +682,7 @@ function NewChatContent(props: { readonly draft: NewChatDraft }) {
         )}
         <View layout={{ flexGrow: 2 }} />
       </View>
-      {threadRef === null || project === null ? null : (
+      {threadRef === null || project === null || awaitingMove ? null : (
         <Composer
           threadRef={threadRef}
           bottomInset={bottomInset}

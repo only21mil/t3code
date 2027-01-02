@@ -24,6 +24,7 @@ import { translatableMessage } from "@t3tools/client-runtime/errors";
 import { useMessages } from "../../i18n/messages.ts";
 import { onAppStateChange } from "../../platform/deviceSignals.ts";
 import { whenLaunchSettled } from "../../platform/startupTrace.ts";
+import { activeVoiceDraftKeyAtom } from "../../state/newChat.ts";
 import { preferencesAtom, readPreferences, savePreferences } from "../../state/preferences.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import {
@@ -443,6 +444,10 @@ class GlobalVoiceSession {
 
   private publish(next: VoiceInputSnapshot): void {
     this.snapshot = next;
+    const activeVoiceKey = voiceInputBlocksSubmission(next.state) ? next.ownerKey : null;
+    if (appAtomRegistry.get(activeVoiceDraftKeyAtom) !== activeVoiceKey) {
+      appAtomRegistry.set(activeVoiceDraftKeyAtom, activeVoiceKey);
+    }
     for (const listener of this.listeners) listener();
   }
 
@@ -460,6 +465,9 @@ class GlobalVoiceSession {
     this.stopRecordingActivity();
     this.controller?.dispose();
     this.controller = null;
+    if (appAtomRegistry.get(activeVoiceDraftKeyAtom) !== null) {
+      appAtomRegistry.set(activeVoiceDraftKeyAtom, null);
+    }
   }
 }
 

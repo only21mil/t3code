@@ -60,6 +60,15 @@ function showTriageFailure(message: string): void {
   });
 }
 
+export async function prepareTriageSession(environmentId: EnvironmentId) {
+  return runAtomCommand(
+    appAtomRegistry,
+    serverEnvironment.prepareTriage,
+    { environmentId, input: { client: nitroClientMetadata() } },
+    { reportFailure: false },
+  );
+}
+
 /**
  * In-app `t3 triage`, matching apps/mobile's `useStartTriage`:
  * asks the server to prepare the triage session files and source checkout, opens the scratch
@@ -84,12 +93,7 @@ export async function startTriage(environmentId: EnvironmentId): Promise<void> {
     return;
   }
 
-  const prepared = await runAtomCommand(
-    appAtomRegistry,
-    serverEnvironment.prepareTriage,
-    { environmentId, input: { client: nitroClientMetadata() } },
-    { reportFailure: false },
-  );
+  const prepared = await prepareTriageSession(environmentId);
   if (prepared._tag === "Failure") {
     if (!isAtomCommandInterrupted(prepared)) {
       showTriageFailure(
