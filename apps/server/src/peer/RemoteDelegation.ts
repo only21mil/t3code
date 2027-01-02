@@ -742,6 +742,7 @@ const make = Effect.gen(function* () {
       readonly executedModel: string | undefined;
       readonly openQuestionRequestIds: ReadonlyArray<RuntimeRequestId>;
     },
+    pendingStop?: OrchestrationV2RemoteTaskChild["pendingStop"],
   ) {
     const attempt = yield* random.uuidV4();
     yield* threads
@@ -754,6 +755,7 @@ const make = Effect.gen(function* () {
         result,
         ...(stoppedThere === undefined ? {} : { stoppedThere }),
         ...(stopCount === undefined ? {} : { stopCount }),
+        ...(pendingStop === undefined ? {} : { pendingStop }),
         ...(answer === undefined ? {} : { remoteResultRunId: answer.runId }),
         ...(answer?.executedModel === undefined ? {} : { executedModel: answer.executedModel }),
         ...(answer === undefined || answer.openQuestionRequestIds.length === 0
@@ -1311,10 +1313,16 @@ const make = Effect.gen(function* () {
         ((task.status === "cancelled" || task.status === "interrupted") &&
           remote.stoppedThere !== true)
       ) {
+        const pendingStop = remote.pendingStop;
         const count = remote.stopCount === undefined ? "stop" : `stop-${remote.stopCount}`;
         // Named for its run too: a follow-up task shares the thread there and counts its own stops.
-        const key = remote.runId === undefined ? count : `${count}:${remote.runId}`;
-        yield* stopTaskThere(scope, remote, key).pipe(
+        const key =
+          pendingStop?.key ?? (remote.runId === undefined ? count : `${count}:${remote.runId}`);
+        const stopRemote =
+          pendingStop?.threadScoped === true
+            ? stopThere(scope, remote, key, pendingStop.reason)
+            : stopTaskThere(scope, remote, key);
+        yield* stopRemote.pipe(
           // Its thread there now runs above what this side may touch, say
           // because the parent here was lowered since; no retry changes that.
           Effect.catchIf(isModeRefusal, (error) =>
@@ -1586,6 +1594,14 @@ const make = Effect.gen(function* () {
           task.result,
           stoppedThere,
           remote.stopCount,
+          undefined,
+          stoppedThere === undefined
+            ? {
+                key,
+                threadScoped: true,
+                ...(reason === undefined ? {} : { reason }),
+              }
+            : undefined,
         ).pipe(Effect.ignoreCause({ log: true }));
         return {
           taskId: task.id,

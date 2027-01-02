@@ -14756,17 +14756,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       (command.stopCount ?? 0) !== (task.remoteChild.stopCount ?? 0)
     )
       return;
+    const { pendingStop: _pendingStop, ...settledRemoteChild } = task.remoteChild;
     const remoteChild =
       command.stoppedThere === undefined
         ? task.remoteChild
-        : { ...task.remoteChild, stoppedThere: true };
+        : { ...settledRemoteChild, stoppedThere: true };
     // The first result stands; a repeated follower report records nothing, which
     // the dispatcher refuses. A stop there after the result is still recorded, but
     // a run that ended by itself does not settle a stop the task here still owes.
     if (task.result !== null) {
       // A Stop or cancel here that lost the race to the result still owes its stop.
       if (command.stoppedThere === undefined) {
-        yield* emitRemoteStopOwed(events, command, task, task.remoteChild);
+        yield* emitRemoteStopOwed(events, command, task, task.remoteChild, command.pendingStop);
         return;
       }
       const owesStop =
@@ -15036,8 +15037,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     >,
     task: OrchestrationV2Subagent,
     remoteChild: OrchestrationV2RemoteTaskChild,
+    pendingStop?: OrchestrationV2RemoteTaskChild["pendingStop"],
   ) {
     const now = yield* DateTime.now;
+    const { pendingStop: _previousPendingStop, ...baseRemoteChild } = remoteChild;
     yield* emit(
       events,
       command,
@@ -15051,9 +15054,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       payload: {
         ...task,
         remoteChild: {
-          ...remoteChild,
+          ...baseRemoteChild,
           stoppedThere: false,
           stopCount: (remoteChild.stopCount ?? 0) + 1,
+          ...(pendingStop === undefined ? {} : { pendingStop }),
         },
         updatedAt: now,
       },

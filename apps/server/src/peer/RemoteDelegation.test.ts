@@ -171,6 +171,10 @@ interface BoxThread {
   /** Messages sent to the thread there after its launch, each starting a later run. */
   readonly sent: Ref.Ref<ReadonlyArray<string>>;
   readonly queuedStarted: Deferred.Deferred<"started" | "promoted">;
+  /** Extra completed later runs to push the original run out of the 50-run window. */
+  readonly extraRuns: Ref.Ref<number>;
+  /** Fails the next `thread.stop` dispatch after recording its receipt there. */
+  readonly failStopOnce: Ref.Ref<boolean>;
   /** Runs as the launch there is answered, before the laptop hears back. */
   readonly afterLaunch: Ref.Ref<Effect.Effect<void>>;
   /** Once set, the box's thread calls go to this real orchestration. */
@@ -214,6 +218,8 @@ const makeBoxThread = Effect.gen(function* () {
     releaseRead: yield* Deferred.make<void>(),
     sent: yield* Ref.make<ReadonlyArray<string>>([]),
     queuedStarted: yield* Deferred.make<"started" | "promoted">(),
+    extraRuns: yield* Ref.make(0),
+    failStopOnce: yield* Ref.make(false),
     afterLaunch: yield* Ref.make<Effect.Effect<void>>(Effect.void),
     real: yield* Ref.make<ThreadManagement.ThreadManagementService["Service"] | null>(null),
   } satisfies BoxThread;
@@ -351,6 +357,7 @@ const boxToolkitLayer = (thread: BoxThread, options?: BoxOptions) => {
       const model = yield* Ref.get(thread.executedModel);
       const sent = yield* Ref.get(thread.sent);
       const laterEnded = yield* Deferred.isDone(thread.laterFinished);
+      const extraRuns = yield* Ref.get(thread.extraRuns);
       return {
         ...idleThreadProjection(shell),
         runs: runless
@@ -360,6 +367,9 @@ const boxToolkitLayer = (thread: BoxThread, options?: BoxOptions) => {
               ...(sent.length === 0
                 ? []
                 : [runOf(laterEnded ? "completed" : "running", boxLaterRunId, 2)]),
+              ...Array.from({ length: extraRuns }, (_, index) =>
+                runOf("completed", RunId.make(`run:box-extra-${index}`), index + 2),
+              ),
             ],
         providerTurns: model === null ? [] : [providerTurnOf(model)],
         turnItems: (yield* Ref.get(thread.laterRefused))
@@ -667,7 +677,21 @@ const boxToolkitLayer = (thread: BoxThread, options?: BoxOptions) => {
     dispatch: (command) =>
       command.type === "thread.stop"
         ? recordStop(command.commandId, "thread.stop").pipe(
-            Effect.as({ sequence: 0, storedEvents: [] }),
+            Effect.andThen(
+              Ref.getAndSet(thread.failStopOnce, false).pipe(
+                Effect.flatMap((fail) =>
+                  fail
+                    ? Effect.fail(
+                        new Orchestrator.OrchestratorDispatchError({
+                          commandId: command.commandId,
+                          commandType: command.type,
+                          cause: "stop response lost",
+                        }),
+                      )
+                    : Effect.succeed({ sequence: 0, storedEvents: [] }),
+                ),
+              ),
+            ),
           )
         : Effect.die(`The box does not expect ${command.type}`),
     stopDelegatedTasks: (input) => recordStop(input.commandId, "delegated-tasks"),
@@ -3172,6 +3196,169 @@ it.effect(
         yield* after.remote.start();
         yield* Deferred.await(thread.interruptedOnce);
         expect(yield* Ref.get(thread.stops)).toEqual(["thread.stop"]);
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "a completed remote task cancel whose stop fails after applying replays its receipt on restart",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const thread = yield* makeBoxThread;
+        const b = yield* serveBox(thread);
+        const offers = yield* SubscriptionRef.make<
+          ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+        >([]);
+        const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+        const linking = yield* layerLinkingEnvironment(laptop).pipe(Layer.build);
+        const task = yield* Effect.scoped(
+          Effect.gen(function* () {
+            const before = yield* makeLaptop(database, offers, linking);
+            yield* linkTo(before.links, b, "full-access");
+            yield* seedParent(before);
+            const delegated = yield* delegateToBox(before);
+            yield* Ref.set(thread.reply, "Finished before cancellation.");
+            yield* Ref.set(thread.status, "completed");
+            yield* Deferred.succeed(thread.finished, undefined);
+            expect(yield* taskResult(before, delegated.taskId)).toMatchObject({
+              status: "completed",
+            });
+            yield* Ref.set(thread.failStopOnce, true);
+            const cancel = yield* before.call("task_cancel", {
+              taskId: delegated.taskId,
+              clientRequestId: "cancel-once",
+              reason: "stop follow-up",
+            });
+            expect(cancel.structuredContent).toEqual({
+              taskId: delegated.taskId,
+              status: "completed",
+            });
+            const saved = (yield* before.projections.getThreadRecords(
+              parentThreadId,
+              ["subagents"],
+              { subagentIds: [delegated.taskId] },
+            )).subagents[0]?.remoteChild;
+            expect(saved?.stoppedThere).toBe(false);
+            expect(saved?.pendingStop).toMatchObject({
+              threadScoped: true,
+              reason: "stop follow-up",
+            });
+            expect(saved?.pendingStop?.key).toContain(":cancel-once");
+            return delegated;
+          }),
+        );
+        expect(yield* Ref.get(thread.interrupted)).toBe(1);
+
+        const after = yield* makeLaptop(database, offers, linking);
+        yield* after.remote.start();
+        const settled = yield* stoppedThere(after, task.taskId, 1);
+        expect(settled?.remoteChild?.pendingStop).toBeUndefined();
+        expect(yield* Ref.get(thread.interrupted)).toBe(1);
+        expect(yield* Ref.get(thread.stops)).toEqual(["thread.stop", "delegated-tasks"]);
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "a completed remote task cancelled offline still sends a full-thread stop after 50 later runs",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const thread = yield* makeBoxThread;
+        const b = yield* serveBox(thread);
+        const offers = yield* SubscriptionRef.make<
+          ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+        >([]);
+        const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+        const linking = yield* layerLinkingEnvironment(laptop).pipe(Layer.build);
+        const task = yield* Effect.scoped(
+          Effect.gen(function* () {
+            const before = yield* makeLaptop(database, offers, linking);
+            yield* linkTo(before.links, b, "full-access");
+            yield* seedParent(before);
+            const delegated = yield* delegateToBox(before);
+            yield* Ref.set(thread.reply, "Finished before cancellation.");
+            yield* Ref.set(thread.status, "completed");
+            yield* Deferred.succeed(thread.finished, undefined);
+            expect(yield* taskResult(before, delegated.taskId)).toMatchObject({
+              status: "completed",
+            });
+            yield* Ref.set(b.descriptor, descriptorOf("environment-elsewhere", "Elsewhere"));
+            yield* before.call("task_cancel", {
+              taskId: delegated.taskId,
+              clientRequestId: "cancel-offline-55-runs",
+            });
+            return delegated;
+          }),
+        );
+        expect(yield* Ref.get(thread.interrupted)).toBe(0);
+
+        yield* Ref.set(thread.extraRuns, 55);
+        yield* Ref.set(b.descriptor, box);
+        const after = yield* makeLaptop(database, offers, linking);
+        yield* after.remote.start();
+        const settled = yield* stoppedThere(after, task.taskId, 1);
+        expect(settled?.remoteChild?.pendingStop).toBeUndefined();
+        expect(yield* Ref.get(thread.stops)).toEqual(["thread.stop", "delegated-tasks"]);
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "a parent stop after a failed completed-task cancel replaces its pending stop receipt",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const thread = yield* makeBoxThread;
+        const b = yield* serveBox(thread);
+        const offers = yield* SubscriptionRef.make<
+          ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+        >([]);
+        const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+        const linking = yield* layerLinkingEnvironment(laptop).pipe(Layer.build);
+        const task = yield* Effect.scoped(
+          Effect.gen(function* () {
+            const before = yield* makeLaptop(database, offers, linking);
+            yield* linkTo(before.links, b, "full-access");
+            yield* seedParent(before);
+            const delegated = yield* delegateToBox(before);
+            yield* Ref.set(thread.reply, "Finished before cancellation.");
+            yield* Ref.set(thread.status, "completed");
+            yield* Deferred.succeed(thread.finished, undefined);
+            expect(yield* taskResult(before, delegated.taskId)).toMatchObject({
+              status: "completed",
+            });
+            yield* Ref.set(thread.failStopOnce, true);
+            yield* before.call("task_cancel", {
+              taskId: delegated.taskId,
+              clientRequestId: "cancel-then-parent-stop",
+            });
+            yield* before.threads.stopDelegatedTasks({
+              threadId: parentThreadId,
+              commandId: CommandId.make("command:stop:after-failed-cancel"),
+            });
+            const saved = (yield* before.projections.getThreadRecords(
+              parentThreadId,
+              ["subagents"],
+              { subagentIds: [delegated.taskId] },
+            )).subagents[0]?.remoteChild;
+            expect(saved?.stopCount).toBe(2);
+            expect(saved?.pendingStop).toBeUndefined();
+            return delegated;
+          }),
+        );
+        expect(yield* Ref.get(thread.interrupted)).toBe(1);
+
+        const after = yield* makeLaptop(database, offers, linking);
+        yield* after.remote.start();
+        yield* stoppedThere(after, task.taskId, 2);
+        expect(yield* Ref.get(thread.interrupted)).toBe(2);
+        expect(yield* Ref.get(thread.stops)).toEqual([
+          "thread.stop",
+          "thread.stop",
+          "delegated-tasks",
+        ]);
       }),
     ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

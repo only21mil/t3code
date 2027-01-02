@@ -1289,6 +1289,18 @@ export const OrchestrationV2RemoteTaskChild = Schema.Struct({
    * one owed, so each reaches the thread there once however often it is sent.
    */
   stopCount: Schema.optional(NonNegativeInt),
+  /**
+   * The stop owed when cancelling a finished task failed to reach the peer.
+   * Keeps the original idempotency key and full-thread scope so recovery
+   * replays the same stop receipt instead of interrupting later work.
+   */
+  pendingStop: Schema.optional(
+    Schema.Struct({
+      key: TrimmedNonEmptyString,
+      threadScoped: Schema.Literal(true),
+      reason: Schema.optional(Schema.String),
+    }),
+  ),
 });
 export type OrchestrationV2RemoteTaskChild = typeof OrchestrationV2RemoteTaskChild.Type;
 
@@ -4676,6 +4688,11 @@ const OrchestrationV2InternalCommand = Schema.Union([
     stoppedThere: Schema.optional(Schema.Literals(["ran-out", "stopped"])),
     /** The stop generation this report acknowledges; absent for the original unnumbered stop. */
     stopCount: Schema.optional(NonNegativeInt),
+    /**
+     * Original stop identity and scope to retain when a failed stop after a
+     * result must be retried as a full-thread stop with the same receipt key.
+     */
+    pendingStop: OrchestrationV2RemoteTaskChild.fields.pendingStop,
   }),
   /**
    * Owes a stop to the thread there of a remote task that already has its result, as Stop on
