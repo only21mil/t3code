@@ -160,11 +160,13 @@ export function selectSingleEnvironmentScope(
     readonly connection: Pick<EnvironmentPresentation["connection"], "phase">;
   }[],
   primaryEnvironmentId: string | null,
+  environmentOnly = false,
 ): SettingsScopeSearch {
-  if (search.machine || scope.kind === "unavailable") return search;
+  if (environmentOnly) search = search.machine ? { machine: search.machine } : {};
+  if (search.machine || (scope.kind === "unavailable" && !environmentOnly)) return search;
   const selectedIds = new Set(scope.environmentIds);
-  const candidates = environments.filter((environment) =>
-    selectedIds.has(environment.environmentId),
+  const candidates = environments.filter(
+    (environment) => scope.kind === "unavailable" || selectedIds.has(environment.environmentId),
   );
   const selected =
     candidates.find((environment) => environment.environmentId === primaryEnvironmentId) ??
