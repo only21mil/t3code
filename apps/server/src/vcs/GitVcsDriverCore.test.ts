@@ -10935,9 +10935,291 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         assert.equal(rename.mock.calls.length, 1);
         assert.equal(rename.mock.calls[0]?.[0], worktreePath);
         assert.equal(chmod.mock.calls.length, 0);
-        assert.equal(rmdir.mock.calls.length, 0);
+        assert.deepEqual(
+          rmdir.mock.calls.filter(
+            ([path]) => !String(path).startsWith(`${worktreePath}.removing-`),
+          ),
+          [],
+        );
         assert.deepEqual(fs.readdirSync(root), []);
       }),
+    );
+
+    it.effect.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
+      "refuses immutable and append-only files reported by lsattr without calling rename or chmod",
+      () =>
+        Effect.gen(function* () {
+          const pathService = yield* Path.Path;
+          const childProcess = process.getBuiltinModule("node:child_process");
+          const fs = process.getBuiltinModule("node:fs");
+          const root = yield* makeTmpDir("git-worktrees-");
+          const worktreePath = pathService.join(root, "protected");
+          const mark = pathService.join(yield* makeTmpDir("git-worktree-admin-"), "t3-removing");
+          yield* writeTextFile(worktreePath, ".git", "gitdir: elsewhere\n");
+          yield* writeTextFile(worktreePath, ".env.local", "SECRET=1\n");
+          yield* writeTextFile(worktreePath, "data/locked.bin", "keep\n");
+          const lockedFile = pathService.join(worktreePath, "data/locked.bin");
+          const parentDir = pathService.dirname(worktreePath);
+          const { spawnSync } = childProcess;
+          let flag = "i";
+          const spawn = vi
+            .spyOn(childProcess, "spawnSync")
+            .mockImplementation((cmd, args, opts) => {
+              if (cmd === "lsattr") {
+                return {
+                  pid: 1,
+                  output: [null, "", ""],
+                  stdout: [
+                    `----i---------e------- ${parentDir}/..`,
+                    `----${flag === "i" ? "i" : "-"}--${flag === "a" ? "a" : "-"}------e------- ${lockedFile}`,
+                  ].join("\n"),
+                  stderr: "",
+                  status: 0,
+                  signal: null,
+                } as ReturnType<typeof spawnSync>;
+              }
+              return spawnSync(cmd, args, opts);
+            });
+          const rename = vi.spyOn(fs, "renameSync");
+          const chmod = vi.spyOn(fs, "chmodSync");
+          yield* Effect.addFinalizer(() =>
+            Effect.sync(() => {
+              spawn.mockRestore();
+              rename.mockRestore();
+              chmod.mockRestore();
+            }),
+          );
+
+          for (const current of ["i", "a"] as const) {
+            flag = current;
+            assert.throws(
+              () => removeWorktreeContents(worktreePath, mark, process.pid),
+              /EPERM: operation not permitted, unlink/,
+            );
+            assert.equal(rename.mock.calls.length, 0);
+            assert.equal(chmod.mock.calls.length, 0);
+            assert.equal(
+              fs.readFileSync(pathService.join(worktreePath, ".env.local"), "utf8"),
+              "SECRET=1\n",
+            );
+            assert.equal(fs.readFileSync(lockedFile, "utf8"), "keep\n");
+          }
+          // Parent directory `..` with +i/+a must not refuse the worktree.
+          flag = "i";
+          spawn.mockImplementation((cmd, args, opts) => {
+            if (cmd === "lsattr") {
+              return {
+                pid: 1,
+                output: [null, "", ""],
+                stdout: `----i---------e------- ${worktreePath}/..\n`,
+                stderr: "",
+                status: 0,
+                signal: null,
+              } as ReturnType<typeof spawnSync>;
+            }
+            return spawnSync(cmd, args, opts);
+          });
+          removeWorktreeContents(worktreePath, mark, process.pid);
+          assert.deepEqual(fs.readdirSync(root), []);
+        }),
+    );
+
+    it.effect.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
+      "refuses removal and keeps the worktree whole when a live writer holds cwd inside it",
+      () =>
+        Effect.gen(function* () {
+          const pathService = yield* Path.Path;
+          const childProcess = process.getBuiltinModule("node:child_process");
+          const fs = process.getBuiltinModule("node:fs");
+          const root = yield* makeTmpDir("git-worktrees-");
+          const worktreePath = pathService.join(root, "active-writer");
+          const mark = pathService.join(yield* makeTmpDir("git-worktree-admin-"), "t3-removing");
+          yield* writeTextFile(worktreePath, ".git", "gitdir: elsewhere\n");
+          yield* writeTextFile(worktreePath, ".env.local", "SECRET=1\n");
+          yield* writeTextFile(worktreePath, "src/index.ts", "export const ok = true;\n");
+          yield* writeTextFile(worktreePath, "cache/.keep", "");
+          const writer = childProcess.spawn(
+            process.execPath,
+            [
+              "-e",
+              "const fs = require('node:fs'); let i = 0; console.log('ready'); setInterval(() => { try { fs.writeFileSync('cache/f-' + (i++), 'x'); } catch {} }, 10);",
+            ],
+            { cwd: worktreePath, stdio: ["ignore", "pipe", "ignore"] },
+          );
+          yield* Effect.addFinalizer(() =>
+            Effect.sync(() => {
+              writer.kill("SIGKILL");
+            }),
+          );
+          yield* Effect.promise(
+            () =>
+              new Promise<void>((resolve, reject) => {
+                writer.stdout.once("data", () => resolve());
+                writer.once("error", reject);
+                writer.once("exit", () => reject(new Error("writer exited early")));
+              }),
+          );
+
+          assert.throws(
+            () => removeWorktreeContents(worktreePath, mark, process.pid),
+            /EBUSY: resource busy or locked/,
+          );
+          assert.deepEqual(fs.readdirSync(root), ["active-writer"]);
+          assert.equal(
+            fs.readFileSync(pathService.join(worktreePath, ".env.local"), "utf8"),
+            "SECRET=1\n",
+          );
+          assert.equal(
+            fs.readFileSync(pathService.join(worktreePath, "src/index.ts"), "utf8"),
+            "export const ok = true;\n",
+          );
+          assert.isFalse(fs.existsSync(mark));
+        }),
+    );
+
+    it.effect("writes the removal mark before locking HEAD on the whole-rename path", () =>
+      Effect.gen(function* () {
+        const pathService = yield* Path.Path;
+        const fs = process.getBuiltinModule("node:fs");
+        const root = yield* makeTmpDir("git-worktrees-");
+        const worktreePath = pathService.join(root, "locked");
+        const adminDir = yield* makeTmpDir("git-worktree-admin-");
+        const mark = pathService.join(adminDir, "t3-removing");
+        yield* writeTextFile(adminDir, "HEAD", "saved\n");
+        yield* writeTextFile(worktreePath, ".git", `gitdir: ${adminDir}\n`);
+        yield* writeTextFile(worktreePath, "README.md", "hello\n");
+        const { renameSync } = fs;
+        let markBeforeRename = "";
+        let lockBeforeRename = false;
+        const rename = vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
+          if (from === worktreePath) {
+            markBeforeRename = fs.readFileSync(mark, "utf8");
+            lockBeforeRename = fs.existsSync(pathService.join(adminDir, "HEAD.lock"));
+            throw Object.assign(new Error("killed before rename"), { code: "EIO" });
+          }
+          renameSync(from, to);
+        });
+        yield* Effect.addFinalizer(() => Effect.sync(() => rename.mockRestore()));
+
+        assert.throws(
+          () => removeWorktreeContents(worktreePath, mark, process.pid, readHeadState(adminDir)),
+          /killed before rename/,
+        );
+        assert.isTrue(lockBeforeRename);
+        assert.isTrue(markBeforeRename.startsWith(`${worktreePath}.removing-`));
+        assert.isFalse(fs.existsSync(pathService.join(adminDir, "HEAD.lock")));
+        assert.isFalse(fs.existsSync(mark));
+        assert.deepEqual(fs.readdirSync(root), ["locked"]);
+      }),
+    );
+
+    it.effect("does not strand the worktree when a symlink disappears before cleanup", () =>
+      Effect.gen(function* () {
+        const pathService = yield* Path.Path;
+        const fs = process.getBuiltinModule("node:fs");
+        const root = yield* makeTmpDir("git-worktrees-");
+        const worktreePath = pathService.join(root, "vanished-link");
+        const mark = pathService.join(yield* makeTmpDir("git-worktree-admin-"), "t3-removing");
+        yield* writeTextFile(worktreePath, ".git", "gitdir: elsewhere\n");
+        yield* writeTextFile(worktreePath, "target.txt", "content\n");
+        const link = pathService.join(worktreePath, "node_modules/.bin/tool");
+        const replaced = pathService.join(worktreePath, "node_modules/.bin/replaced");
+        fs.mkdirSync(pathService.dirname(link), { recursive: true });
+        fs.symlinkSync("../../target.txt", link);
+        fs.symlinkSync("../../target.txt", replaced);
+        const { lstatSync } = fs;
+        let aside = "";
+        const { renameSync } = fs;
+        const rename = vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
+          if (from === worktreePath) aside = String(to);
+          renameSync(from, to);
+        });
+        // Simulate links vanishing or turning into a directory after the dir mtime check passes.
+        const lstat = vi.spyOn(fs, "lstatSync").mockImplementation(((
+          path: string,
+          options?: object,
+        ) => {
+          if (aside !== "" && path === pathService.join(aside, "node_modules/.bin/tool")) {
+            fs.unlinkSync(path);
+          } else if (
+            aside !== "" &&
+            path === pathService.join(aside, "node_modules/.bin/replaced")
+          ) {
+            fs.unlinkSync(path);
+            fs.mkdirSync(path);
+          }
+          return lstatSync(path, options);
+        }) as typeof fs.lstatSync);
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => {
+            rename.mockRestore();
+            lstat.mockRestore();
+          }),
+        );
+
+        removeWorktreeContents(worktreePath, mark, process.pid);
+
+        assert.deepEqual(fs.readdirSync(root), []);
+      }),
+    );
+
+    it.effect("removes a worktree with a 210-byte basename without ENAMETOOLONG", () =>
+      Effect.gen(function* () {
+        const pathService = yield* Path.Path;
+        const fs = process.getBuiltinModule("node:fs");
+        const root = yield* makeTmpDir("git-worktrees-");
+        const worktreePath = pathService.join(root, "w".repeat(210));
+        const mark = pathService.join(yield* makeTmpDir("git-worktree-admin-"), "t3-removing");
+        yield* writeTextFile(worktreePath, ".git", "gitdir: elsewhere\n");
+        yield* writeTextFile(worktreePath, "index.ts", "ok\n");
+
+        removeWorktreeContents(worktreePath, mark, process.pid);
+
+        assert.deepEqual(fs.readdirSync(root), []);
+      }),
+    );
+
+    it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32" || process.getuid?.() === 0)(
+      "refuses a foreign-owned rebuildable folder inside a sticky parent on ENOSPC",
+      () =>
+        Effect.gen(function* () {
+          const pathService = yield* Path.Path;
+          const fs = process.getBuiltinModule("node:fs");
+          const worktreePath = yield* makeTmpDir("git-worktrees-");
+          const install = pathService.join(worktreePath, "node_modules");
+          const file = pathService.join(install, "a.js");
+          yield* writeTextFile(install, "a.js", "keep\n");
+          const mkdtemp = vi.spyOn(fs, "mkdtempSync").mockImplementation(() => {
+            throw Object.assign(new Error("ENOSPC: no space left on device"), { code: "ENOSPC" });
+          });
+          const { lstatSync } = fs;
+          const lstat = vi.spyOn(fs, "lstatSync").mockImplementation(((
+            path: string,
+            options?: object,
+          ) => {
+            const stat = lstatSync(path, options);
+            if (!stat) return stat;
+            if (path === worktreePath) {
+              stat.mode |= 0o1000;
+              stat.uid = (process.geteuid?.() ?? 1000) + 1;
+            } else if (path === install) {
+              stat.uid = (process.geteuid?.() ?? 1000) + 1;
+            }
+            return stat;
+          }) as typeof fs.lstatSync);
+          yield* Effect.addFinalizer(() =>
+            Effect.sync(() => {
+              mkdtemp.mockRestore();
+              lstat.mockRestore();
+            }),
+          );
+
+          assert.throws(
+            () => removeRebuildableFolders([install]),
+            /EPERM: operation not permitted, unlink/,
+          );
+          assert.equal(fs.readFileSync(file, "utf8"), "keep\n");
+        }),
     );
 
     it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32" || process.getuid?.() === 0)(

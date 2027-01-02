@@ -27,20 +27,24 @@ function refuseMountPoints(fs: typeof NodeFS, targetPath: string) {
   }
 }
 
+const epermUnlink = (path: string) =>
+  Object.assign(new Error(`EPERM: operation not permitted, unlink '${path}'`), {
+    code: "EPERM",
+  });
+
 // Avoid chmodSync: on CoW filesystems like Btrfs, setting the same mode still updates ctime and
-// forces a metadata write per inode. Check filesystem boundary and sticky-dir ownership from stat.
+// forces a metadata write per inode. Check filesystem boundary and sticky-dir ownership from stat;
+// immutable and append-only flags are checked read-only per tree via refuseImmutableFlags.
 function refuseProtected(
-  fs: typeof NodeFS,
+  _fs: typeof NodeFS,
   path: string,
   dev: number,
-  stat = fs.lstatSync(path),
+  stat: NodeFS.Stats,
   stickyForeignOwner?: number,
 ) {
   if (stat.dev !== dev) throw new Error(`'${path}' is on another filesystem`);
   if (stickyForeignOwner !== undefined && stat.uid !== stickyForeignOwner) {
-    throw Object.assign(new Error(`EPERM: operation not permitted, unlink '${path}'`), {
-      code: "EPERM",
-    });
+    throw epermUnlink(path);
   }
 }
 
@@ -50,6 +54,213 @@ const stickyForeignEuid = (folder: NodeFS.Stats): number | undefined => {
     ? euid
     : undefined;
 };
+
+const MAX_BUFFER_BYTES = 256 * 1024 * 1024;
+const FLAG_CHECK_CHUNK = 100;
+
+/**
+ * Checks for immutable and append-only flags without writing inode metadata.
+ * Returns `false` when no read-only flag scanner is available or it fails, so the caller can
+ * fall back to `chmodSync` on non-symlink entries.
+ */
+function refuseImmutableFlags(
+  fs: typeof NodeFS,
+  targets: ReadonlyArray<string>,
+  knownLinks: ReadonlySet<string>,
+  directoryFlagsOnly: ReadonlyArray<string> = [],
+): boolean {
+  if (targets.length === 0 && directoryFlagsOnly.length === 0) return true;
+  const childProcess = process.getBuiltinModule("node:child_process");
+  const env = { ...process.env, LC_ALL: "C" };
+  const osType = process.getBuiltinModule("node:os").type();
+  if (osType === "Linux") {
+    const runLsattr = (args: ReadonlyArray<string>) => {
+      const result = childProcess.spawnSync("lsattr", args, {
+        encoding: "utf8",
+        maxBuffer: MAX_BUFFER_BYTES,
+        env,
+      });
+      if (result.error || result.status !== 0) return false;
+      for (const line of result.stdout.split("\n")) {
+        const match = /^([a-zA-Z-]{8,}) (.*)$/.exec(line);
+        if (!match) continue;
+        const flags = match[1]!;
+        const entryPath = match[2]!;
+        if (entryPath.endsWith("/..")) continue;
+        if (flags.includes("i") || flags.includes("a")) throw epermUnlink(entryPath);
+      }
+      for (const line of result.stderr.split("\n")) {
+        const denied = /^lsattr: Permission denied While (?:reading flags on|opening) (.+)$/.exec(
+          line,
+        );
+        if (denied) {
+          const deniedPath = denied[1]!;
+          const stat = fs.lstatSync(deniedPath, { throwIfNoEntry: false });
+          if (stat && !stat.isSymbolicLink()) fs.chmodSync(deniedPath, stat.mode);
+          continue;
+        }
+        const unsupported =
+          /^lsattr: (?:Operation not supported|Inappropriate ioctl for device) While (?:reading flags on|opening) (.+)$/.exec(
+            line,
+          );
+        if (unsupported) {
+          const unsupportedPath = unsupported[1]!;
+          if (knownLinks.has(unsupportedPath)) continue;
+          const stat = fs.lstatSync(unsupportedPath, { throwIfNoEntry: false });
+          if (stat && (stat.isFile() || stat.isDirectory())) {
+            fs.chmodSync(unsupportedPath, stat.mode);
+          }
+        }
+      }
+      return true;
+    };
+    if (directoryFlagsOnly.length > 0 && !runLsattr(["-d", "--", ...directoryFlagsOnly])) {
+      return false;
+    }
+    for (let index = 0; index < targets.length; index += FLAG_CHECK_CHUNK) {
+      const chunk = targets.slice(index, index + FLAG_CHECK_CHUNK);
+      if (!runLsattr(["-R", "-a", "--", ...chunk])) return false;
+    }
+    return true;
+  }
+  if (osType === "Darwin") {
+    const runFind = (args: ReadonlyArray<string>) => {
+      const result = childProcess.spawnSync("find", args, {
+        encoding: "utf8",
+        maxBuffer: 16 * 1024 * 1024,
+        env,
+      });
+      if (result.error || result.status !== 0) return false;
+      const found = result.stdout.replace(/\r?\n$/, "");
+      if (found !== "") throw epermUnlink(found);
+      return true;
+    };
+    const flagExpr = [
+      "(",
+      "-flags",
+      "+uchg",
+      "-o",
+      "-flags",
+      "+uappnd",
+      "-o",
+      "-flags",
+      "+schg",
+      "-o",
+      "-flags",
+      "+sappnd",
+      ")",
+      "-print",
+      "-quit",
+    ];
+    if (
+      directoryFlagsOnly.length > 0 &&
+      !runFind(["--", ...directoryFlagsOnly, "-maxdepth", "0", ...flagExpr])
+    ) {
+      return false;
+    }
+    for (let index = 0; index < targets.length; index += FLAG_CHECK_CHUNK) {
+      const chunk = targets.slice(index, index + FLAG_CHECK_CHUNK);
+      if (!runFind(["--", ...chunk, ...flagExpr])) return false;
+    }
+    return true;
+  }
+  return false;
+}
+
+function chmodFallback(fs: typeof NodeFS, target: string) {
+  const stat = fs.lstatSync(target, { throwIfNoEntry: false });
+  if (!stat || stat.isSymbolicLink()) return;
+  fs.chmodSync(target, stat.mode);
+  if (stat.isDirectory()) {
+    for (const name of fs.readdirSync(target)) {
+      chmodFallback(fs, NodePath.join(target, name));
+    }
+  }
+}
+
+function unlinkSymlinkIfPresent(fs: typeof NodeFS, link: string) {
+  try {
+    if (fs.lstatSync(link).isSymbolicLink()) fs.unlinkSync(link);
+  } catch (cause) {
+    if ((cause as NodeJS.ErrnoException).code !== "ENOENT") throw cause;
+  }
+}
+
+// Match mkdtempSync's 6-character suffix so basenames up to 239 bytes fit within ext4's 255-byte limit.
+function pickAsidePath(fs: typeof NodeFS, prefix: string): string {
+  const crypto = process.getBuiltinModule("node:crypto");
+  for (let attempt = 0; attempt < 32; attempt++) {
+    const candidate = `${prefix}${crypto.randomBytes(3).toString("hex")}`;
+    if (fs.lstatSync(candidate, { throwIfNoEntry: false }) === undefined) return candidate;
+  }
+  return `${prefix}${crypto.randomUUID()}`;
+}
+
+function isInsidePath(target: string, root: string): boolean {
+  return target === root || target.startsWith(`${root}/`);
+}
+
+function isWritableFd(fs: typeof NodeFS, pid: number, fd: string): boolean {
+  try {
+    const info = fs.readFileSync(`/proc/${pid}/fdinfo/${fd}`, "utf8");
+    const match = /^flags:\s+([0-7]+)/m.exec(info);
+    return match !== null && (parseInt(match[1]!, 8) & 3) !== 0;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * On Linux, checks `/proc` for another process whose cwd or open writable descriptor resolves
+ * inside any of `roots`. A rename moves a running writer's cwd along with the directory, so
+ * without this check its new writes would land inside the aside and be deleted.
+ */
+function hasLiveWriter(fs: typeof NodeFS, roots: ReadonlyArray<string>): boolean {
+  if (!fs.existsSync("/proc/self/mountinfo")) return false;
+  const resolved = roots.flatMap((root) => {
+    const trimmed = root.length > 1 && root.endsWith("/") ? root.slice(0, -1) : root;
+    try {
+      const real = fs.realpathSync(trimmed);
+      return real === trimmed ? [trimmed] : [trimmed, real];
+    } catch {
+      return [trimmed];
+    }
+  });
+  let entries: string[];
+  try {
+    entries = fs.readdirSync("/proc");
+  } catch {
+    return false;
+  }
+  for (const entry of entries) {
+    if (!/^\d+$/.test(entry)) continue;
+    const pid = Number(entry);
+    if (pid === process.pid) continue;
+    try {
+      const cwd = fs.readlinkSync(`/proc/${pid}/cwd`);
+      if (resolved.some((root) => isInsidePath(cwd, root))) return true;
+    } catch {
+      // Process exited or belongs to another user.
+    }
+    let fds: string[];
+    try {
+      fds = fs.readdirSync(`/proc/${pid}/fd`);
+    } catch {
+      continue;
+    }
+    for (const fd of fds) {
+      try {
+        const target = fs.readlinkSync(`/proc/${pid}/fd/${fd}`);
+        if (resolved.some((root) => isInsidePath(target, root)) && isWritableFd(fs, pid, fd)) {
+          return true;
+        }
+      } catch {
+        // Descriptor closed or unreadable.
+      }
+    }
+  }
+  return false;
+}
 
 // Every Btrfs subvolume, such as a snapshot, has its own device number without being a mount.
 // `refuseMountPoints` tells the two apart, but only on Linux.
@@ -208,9 +419,11 @@ export function removeWorktreeContents(
   // Deleting what moved as one piece must not stop partway, so whatever would have refused to
   // move refuses here.
   let wholeRenameCrossDevice = false;
-  const moveWhole = (from: string, to: string) => {
+  const dirMtimes: Array<readonly [rel: string, mtimeMs: number]> = [];
+  const moveWhole = (from: string, to: string, beforeLock?: () => void) => {
     refuseMountPoints(fs, from);
     const links: string[] = [];
+    const knownLinks = new Set<string>();
     const inspect = (directory: string, parentDev?: number, parentStickyOwner?: number) => {
       const folder = fs.lstatSync(directory);
       const dev =
@@ -218,6 +431,8 @@ export function removeWorktreeContents(
           ? folder.dev
           : parentDev;
       refuseProtected(fs, directory, dev, folder, parentStickyOwner);
+      if (from === worktreePath)
+        dirMtimes.push([NodePath.relative(from, directory), folder.mtimeMs]);
       const entries = fs.readdirSync(directory, { withFileTypes: true });
       if (entries.length > 0) fs.accessSync(directory, fs.constants.W_OK | fs.constants.X_OK);
       const stickyOwner = stickyForeignEuid(folder);
@@ -226,16 +441,23 @@ export function removeWorktreeContents(
         if (entry.isDirectory()) inspect(source, dev, stickyOwner);
         else if (entry.isSymbolicLink()) {
           if (stickyOwner !== undefined) {
-            refuseProtected(fs, source, dev, fs.lstatSync(source), stickyOwner);
+            const stat = fs.lstatSync(source, { throwIfNoEntry: false });
+            if (stat === undefined) continue;
+            refuseProtected(fs, source, dev, stat, stickyOwner);
           }
           links.push(NodePath.join(to, NodePath.relative(from, source)));
-        } else refuseProtected(fs, source, dev, undefined, stickyOwner);
+          knownLinks.add(source);
+        } else refuseProtected(fs, source, dev, fs.lstatSync(source), stickyOwner);
       }
     };
     inspect(from);
+    if (!refuseImmutableFlags(fs, [from], knownLinks)) chmodFallback(fs, from);
     stopWithServer();
     // Last, as inspecting a large worktree takes time.
-    if (from === worktreePath) lockHead();
+    if (from === worktreePath) {
+      beforeLock?.();
+      lockHead();
+    }
     try {
       fs.renameSync(from, to);
     } catch (cause) {
@@ -249,39 +471,79 @@ export function removeWorktreeContents(
   // Beside the worktree, so the rename stays on its filesystem.
   const prefix = `${worktreePath}.removing-`;
   const asides: string[] = [];
+  let markWritten = false;
+  let movedWhole = false;
   try {
     // Rename the worktree in one atomic syscall to avoid O(N) mkdir/rename/chmod/rmdir writes on
     // CoW filesystems like Btrfs, and to avoid needing free blocks when the disk is full.
-    const wholeAside = `${prefix}${process.getBuiltinModule("node:crypto").randomUUID()}`;
+    const wholeAside = pickAsidePath(fs, prefix);
     try {
-      moveWhole(worktreePath, wholeAside);
+      moveWhole(worktreePath, wholeAside, () => {
+        // Record the aside before locking HEAD or renaming so undoStoppedRemoval can release
+        // the worker's lock if killed before the rename completes. Skip only when full.
+        try {
+          fs.writeFileSync(mark, wholeAside, { flush: true });
+          markWritten = true;
+        } catch (markCause) {
+          if ((markCause as NodeJS.ErrnoException).code !== "ENOSPC") throw markCause;
+        }
+      });
       asides.push(wholeAside);
+      movedWhole = true;
+      // Refuse before deleting anything if a writer moved with the rename or touched the tree.
+      if (
+        fs.lstatSync(worktreePath, { throwIfNoEntry: false }) !== undefined ||
+        hasLiveWriter(fs, [wholeAside, worktreePath]) ||
+        dirMtimes.some(
+          ([rel, mtimeMs]) =>
+            fs.lstatSync(NodePath.join(wholeAside, rel), { throwIfNoEntry: false })?.mtimeMs !==
+            mtimeMs,
+        )
+      ) {
+        throw Object.assign(new Error(`EBUSY: resource busy or locked, rmdir '${worktreePath}'`), {
+          code: "EBUSY",
+        });
+      }
     } catch (cause) {
       if (!wholeRenameCrossDevice) throw cause;
       if (headLock !== undefined) {
         fs.rmSync(headLock, { force: true });
         headLock = undefined;
       }
+      if (markWritten) {
+        fs.rmSync(mark, { force: true });
+        markWritten = false;
+      }
+      wholeRenameCrossDevice = false;
       asides.push(fs.mkdtempSync(prefix));
       // Record the aside before moving entries so undoStoppedRemoval can finish if killed.
       fs.writeFileSync(mark, asides[0]!, { flush: true });
+      markWritten = true;
       moveTree(worktreePath, asides[0]!);
     }
   } catch (cause) {
     if (headLock !== undefined) fs.rmSync(headLock, { force: true });
     const aside = asides[0];
-    if (aside === undefined) throw cause;
+    if (aside === undefined) {
+      if (markWritten) fs.rmSync(mark, { force: true });
+      throw cause;
+    }
     movingBack = true;
     try {
-      // First, because the mark is only found through it.
-      const gitFile = NodePath.join(aside, ".git");
-      const gitTarget = NodePath.join(worktreePath, ".git");
-      if (fs.existsSync(gitFile) && !fs.lstatSync(gitTarget, { throwIfNoEntry: false })) {
-        fs.mkdirSync(worktreePath, { recursive: true });
-        fs.renameSync(gitFile, gitTarget);
+      if (movedWhole && fs.lstatSync(worktreePath, { throwIfNoEntry: false }) === undefined) {
+        // Put the whole tree back in one rename when nothing appeared at the original path.
+        fs.renameSync(aside, worktreePath);
+      } else {
+        // First, because the mark is only found through it.
+        const gitFile = NodePath.join(aside, ".git");
+        const gitTarget = NodePath.join(worktreePath, ".git");
+        if (fs.existsSync(gitFile) && !fs.lstatSync(gitTarget, { throwIfNoEntry: false })) {
+          fs.mkdirSync(worktreePath, { recursive: true });
+          fs.renameSync(gitFile, gitTarget);
+        }
+        moveTree(aside, worktreePath);
       }
-      moveTree(aside, worktreePath);
-      fs.rmSync(mark, { force: true });
+      if (markWritten) fs.rmSync(mark, { force: true });
     } catch (restoreCause) {
       // oxlint-disable-next-line eslint/preserve-caught-error -- the AggregateError below carries both this error and the original
       throw new Error(`could not put back the files moved to '${aside}'`, {
@@ -298,8 +560,9 @@ export function removeWorktreeContents(
   }
   // A link into the worktree, such as a junction Next.js keeps in `.next`, now points nowhere.
   // Electron 44's rmSync on Windows returns without deleting anything from a tree that holds one.
-  for (const link of movedLinks) fs.unlinkSync(link);
+  for (const link of movedLinks) unlinkSymlinkIfPresent(fs, link);
   for (const aside of asides) deleteTree(aside);
+  if (markWritten) fs.rmSync(mark, { force: true });
 }
 
 /**
@@ -320,6 +583,7 @@ export function removeRebuildableFolders(folders: ReadonlyArray<string>) {
   }> = [];
   const moved: Array<{ readonly from: string; readonly to: string }> = [];
   const links: string[] = [];
+  const knownLinks = new Set<string>();
   // What marks a folder as deletable stays in place until everything else is gone.
   const tags = new Map<string, number>();
   const isTag = (path: string) => {
@@ -356,11 +620,15 @@ export function removeRebuildableFolders(folders: ReadonlyArray<string>) {
       const target = NodePath.join(directory, entry.name);
       if (entry.isSymbolicLink()) {
         if (stickyOwner !== undefined) {
-          refuseProtected(fs, target, dev!, fs.lstatSync(target), stickyOwner);
+          const stat = fs.lstatSync(target, { throwIfNoEntry: false });
+          if (stat === undefined) continue;
+          refuseProtected(fs, target, dev!, stat, stickyOwner);
         }
         links.push(target);
+        knownLinks.add(target);
       } else if (entry.isDirectory()) inspect(target, dev, undefined, stickyOwner);
-      else if (dev !== undefined) refuseProtected(fs, target, dev, undefined, stickyOwner);
+      else if (dev !== undefined)
+        refuseProtected(fs, target, dev, fs.lstatSync(target), stickyOwner);
     }
   };
   try {
@@ -412,14 +680,22 @@ export function removeRebuildableFolders(folders: ReadonlyArray<string>) {
       }
       refuseMountPoints(fs, folder);
       refuseRepository(folder, new Set(full.names.map((name) => name.toLowerCase())));
+      const parentStat = fs.lstatSync(NodePath.dirname(folder));
       fs.accessSync(NodePath.dirname(folder), fs.constants.W_OK | fs.constants.X_OK);
       const deleted = new Set([...full.rest, "CACHEDIR.TAG"]);
       if (aside !== undefined) deleted.add(NodePath.basename(aside));
-      inspect(
-        folder,
-        fs.lstatSync(folder).dev,
-        fs.readdirSync(folder, { withFileTypes: true }).filter((entry) => deleted.has(entry.name)),
-      );
+      const selected = fs
+        .readdirSync(folder, { withFileTypes: true })
+        .filter((entry) => deleted.has(entry.name));
+      inspect(folder, fs.lstatSync(folder).dev, selected, stickyForeignEuid(parentStat));
+      const flagTargets = selected
+        .filter((entry) => !entry.isSymbolicLink())
+        .map((entry) => NodePath.join(folder, entry.name));
+      if (!refuseImmutableFlags(fs, flagTargets, knownLinks, [folder])) {
+        const folderStat = fs.lstatSync(folder);
+        if (!folderStat.isSymbolicLink()) fs.chmodSync(folder, folderStat.mode);
+        for (const target of flagTargets) chmodFallback(fs, target);
+      }
     }
   } catch (cause) {
     // Something may have written the same name again. That one is newer, so the old one stays aside.
@@ -429,7 +705,7 @@ export function removeRebuildableFolders(folders: ReadonlyArray<string>) {
     throw cause;
   }
   // See removeWorktreeContents: moved junctions point nowhere, and rmSync can stop at them.
-  for (const link of links) fs.unlinkSync(link);
+  for (const link of links) unlinkSymlinkIfPresent(fs, link);
   for (const { folder, aside, full } of plans) {
     const targets = (full?.rest ?? []).map((name) => NodePath.join(folder, name));
     if (aside !== undefined) targets.push(aside);
