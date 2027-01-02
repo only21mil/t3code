@@ -826,6 +826,7 @@ export const makeCopilotAdapter = Effect.fn("makeCopilotAdapter")(function* (
       const resolveRequest = Effect.fnUntraced(function* (
         pending: PendingRequest,
         status: "resolved" | "cancelled",
+        itemStatus: "completed" | "cancelled" = status === "resolved" ? "completed" : "cancelled",
       ) {
         const { lane, runtimeRequest, turnItem } = pending;
         pendingRequests.delete(runtimeRequest.id);
@@ -836,19 +837,18 @@ export const makeCopilotAdapter = Effect.fn("makeCopilotAdapter")(function* (
           threadId: lane.threadId,
           runtimeRequest: { ...runtimeRequest, status, resolvedAt: now },
         });
-        const settled = status === "resolved" ? ("completed" as const) : ("cancelled" as const);
         yield* projection.emitNode(lane, {
           id: runtimeRequest.nodeId,
           nativeItemId: pending.request.nativeRequestId,
           kind: turnItem.type === "user_input_request" ? "user_input_request" : "approval_request",
-          status: settled,
+          status: itemStatus,
           startedAt: runtimeRequest.createdAt,
           completedAt: now,
           runtimeRequestId: runtimeRequest.id,
         });
         yield* projection.emitItem({
           ...turnItem,
-          status: settled,
+          status: itemStatus,
           completedAt: now,
           updatedAt: now,
         });
@@ -3216,9 +3216,10 @@ export const makeCopilotAdapter = Effect.fn("makeCopilotAdapter")(function* (
                 }
                 yield* resolveRequest(
                   pending,
+                  "resolved",
                   response.decision === "decline" || response.decision === "cancel"
                     ? "cancelled"
-                    : "resolved",
+                    : "completed",
                 );
                 if (response.decision !== "cancel") return;
                 const state = [...threads.values()].find(({ turn }) => turn?.lane === pending.lane);

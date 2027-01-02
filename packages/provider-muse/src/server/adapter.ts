@@ -941,6 +941,7 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
       const resolvePending = Effect.fnUntraced(function* (
         entry: PendingRequest,
         status: "resolved" | "cancelled",
+        itemStatus: "completed" | "cancelled" = status === "resolved" ? "completed" : "cancelled",
         response: PendingRequest["response"] = status === "resolved" ? entry.response : undefined,
       ) {
         const time = yield* DateTime.now;
@@ -953,12 +954,12 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
         };
         entry.node = {
           ...entry.node,
-          status: status === "resolved" ? "completed" : "cancelled",
+          status: itemStatus,
           completedAt: time,
         };
         entry.item = {
           ...entry.item,
-          status: status === "resolved" ? "completed" : "cancelled",
+          status: itemStatus,
           completedAt: time,
           updatedAt: time,
         };
@@ -1328,15 +1329,18 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
               (candidate) => candidate.request.nativeRequestRef?.nativeId === id,
             );
             if (entry) {
+              const userAnswered = entry.response !== undefined;
               const native =
                 method === "approval/resolved" && typeof params.decision === "string"
                   ? museApprovalDecision({ decision: params.decision, scope: "once" })
                   : undefined;
               if (!entry.response && native) entry.response = { decision: native };
               const decision = entry.response?.decision;
+              const cancelled = decision === "decline" || decision === "cancel";
               yield* resolvePending(
                 entry,
-                decision === "decline" || decision === "cancel" ? "cancelled" : "resolved",
+                !userAnswered && cancelled ? "cancelled" : "resolved",
+                cancelled ? "cancelled" : "completed",
                 entry.response,
               );
             }

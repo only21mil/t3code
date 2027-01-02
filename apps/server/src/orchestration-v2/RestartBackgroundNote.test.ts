@@ -3,6 +3,7 @@ import {
   MessageId,
   NodeId,
   ProviderThreadId,
+  ProviderTurnId,
   RunAttemptId,
   RunId,
   TurnItemId,
@@ -28,6 +29,7 @@ import {
   pendingStoppedDelegatedTasks,
   pendingStoppedPullRequestWatches,
   previousTurnInterruptedOnFailure,
+  restartContinuationBlockReason,
   restartContinuationNote,
   stoppedDelegatedTasksNote,
   stoppedPullRequestWatchesNote,
@@ -528,4 +530,39 @@ it("computes per-task bounded backoff for delegated completion wakes that fail b
     }),
     { retryTaskIds: new Set([taskB, taskC]), delayMs: 30_000 },
   );
+});
+
+it("does not block restart continuation on a user-resolved declined approval", () => {
+  const source = run(1, codexThread, { status: "cancelled" });
+  const providerTurnId = ProviderTurnId.make("provider-turn:1");
+  const now = DateTime.makeUnsafe("2026-10-08T07:32:40.000Z");
+  const blockReasonFor = (status: "resolved" | "cancelled") =>
+    restartContinuationBlockReason(
+      {
+        thread: { archivedAt: null, deletedAt: null, settledOverride: null, snoozedUntil: null },
+        runtimeRequests: [
+          {
+            kind: "command",
+            status,
+            providerTurnId,
+            responseCapability: { type: "not_resumable", reason: "This Muse request has ended." },
+          },
+        ],
+        providerTurns: [
+          {
+            id: providerTurnId,
+            runAttemptId: source.activeAttemptId!,
+            ordinal: 1,
+            status: "cancelled",
+          },
+        ],
+        turnItems: [],
+      },
+      source,
+      now,
+      false,
+    );
+
+  assert.isUndefined(blockReasonFor("resolved"));
+  assert.equal(blockReasonFor("cancelled"), "runtime-request");
 });

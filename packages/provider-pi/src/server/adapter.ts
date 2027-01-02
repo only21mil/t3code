@@ -4907,7 +4907,7 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
             const settledStatus = cancelled ? "cancelled" : "completed";
             pending.runtimeRequest = {
               ...pending.runtimeRequest,
-              status: cancelled ? "cancelled" : "resolved",
+              status: "resolved",
               resolvedAt,
             };
             yield* emit({

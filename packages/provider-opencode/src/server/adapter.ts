@@ -636,6 +636,7 @@ interface PendingOpenCodeRequest {
   readonly createdAt: DateTime.Utc;
   readonly permission?: PermissionRequest;
   readonly question?: QuestionRequest;
+  answered?: boolean;
 }
 
 export interface OpenCodeAdapterOptions {
@@ -2680,6 +2681,7 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
         const resolveRuntimeRequest = Effect.fnUntraced(function* (
           nativeRequestId: string,
           status: "resolved" | "cancelled",
+          itemStatus: "completed" | "cancelled" = status === "resolved" ? "completed" : "cancelled",
         ) {
           const pending = pendingRequestsByNativeId.get(nativeRequestId);
           if (pending === undefined) return;
@@ -2709,7 +2711,7 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
               parentNodeId: pending.parentNodeId,
               rootNodeId: pending.turn.rootNodeId,
               kind: pending.question === undefined ? "approval_request" : "user_input_request",
-              status: status === "resolved" ? "completed" : "cancelled",
+              status: itemStatus,
               countsForRun: false,
               providerThreadId: pending.state.providerThread.id,
               providerTurnId: pending.turn.providerTurnId,
@@ -2723,12 +2725,7 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
           yield* emitProviderEvent({
             type: "turn_item.updated",
             driver: OPENCODE_PROVIDER,
-            turnItem: runtimeRequestTurnItem(
-              pending,
-              status === "resolved" ? "completed" : "cancelled",
-              now,
-              now,
-            ),
+            turnItem: runtimeRequestTurnItem(pending, itemStatus, now, now),
           });
           pendingRequests.delete(String(pending.requestId));
           pendingRequestsByNativeId.delete(nativeRequestId);
@@ -3690,13 +3687,17 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
                 value: event.properties,
               });
               return;
-            case "permission.replied":
+            case "permission.replied": {
               rememberSettledRequest(event.properties.requestID);
+              const pending = pendingRequestsByNativeId.get(event.properties.requestID);
+              const rejected = event.properties.reply === "reject";
               yield* resolveRuntimeRequest(
                 event.properties.requestID,
-                event.properties.reply === "reject" ? "cancelled" : "resolved",
+                !pending?.answered && rejected ? "cancelled" : "resolved",
+                rejected ? "cancelled" : "completed",
               );
               return;
+            }
             case "question.replied":
               rememberSettledRequest(event.properties.requestID);
               yield* resolveRuntimeRequest(event.properties.requestID, "resolved");
@@ -5637,6 +5638,8 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
                 );
               }
               const reply = OpenCodeRuntime.toOpenCodePermissionReply(requestInput.decision);
+              // Recorded first: OpenCode can emit permission.replied before permission.reply returns.
+              pending.answered = true;
               yield* sdkCall(
                 "permission.reply",
                 { requestID: pending.nativeRequestId, reply },
@@ -5648,7 +5651,10 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
                     },
                     { signal },
                   ),
-              ).pipe(Effect.timeout("10 seconds"));
+              ).pipe(
+                Effect.timeout("10 seconds"),
+                Effect.tapError(() => Effect.sync(() => delete pending.answered)),
+              );
             },
             (effect, requestInput) =>
               effect.pipe(

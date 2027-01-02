@@ -626,7 +626,7 @@ describe("CopilotAdapter", () => {
             harness
               .eventsOf("runtime_request.updated")
               .findLast((event) => event.runtimeRequest.id === pending.id)?.runtimeRequest.status,
-            "cancelled",
+            "resolved",
           );
           assert.equal(
             harness.eventsOf("node.updated").findLast((event) => event.node.id === pending.nodeId)
@@ -706,7 +706,7 @@ describe("CopilotAdapter", () => {
             harness
               .eventsOf("runtime_request.updated")
               .findLast((event) => event.runtimeRequest.id === pending.id)?.runtimeRequest.status,
-            "cancelled",
+            "resolved",
           );
           assert.equal(
             harness.eventsOf("node.updated").findLast((event) => event.node.id === pending.nodeId)

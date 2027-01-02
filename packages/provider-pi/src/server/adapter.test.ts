@@ -3126,8 +3126,8 @@ describe("PiAdapter", () => {
   );
 
   for (const scenario of [
-    { decision: "decline", requestStatus: "cancelled", settledStatus: "cancelled" },
-    { decision: "cancel", requestStatus: "cancelled", settledStatus: "cancelled" },
+    { decision: "decline", requestStatus: "resolved", settledStatus: "cancelled" },
+    { decision: "cancel", requestStatus: "resolved", settledStatus: "cancelled" },
     { decision: "accept", requestStatus: "resolved", settledStatus: "completed" },
   ] as const) {
     piTest(

@@ -850,7 +850,7 @@ describe("MuseAdapter", () => {
         (event) =>
           event.runtimeRequest.id === asked.id && event.runtimeRequest.status !== "pending",
       );
-      assert.strictEqual(resolved.runtimeRequest.status, "cancelled");
+      assert.strictEqual(resolved.runtimeRequest.status, "resolved");
       assert.strictEqual(resolved.runtimeRequest.decision, "decline");
       assert.strictEqual(
         (yield* awaitNext(

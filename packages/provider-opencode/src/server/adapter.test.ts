@@ -1778,6 +1778,60 @@ it.layer(testLayer)("OpenCodeAdapter", (it) => {
       }),
   );
 
+  it.effect(
+    "keeps a user-declined permission runtime request resolved while settling its node and item as cancelled",
+    () =>
+      Effect.gen(function* () {
+        const { harness, thread, push, promptIds } = yield* openHarness({
+          suffix: "permission-user-decline",
+          sdk: { permission: { reply: async () => ok(true) } },
+        });
+        const turn = yield* thread.startTurn("hello");
+        yield* push(
+          ev.user(promptIds[0]!),
+          ev.status("busy"),
+          ev.tool(
+            "call-read",
+            "read",
+            {
+              status: "running",
+              input: { filePath: "/outside/file" },
+              time: { start: 1 },
+            },
+            "root",
+            "asst",
+          ),
+          ev.perm("read-permission", "root", { messageID: "asst", callID: "call-read" }),
+        );
+        const pending = yield* turn.awaitRequest();
+        yield* turn.respond({ requestId: pending.id, decision: "decline" });
+        yield* push({
+          type: "permission.replied",
+          properties: { sessionID: "root", requestID: "read-permission", reply: "reject" },
+        });
+        yield* push(ev.status("idle"), ev.idle());
+        yield* turn.awaitTerminal();
+        assert.equal(
+          harness
+            .eventsOf("runtime_request.updated")
+            .findLast((event) => event.runtimeRequest.id === pending.id)?.runtimeRequest.status,
+          "resolved",
+        );
+        assert.equal(
+          harness.eventsOf("node.updated").findLast((event) => event.node.id === pending.nodeId)
+            ?.node.status,
+          "cancelled",
+        );
+        assert.equal(
+          harness
+            .turnItems()
+            .find((item) => item.type === "approval_request" && item.requestId === pending.id)
+            ?.status,
+          "cancelled",
+        );
+      }),
+  );
+
   describe("root background wake routing (OpenCode 1.19.5)", () => {
     it.effect(
       "keeps active wakes quiet, ignores pre-busy terminals, handles retry and cancelled wakes",
