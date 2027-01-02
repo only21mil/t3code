@@ -295,7 +295,14 @@ export function AnnotatableCodeView({
       const file = filesByPath.get(comment.filePath);
       if (!file) return comment;
       const relocated = relocateDiffReviewComment(file.fileDiff, comment);
-      if (!relocated || relocated.diff === comment.diff) return comment;
+      if (
+        !relocated ||
+        (relocated.diff === comment.diff &&
+          relocated.diffBaseObjectId === comment.diffBaseObjectId &&
+          relocated.insertionOffset === comment.insertionOffset)
+      ) {
+        return comment;
+      }
       moved = true;
       return { ...comment, ...relocated };
     });

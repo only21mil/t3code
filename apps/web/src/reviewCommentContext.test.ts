@@ -357,6 +357,85 @@ describe("review comment context parsing", () => {
     expect(restoreDiffReviewCommentRange(refreshed, commentOn(81, original))).toEqual(at(83));
     const pair = reviewCommentFromRecord(reviewCommentContextRecord(commentOn(80, original, 81)));
     expect(restoreDiffReviewCommentRange(refreshed, pair)).toEqual(at(82, 83));
+
+    // Undoing one deletion above duplicate additions keeps the comment on the 3rd copy.
+    const dupBlock = ["+dup", "+dup", "+dup"];
+    const withOneDeletion = patch("one-del", [
+      "@@ -10,1 +9,0 @@",
+      "-x",
+      "@@ -80,0 +78,3 @@",
+      ...dupBlock,
+    ]);
+    const withoutDeletion = patch("no-del", ["@@ -80,0 +79,3 @@", ...dupBlock]);
+    const thirdDup = reviewCommentFromRecord(
+      reviewCommentContextRecord(commentOn(80, withOneDeletion)),
+    );
+    expect(thirdDup.insertionOffset).toBe(2);
+    expect(restoreDiffReviewCommentRange(withoutDeletion, thirdDup)).toEqual(at(81));
+
+    // Switching comparison base keeps a context comment on its new line rather than a stale old line.
+    const indexedPatch = (key: string, prevObjectId: string, hunk: string[]) =>
+      parsePatchFiles(
+        [
+          "diff --git a/src/app.ts b/src/app.ts",
+          `index ${prevObjectId}..abcdef0 100644`,
+          "--- a/src/app.ts",
+          "+++ b/src/app.ts",
+          ...hunk,
+        ].join("\n"),
+        { cacheKeyPrefix: `review-base-${key}` },
+      )[0]!.files[0]!;
+    const baseA = indexedPatch("a", "1111111", ["@@ -78,1 +80,1 @@", " dup"]);
+    const baseB = indexedPatch("b", "2222222", ["@@ -78,3 +78,3 @@", " dup", " mid", " dup"]);
+    const contextComment = buildDiffReviewComment({
+      id: "ctx",
+      sectionId: "git:branch-range",
+      sectionTitle: "Changes",
+      filePath: "src/app.ts",
+      fileDiff: baseA,
+      range: { start: 80, side: "additions", end: 80 },
+      text: "stay on 80",
+    })!;
+    expect(contextComment.diffBaseObjectId).toBe("1111111");
+    expect(
+      restoreDiffReviewCommentRange(
+        baseB,
+        reviewCommentFromRecord(reviewCommentContextRecord(contextComment)),
+      ),
+    ).toEqual(at(80));
+    expect(restoreDiffReviewCommentRange(baseB, contextComment)).toEqual(at(80));
+
+    // Switching comparison base on a deletion uses newPosition instead of stale oldLineNumber.
+    const delBaseA = indexedPatch("del-a", "1111111", [
+      "@@ -1,2 +1,0 @@",
+      "-x",
+      "-y",
+      "@@ -20,1 +18,0 @@",
+      "-dup",
+    ]);
+    const delBaseB = indexedPatch("del-b", "2222222", [
+      "@@ -10,1 +8,0 @@",
+      "-dup",
+      "@@ -18,1 +18,0 @@",
+      "-dup",
+      "@@ -20,1 +29,0 @@",
+      "-dup",
+    ]);
+    const delComment = buildDiffReviewComment({
+      id: "del",
+      sectionId: "git:branch-range",
+      sectionTitle: "Changes",
+      filePath: "src/app.ts",
+      fileDiff: delBaseA,
+      range: { start: 20, side: "deletions", end: 20 },
+      text: "stay on newPos 19",
+    })!;
+    expect(restoreDiffReviewCommentRange(delBaseB, delComment)).toEqual({
+      start: 18,
+      side: "deletions",
+      end: 18,
+      endSide: "deletions",
+    });
   });
 
   it("relocates a patch comment onto CRLF working-tree lines", () => {

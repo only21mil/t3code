@@ -1,6 +1,10 @@
 import { wordDiffCannotStayWithinCoverage } from "@t3tools/client-runtime/word-diff-coverage";
 import { cutLineNoteStart } from "@t3tools/shared/diffCutLines";
-import { diffChangeMarker, findDiffExcerptInRows } from "@t3tools/shared/diffExcerpt";
+import {
+  diffBaseObjectIdChanged,
+  diffChangeMarker,
+  findDiffExcerptInRows,
+} from "@t3tools/shared/diffExcerpt";
 import type {
   NativeReviewDiffFile,
   NativeReviewDiffRow,
@@ -36,6 +40,8 @@ export interface ReviewInlineComment {
   readonly rangeLabel: string;
   readonly text: string;
   readonly diff: string;
+  readonly diffBaseObjectId?: string;
+  readonly insertionOffset?: number;
 }
 
 const NATIVE_REVIEW_MAX_WORD_DIFF_RANGE_COUNT = 4;
@@ -141,6 +147,7 @@ export interface NativeReviewDiffCommentTarget {
   readonly filePath: string;
   readonly lines: ReadonlyArray<ReviewRenderableLineRow>;
   readonly lineIndex: number;
+  readonly diffBaseObjectId?: string;
 }
 
 type NoticeText = typeof m<string>;
@@ -163,6 +170,7 @@ interface PreparedNativeReviewFileRows {
   readonly locale: string | undefined;
   readonly fileId: string;
   readonly filePath: string;
+  readonly prevObjectId?: string;
   /** One diff marker per source line, to match a note's excerpt against. */
   readonly changeMarkers: string;
   readonly lines: ReadonlyArray<ReviewRenderableLineRow>;
@@ -200,6 +208,8 @@ function buildReviewCommentsCacheKey(comments: ReadonlyArray<ReviewInlineComment
       comment.rangeLabel,
       comment.text,
       comment.diff,
+      comment.diffBaseObjectId ?? null,
+      comment.insertionOffset ?? null,
     ]),
   );
 }
@@ -455,6 +465,7 @@ function prepareFileRows(
       filePath: file.path,
       lines: lineRows,
       lineIndex,
+      ...(file.prevObjectId !== undefined ? { diffBaseObjectId: file.prevObjectId } : {}),
     });
     lineIndex += 1;
   });
@@ -475,6 +486,7 @@ function prepareFileRows(
     locale,
     fileId: file.id,
     filePath: file.path,
+    ...(file.prevObjectId !== undefined ? { prevObjectId: file.prevObjectId } : {}),
     changeMarkers: lineRows.map((line) => diffChangeMarker(line.change)).join(""),
     lines: lineRows,
     sourceRows: file.rows,
@@ -510,6 +522,12 @@ function insertFileComments(
         comment.diff,
         comment.startIndex,
         comment.endIndex - comment.startIndex + 1,
+        {
+          baseChanged: diffBaseObjectIdChanged(comment.diffBaseObjectId, file.prevObjectId),
+          ...(comment.insertionOffset !== undefined
+            ? { insertionOffset: comment.insertionOffset }
+            : {}),
+        },
       ).found ?? comment;
     if (found.startIndex >= file.lines.length) continue;
     const endIndex = Math.min(found.endIndex, file.lines.length - 1);

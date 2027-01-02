@@ -467,6 +467,12 @@ export function reviewCommentContextRecord(
     ...(comment.fenceLanguage !== undefined
       ? { fenceLanguage: clampReviewCommentFenceLanguage(comment.fenceLanguage) }
       : {}),
+    ...(comment.diffBaseObjectId !== undefined &&
+    comment.diffBaseObjectId.length > 0 &&
+    comment.diffBaseObjectId.length <= 64
+      ? { diffBaseObjectId: comment.diffBaseObjectId }
+      : {}),
+    ...(comment.insertionOffset !== undefined ? { insertionOffset: comment.insertionOffset } : {}),
     ...(comment.pullRequest !== undefined ? { pullRequest: comment.pullRequest } : {}),
   };
 }
@@ -747,6 +753,8 @@ export function reviewCommentFromRecord(record: ReviewCommentContextRecord): Rev
     text: record.text,
     diff: record.diff,
     ...(record.fenceLanguage !== undefined ? { fenceLanguage: record.fenceLanguage } : {}),
+    ...(record.diffBaseObjectId !== undefined ? { diffBaseObjectId: record.diffBaseObjectId } : {}),
+    ...(record.insertionOffset !== undefined ? { insertionOffset: record.insertionOffset } : {}),
     ...(record.pullRequest !== undefined ? { pullRequest: record.pullRequest } : {}),
   };
 }

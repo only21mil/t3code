@@ -254,6 +254,70 @@ describe("getCachedNativeReviewDiffData", () => {
     expect(parseReviewInlineComments(moved!.text, moved!.context)).toMatchObject([
       { startIndex: 3, endIndex: 3, rangeLabel: "+4", diff: "@@ -0,0 +4,1 @@\n+THREE" },
     ]);
+
+    // Base blob change carries prevObjectId and keeps context/inline comments on their new line.
+    const indexed = (prevObjectId: string, hunk: string[]) =>
+      buildReviewParsedDiff(
+        [
+          "diff --git a/src/app.ts b/src/app.ts",
+          `index ${prevObjectId}..abcdef0 100644`,
+          "--- a/src/app.ts",
+          "+++ b/src/app.ts",
+          ...hunk,
+        ].join("\n"),
+        "git:branch-range",
+      );
+    const baseA = indexed("1111111", ["@@ -78,1 +80,1 @@", " dup"]);
+    const baseB = indexed("2222222", ["@@ -78,3 +78,3 @@", " dup", " mid", " dup"]);
+    const fileA = baseA.kind === "files" ? baseA.files[0]! : undefined;
+    expect(fileA?.prevObjectId).toBe("1111111");
+    const baseDraft = reviewCommentComposerDraft(
+      {
+        sectionId: "git:branch-range",
+        sectionTitle: "Changes",
+        filePath: "src/app.ts",
+        diffBaseObjectId: fileA!.prevObjectId!,
+        lines: fileA!.rows.filter((row) => row.kind === "line"),
+        startIndex: 0,
+        endIndex: 0,
+      },
+      "stay on 80",
+    );
+    const inlineWithBase = parseReviewInlineComments(baseDraft.text, {
+      version: 1,
+      records: baseDraft.records,
+    });
+    expect(inlineWithBase[0]?.diffBaseObjectId).toBe("1111111");
+    const rowsWithBase = (comments: typeof inlineWithBase) =>
+      getCachedNativeReviewDiffData({ parsedDiff: baseB, comments }).rows.flatMap((row) =>
+        row.kind === "line"
+          ? [`line ${row.newLineNumber}: ${row.content}`]
+          : row.kind === "comment"
+            ? [`comment: ${row.commentText}`]
+            : [],
+      );
+    // Same base uses old line 78; changed base stays on new line 80 (cache key separates them).
+    expect(rowsWithBase([{ ...inlineWithBase[0]!, diffBaseObjectId: "2222222" }])).toEqual([
+      "line 78: dup",
+      "comment: stay on 80",
+      "line 79: mid",
+      "line 80: dup",
+    ]);
+    expect(rowsWithBase(inlineWithBase)).toEqual([
+      "line 78: dup",
+      "line 79: mid",
+      "line 80: dup",
+      "comment: stay on 80",
+    ]);
+    const relocatedBase = relocateDraftReviewComments(
+      baseDraft.text,
+      { version: 1, records: baseDraft.records },
+      "git:branch-range",
+      baseB.kind === "files" ? baseB.files : [],
+    );
+    expect(parseReviewInlineComments(relocatedBase!.text, relocatedBase!.context)).toMatchObject([
+      { startIndex: 2, endIndex: 2, rangeLabel: "80", diffBaseObjectId: "2222222" },
+    ]);
   });
 });
 

@@ -172,6 +172,9 @@ export function useReviewCommentSelectionController(input: {
         lines: target.lines,
         lineIndex: target.lineIndex,
         rowId,
+        ...(target.diffBaseObjectId !== undefined
+          ? { diffBaseObjectId: target.diffBaseObjectId }
+          : {}),
       };
       if (gesture === "longPress" || !pendingRange || pendingRange.filePath !== target.filePath) {
         selectReviewCommentAnchor(
@@ -206,6 +209,9 @@ export function useReviewCommentSelectionController(input: {
         lines: target.lines,
         lineIndex: target.lineIndex,
         rowId,
+        ...(target.diffBaseObjectId !== undefined
+          ? { diffBaseObjectId: target.diffBaseObjectId }
+          : {}),
       });
       return;
     }
@@ -225,6 +231,9 @@ export function useReviewCommentSelectionController(input: {
       lines: target.lines,
       startIndex: target.lineIndex,
       endIndex: target.lineIndex,
+      ...(target.diffBaseObjectId !== undefined
+        ? { diffBaseObjectId: target.diffBaseObjectId }
+        : {}),
     });
     openReviewCommentSheet();
   };

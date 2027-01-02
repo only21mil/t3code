@@ -6,6 +6,7 @@ import * as Schema from "effect/Schema";
 import { quoteGitPatchPath } from "@t3tools/shared/gitPatchPath";
 import {
   type DiffExcerptLine,
+  diffBaseObjectIdChanged,
   diffChangeMarker,
   findDiffExcerpt,
   formatDiffExcerpt,
@@ -38,6 +39,8 @@ export const ReviewCommentContextSchema = Schema.Struct({
   text: Schema.String,
   diff: Schema.String,
   fenceLanguage: Schema.optional(Schema.String),
+  diffBaseObjectId: Schema.optional(Schema.String),
+  insertionOffset: Schema.optional(Schema.Number),
   selection: Schema.optional(ReviewCommentSelectionSchema),
   pullRequest: Schema.optional(PullRequestContextMetadata),
 });
@@ -53,6 +56,8 @@ export interface ReviewCommentContext {
   readonly text: string;
   readonly diff: string;
   readonly fenceLanguage?: string | undefined;
+  readonly diffBaseObjectId?: string | undefined;
+  readonly insertionOffset?: number | undefined;
   readonly selection?: ReviewCommentSelection | undefined;
   readonly pullRequest?: PullRequestContextMetadata | undefined;
 }
@@ -502,6 +507,64 @@ export function diffReviewSelectionId(fileKey: string, range: SelectedLineRange)
   return `${fileKey}:${range.side ?? "additions"}:${range.start}:${range.endSide ?? range.side ?? "additions"}:${range.end}`;
 }
 
+function diffReviewInsertionOffset(
+  fileDiff: FileDiffMetadata,
+  includeExpandedContext: boolean,
+  targetIndex: number,
+): number | undefined {
+  let rowIndex = 0;
+  let oldContextStart = 1;
+  let newContextStart = 1;
+  let runOldPosition = -1;
+  let runStartIndex = -1;
+  for (const hunk of fileDiff.hunks) {
+    if (includeExpandedContext) {
+      const oldHunkStart = hunk.deletionStart + (hunk.deletionCount === 0 ? 1 : 0);
+      const newHunkStart = hunk.additionStart + (hunk.additionCount === 0 ? 1 : 0);
+      const contextLines = Math.max(
+        0,
+        Math.min(oldHunkStart - oldContextStart, newHunkStart - newContextStart),
+      );
+      if (contextLines > 0) {
+        rowIndex += contextLines;
+        runOldPosition = -1;
+      }
+      if (targetIndex < rowIndex) return undefined;
+    }
+    let oldLineNumber = hunk.deletionStart + (hunk.deletionCount === 0 ? 1 : 0);
+    for (const segment of hunk.hunkContent) {
+      if (segment.type === "context") {
+        if (segment.lines > 0) runOldPosition = -1;
+        rowIndex += segment.lines;
+        oldLineNumber += segment.lines;
+        if (targetIndex < rowIndex) return undefined;
+        continue;
+      }
+      if (segment.deletions > 0) {
+        runOldPosition = -1;
+        rowIndex += segment.deletions;
+        oldLineNumber += segment.deletions;
+        if (targetIndex < rowIndex) return undefined;
+      }
+      if (segment.additions > 0) {
+        if (oldLineNumber !== runOldPosition) {
+          runOldPosition = oldLineNumber;
+          runStartIndex = rowIndex;
+        }
+        if (targetIndex < rowIndex + segment.additions) {
+          return targetIndex - runStartIndex;
+        }
+        rowIndex += segment.additions;
+      }
+    }
+    oldContextStart = hunk.deletionStart + hunk.deletionCount;
+    newContextStart = hunk.additionStart + hunk.additionCount;
+    if (hunk.deletionCount === 0) oldContextStart += 1;
+    if (hunk.additionCount === 0) newContextStart += 1;
+  }
+  return undefined;
+}
+
 export function buildDiffReviewComment(input: {
   id: string;
   sectionId: string;
@@ -538,6 +601,16 @@ export function buildDiffReviewComment(input: {
     startIndex: normalizedStartIndex,
     endIndex: normalizedEndIndex,
   });
+  const diffBaseObjectId =
+    input.fileDiff.prevObjectId !== undefined &&
+    input.fileDiff.prevObjectId.length > 0 &&
+    input.fileDiff.prevObjectId.length <= 64
+      ? input.fileDiff.prevObjectId
+      : undefined;
+  const insertionOffset =
+    selectedLines[0]?.change === "add"
+      ? diffReviewInsertionOffset(input.fileDiff, includeExpandedContext, normalizedStartIndex)
+      : undefined;
   return {
     id: input.id,
     sectionId: input.sectionId,
@@ -549,6 +622,8 @@ export function buildDiffReviewComment(input: {
     text: input.text.trim(),
     diff: formatDiffExcerpt(selectedLines),
     fenceLanguage: "diff",
+    ...(diffBaseObjectId !== undefined ? { diffBaseObjectId } : {}),
+    ...(insertionOffset !== undefined ? { insertionOffset } : {}),
     selection,
   };
 }
@@ -557,6 +632,7 @@ interface RelocationRecord {
   readonly additionLines: FileDiffMetadata["additionLines"];
   readonly deletionLines: FileDiffMetadata["deletionLines"];
   readonly isPartial: FileDiffMetadata["isPartial"];
+  readonly prevObjectId: FileDiffMetadata["prevObjectId"];
   readonly result: ReviewCommentContext | null;
 }
 
@@ -578,7 +654,8 @@ export function relocateDiffReviewComment(
     cached &&
     cached.additionLines === fileDiff.additionLines &&
     cached.deletionLines === fileDiff.deletionLines &&
-    cached.isPartial === fileDiff.isPartial
+    cached.isPartial === fileDiff.isPartial &&
+    cached.prevObjectId === fileDiff.prevObjectId
   ) {
     return cached.result;
   }
@@ -591,6 +668,7 @@ export function relocateDiffReviewComment(
     additionLines: fileDiff.additionLines,
     deletionLines: fileDiff.deletionLines,
     isPartial: fileDiff.isPartial,
+    prevObjectId: fileDiff.prevObjectId,
     result,
   });
   return result;
@@ -600,17 +678,24 @@ function relocateDiffReviewCommentUncached(
   fileDiff: FileDiffMetadata,
   comment: ReviewCommentContext,
 ): ReviewCommentContext | null {
+  const baseChanged = diffBaseObjectIdChanged(comment.diffBaseObjectId, fileDiff.prevObjectId);
   // Identical text at the saved selection can belong to a different base line after a refresh.
   const inPlace = comment.selection
     ? buildDiffReviewComment({ ...comment, fileDiff, range: comment.selection })
     : null;
-  if (inPlace?.diff === comment.diff) return inPlace;
+  if (!baseChanged && inPlace?.diff === comment.diff) return inPlace;
   const rows = buildDiffReviewLines(fileDiff, !fileDiff.isPartial);
   const found = findDiffExcerpt(
     rows,
     comment.diff,
     comment.startIndex,
     comment.endIndex - comment.startIndex + 1,
+    {
+      baseChanged,
+      ...(comment.insertionOffset !== undefined
+        ? { insertionOffset: comment.insertionOffset }
+        : {}),
+    },
   );
   if (!found) return null;
   if (inPlace?.startIndex === found.startIndex && inPlace.endIndex === found.endIndex)

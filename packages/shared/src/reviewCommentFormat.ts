@@ -9,7 +9,9 @@ import {
 import { sanitizeComposerContextLabel } from "./composerContextReferences.ts";
 import {
   DIFF_EXCERPT_TRUNCATION_MARKER,
+  diffBaseObjectIdChanged,
   diffChangeMarker,
+  diffInsertionOffset,
   findDiffExcerptInRows,
   formatDiffExcerpt,
   type DiffExcerptLine,
@@ -24,7 +26,16 @@ const FILE_EXCERPT_SECTION_TITLE = "File excerpt";
 // Matches ReviewCommentContextRecord schema limits in @t3tools/contracts.
 const REVIEW_COMMENT_SECTION_ID_MAX_CHARS = 255;
 const REVIEW_COMMENT_FENCE_LANGUAGE_MAX_CHARS = 64;
+const REVIEW_COMMENT_BASE_OBJECT_ID_MAX_CHARS = 64;
 const DEFAULT_LEGACY_REVIEW_COMMENT_ID = "legacy_review-comment_1" as ComposerContextId;
+
+function normalizeDiffBaseObjectId(value: string | undefined): string | undefined {
+  return value !== undefined &&
+    value.length > 0 &&
+    value.length <= REVIEW_COMMENT_BASE_OBJECT_ID_MAX_CHARS
+    ? value
+    : undefined;
+}
 
 function sliceSurrogateSafe(value: string, max: number): string {
   if (value.length <= max) return value;
@@ -60,6 +71,7 @@ export interface ReviewCommentTarget<Line extends ReviewCommentLine = ReviewComm
   readonly lines: ReadonlyArray<Line>;
   readonly startIndex: number;
   readonly endIndex: number;
+  readonly diffBaseObjectId?: string;
 }
 
 export function getSelectedReviewCommentLines<Line extends ReviewCommentLine>(
@@ -73,7 +85,10 @@ export function getReviewUnifiedLineNumber(line: ReviewCommentLine): number | nu
 }
 
 export function buildReviewCommentTarget<Line extends ReviewCommentLine>(
-  target: Pick<ReviewCommentTarget<Line>, "sectionId" | "sectionTitle" | "filePath" | "lines">,
+  target: Pick<
+    ReviewCommentTarget<Line>,
+    "sectionId" | "sectionTitle" | "filePath" | "lines" | "diffBaseObjectId"
+  >,
   anchorIndex: number,
   lineIndex: number,
 ): ReviewCommentTarget<Line> {
@@ -84,6 +99,7 @@ export function buildReviewCommentTarget<Line extends ReviewCommentLine>(
     lines: target.lines,
     startIndex: Math.min(anchorIndex, lineIndex),
     endIndex: Math.max(anchorIndex, lineIndex),
+    ...(target.diffBaseObjectId !== undefined ? { diffBaseObjectId: target.diffBaseObjectId } : {}),
   };
 }
 
@@ -169,16 +185,27 @@ export function relocateReviewComment<
     readonly rangeLabel: string;
     readonly diff: string;
     readonly label?: string;
+    readonly diffBaseObjectId?: string;
+    readonly insertionOffset?: number;
   },
 >(
   comment: Comment,
   rows: ReadonlyArray<(ReviewCommentLine & { readonly kind: "line" }) | { readonly kind: "hunk" }>,
+  options?: { readonly diffBaseObjectId?: string },
 ): Comment | null {
+  const currentBaseObjectId = normalizeDiffBaseObjectId(options?.diffBaseObjectId);
+  const baseChanged = diffBaseObjectIdChanged(comment.diffBaseObjectId, currentBaseObjectId);
   const { lines, found } = findDiffExcerptInRows(
     rows,
     comment.diff,
     comment.startIndex,
     comment.endIndex - comment.startIndex + 1,
+    {
+      baseChanged,
+      ...(comment.insertionOffset !== undefined
+        ? { insertionOffset: comment.insertionOffset }
+        : {}),
+    },
   );
   if (!found) return null;
   const target = { sectionId: "", sectionTitle: "", filePath: "", lines, ...found };
@@ -186,20 +213,27 @@ export function relocateReviewComment<
     formatDiffExcerpt(getSelectedReviewCommentLines(target)),
     COMPOSER_CONTEXT_REVIEW_DIFF_MAX_CHARS,
   );
+  const nextDiffBaseObjectId = currentBaseObjectId ?? comment.diffBaseObjectId;
+  const nextInsertionOffset = diffInsertionOffset(lines, found.startIndex);
   if (
     diff === comment.diff &&
     found.startIndex === comment.startIndex &&
-    found.endIndex === comment.endIndex
+    found.endIndex === comment.endIndex &&
+    nextDiffBaseObjectId === comment.diffBaseObjectId &&
+    nextInsertionOffset === comment.insertionOffset
   ) {
     return null;
   }
   const rangeLabel = clampReviewCommentShortString(formatReviewSelectedRangeLabel(target));
   const suffix = ` ${comment.rangeLabel}`;
+  const { diffBaseObjectId: _prevBase, insertionOffset: _prevOffset, ...rest } = comment;
   return {
-    ...comment,
+    ...rest,
     ...found,
     rangeLabel,
     diff,
+    ...(nextDiffBaseObjectId !== undefined ? { diffBaseObjectId: nextDiffBaseObjectId } : {}),
+    ...(nextInsertionOffset !== undefined ? { insertionOffset: nextInsertionOffset } : {}),
     ...(comment.label?.endsWith(suffix)
       ? {
           label: sanitizeComposerContextLabel(
@@ -208,7 +242,7 @@ export function relocateReviewComment<
           ),
         }
       : {}),
-  };
+  } as Comment;
 }
 
 function escapeReviewCommentAttribute(value: string): string {
@@ -259,6 +293,8 @@ function buildReviewCommentFields<Line extends ReviewCommentLine>(
     : "diff";
   const startIndex = Math.max(0, Math.trunc(Math.min(target.startIndex, target.endIndex)));
   const endIndex = Math.max(startIndex, Math.trunc(Math.max(target.startIndex, target.endIndex)));
+  const diffBaseObjectId = isFile ? undefined : normalizeDiffBaseObjectId(target.diffBaseObjectId);
+  const insertionOffset = isFile ? undefined : diffInsertionOffset(target.lines, startIndex);
   return {
     sectionId,
     sectionTitle,
@@ -269,6 +305,8 @@ function buildReviewCommentFields<Line extends ReviewCommentLine>(
     text,
     diff,
     fenceLanguage,
+    diffBaseObjectId,
+    insertionOffset,
   };
 }
 
@@ -296,6 +334,8 @@ export function buildReviewCommentContextRecord<Line extends ReviewCommentLine>(
     text: fields.text,
     diff: fields.diff,
     fenceLanguage: fields.fenceLanguage,
+    ...(fields.diffBaseObjectId !== undefined ? { diffBaseObjectId: fields.diffBaseObjectId } : {}),
+    ...(fields.insertionOffset !== undefined ? { insertionOffset: fields.insertionOffset } : {}),
   };
 }
 

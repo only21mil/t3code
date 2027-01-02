@@ -63,5 +63,7 @@ export function inlineReviewComment({ record }: PendingReviewComment): ReviewInl
     rangeLabel: record.rangeLabel,
     text: record.text,
     diff: record.diff,
+    ...(record.diffBaseObjectId !== undefined ? { diffBaseObjectId: record.diffBaseObjectId } : {}),
+    ...(record.insertionOffset !== undefined ? { insertionOffset: record.insertionOffset } : {}),
   };
 }

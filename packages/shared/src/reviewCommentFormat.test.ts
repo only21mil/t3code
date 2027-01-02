@@ -85,4 +85,59 @@ describe("relocateReviewComment", () => {
     expect(movedAgain?.rangeLabel).toBe("+1001");
     expect(isReviewCommentRecord(movedAgain)).toBe(true);
   });
+
+  it("persists diffBaseObjectId and insertionOffset and ignores stale old lines on base change", () => {
+    const isReviewCommentRecord = Schema.is(ReviewCommentContextRecord);
+    const contextRow = (n: number) => ({
+      kind: "line" as const,
+      change: "context" as const,
+      oldLineNumber: n,
+      newLineNumber: n,
+      oldPosition: n,
+      newPosition: n,
+      content: "dup",
+    });
+    const comment = buildReviewCommentContextRecord(
+      {
+        sectionId: "git:branch-range",
+        sectionTitle: "Changes",
+        filePath: "src/app.ts",
+        diffBaseObjectId: "1111111",
+        lines: [
+          {
+            change: "context",
+            oldLineNumber: 78,
+            newLineNumber: 80,
+            oldPosition: 78,
+            newPosition: 80,
+            content: "dup",
+          },
+        ],
+        startIndex: 0,
+        endIndex: 0,
+      },
+      "check this",
+    );
+    expect(comment.diffBaseObjectId).toBe("1111111");
+    expect(comment.insertionOffset).toBeUndefined();
+    expect(isReviewCommentRecord(comment)).toBe(true);
+
+    const moved = relocateReviewComment(comment, [contextRow(78), contextRow(80)], {
+      diffBaseObjectId: "2222222",
+    });
+    expect(moved).toMatchObject({
+      startIndex: 1,
+      endIndex: 1,
+      rangeLabel: "80",
+      diffBaseObjectId: "2222222",
+    });
+    expect(isReviewCommentRecord(moved)).toBe(true);
+
+    // Unchanged base and position returns null.
+    expect(
+      relocateReviewComment(moved!, [contextRow(78), contextRow(80)], {
+        diffBaseObjectId: "2222222",
+      }),
+    ).toBeNull();
+  });
 });

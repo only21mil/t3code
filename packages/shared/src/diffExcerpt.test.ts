@@ -20,6 +20,105 @@ describe("findDiffExcerpt", () => {
     });
   });
 
+  it("keeps duplicate additions at their insertion offset when earlier deletions are undone", () => {
+    const lines = [79, 80, 81].map((newLineNumber) => ({
+      change: "add" as const,
+      content: "dup",
+      oldPosition: 81,
+      newLineNumber,
+    }));
+    expect(findDiffExcerpt(lines, "@@ -80,0 +80,1 @@\n+dup", 3, 1, { insertionOffset: 2 })).toEqual(
+      { startIndex: 2, endIndex: 2 },
+    );
+  });
+
+  it("keeps an earlier exact match for legacy comments without insertionOffset when rows disappear", () => {
+    const lines = [80, 81, 82].map((newLineNumber) => ({
+      change: "add" as const,
+      content: "dup",
+      oldPosition: 81,
+      newLineNumber,
+    }));
+    expect(findDiffExcerpt(lines, "@@ -80,0 +80,1 @@\n+dup", 2)).toEqual({
+      startIndex: 0,
+      endIndex: 0,
+    });
+  });
+
+  it("discards a saved new-line match whose known oldPosition differs from the insertion point", () => {
+    // Ambiguous target insertion point (two matches at oldPosition 81) plus wrong-position match at new line 81.
+    const lines = [
+      { change: "add" as const, content: "dup", oldPosition: 79, newLineNumber: 79 },
+      { change: "add" as const, content: "dup", oldPosition: 79, newLineNumber: 80 },
+      { change: "add" as const, content: "dup", oldPosition: 79, newLineNumber: 81 },
+      { change: "context" as const, content: "sep", oldPosition: 79, newLineNumber: 82 },
+      { change: "context" as const, content: "sep2", oldPosition: 80, newLineNumber: 83 },
+      { change: "add" as const, content: "dup", oldPosition: 81, newLineNumber: 84 },
+      { change: "add" as const, content: "dup", oldPosition: 81, newLineNumber: 85 },
+    ];
+    expect(findDiffExcerpt(lines, "@@ -80,0 +81,1 @@\n+dup", 6)).toEqual({
+      startIndex: 6,
+      endIndex: 6,
+    });
+
+    // Also when no match exists at oldPosition 81.
+    expect(
+      findDiffExcerpt(
+        [
+          { change: "add" as const, content: "dup", oldPosition: 79, newLineNumber: 81 },
+          { change: "add" as const, content: "dup", oldPosition: 85, newLineNumber: 85 },
+        ],
+        "@@ -80,0 +81,1 @@\n+dup",
+        1,
+      ),
+    ).toEqual({ startIndex: 1, endIndex: 1 });
+
+    // Optional oldPosition metadata absent still uses the new-line tie-break.
+    expect(
+      findDiffExcerpt(
+        [
+          { change: "add" as const, content: "dup", newLineNumber: 80 },
+          { change: "add" as const, content: "dup", newLineNumber: 81 },
+        ],
+        "@@ -80,0 +81,1 @@\n+dup",
+        0,
+      ),
+    ).toEqual({ startIndex: 1, endIndex: 1 });
+  });
+
+  it("uses newPosition for changed-base deletion lookups instead of stale old lines", () => {
+    const lines = [
+      {
+        change: "delete" as const,
+        content: "dup",
+        oldLineNumber: 10,
+        newLineNumber: null,
+        oldPosition: 10,
+        newPosition: 9,
+      },
+      {
+        change: "delete" as const,
+        content: "dup",
+        oldLineNumber: 18,
+        newLineNumber: null,
+        oldPosition: 18,
+        newPosition: 19,
+      },
+      {
+        change: "delete" as const,
+        content: "dup",
+        oldLineNumber: 20,
+        newLineNumber: null,
+        oldPosition: 20,
+        newPosition: 30,
+      },
+    ];
+    expect(findDiffExcerpt(lines, "@@ -20,1 +18,0 @@\n-dup", 2, 1, { baseChanged: true })).toEqual({
+      startIndex: 1,
+      endIndex: 1,
+    });
+  });
+
   it("follows a truncated excerpt and keeps its full span", () => {
     const lines = [
       { change: "add" as const, content: "inserted" },
@@ -115,5 +214,51 @@ describe("findDiffExcerptInRows", () => {
 
     expect(findDiffExcerptInRows([...rows], "+gone", 0).found).toBeNull();
     expect(reads).toBeGreaterThan(searched);
+  });
+
+  it("keys cached row lookups by baseChanged and insertionOffset", () => {
+    const rows = [
+      {
+        kind: "line" as const,
+        change: "context" as const,
+        oldLineNumber: 78,
+        newLineNumber: 78,
+        oldPosition: 78,
+        newPosition: 78,
+        content: "dup",
+      },
+      {
+        kind: "line" as const,
+        change: "context" as const,
+        oldLineNumber: 80,
+        newLineNumber: 80,
+        oldPosition: 80,
+        newPosition: 80,
+        content: "dup",
+      },
+    ];
+    expect(findDiffExcerptInRows(rows, "@@ -78,1 +80,1 @@\n dup", 1).found).toEqual({
+      startIndex: 0,
+      endIndex: 0,
+    });
+    expect(
+      findDiffExcerptInRows(rows, "@@ -78,1 +80,1 @@\n dup", 1, 1, { baseChanged: true }).found,
+    ).toEqual({ startIndex: 1, endIndex: 1 });
+
+    const addRows = [79, 80, 81].map((newLineNumber) => ({
+      kind: "line" as const,
+      change: "add" as const,
+      oldLineNumber: null,
+      newLineNumber,
+      oldPosition: 81,
+      newPosition: newLineNumber,
+      content: "dup",
+    }));
+    expect(
+      findDiffExcerptInRows(addRows, "@@ -80,0 +80,1 @@\n+dup", 2, 1, { insertionOffset: 2 }).found,
+    ).toEqual({ startIndex: 2, endIndex: 2 });
+    expect(
+      findDiffExcerptInRows(addRows, "@@ -80,0 +80,1 @@\n+dup", 2, 1, { insertionOffset: 0 }).found,
+    ).toEqual({ startIndex: 0, endIndex: 0 });
   });
 });

@@ -47,6 +47,8 @@ export interface ReviewInlineComment {
   readonly text: string;
   readonly diff: string;
   readonly fenceLanguage?: string;
+  readonly diffBaseObjectId?: string;
+  readonly insertionOffset?: number;
 }
 
 export type ReviewCommentMessageSegment =
@@ -360,6 +362,10 @@ export function parseReviewInlineComments(
       text: record.text,
       diff: record.diff,
       ...(record.fenceLanguage !== undefined ? { fenceLanguage: record.fenceLanguage } : {}),
+      ...(record.diffBaseObjectId !== undefined
+        ? { diffBaseObjectId: record.diffBaseObjectId }
+        : {}),
+      ...(record.insertionOffset !== undefined ? { insertionOffset: record.insertionOffset } : {}),
     });
   }
   return comments;
@@ -382,7 +388,13 @@ export function relocateDraftReviewComments(
       return record;
     }
     const file = files.find((candidate) => candidate.path === record.filePath);
-    const relocated = file && relocateReviewComment(record, file.rows);
+    const relocated =
+      file &&
+      relocateReviewComment(
+        record,
+        file.rows,
+        file.prevObjectId !== undefined ? { diffBaseObjectId: file.prevObjectId } : undefined,
+      );
     if (!relocated) return record;
     moved.set(record.contextId, relocated);
     return relocated;

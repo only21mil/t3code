@@ -241,3 +241,57 @@ it("moves pending comments to another thread, updates its draft keys, and saves 
       .map((item) => item.record.text),
   ).toEqual(["Move with thread"]);
 });
+
+it("passes prevObjectId when relocating pending comments after a comparison base change", async () => {
+  const { addReviewComment, appAtomRegistry, pendingReviewCommentsAtom, relocateReviewComments } =
+    await launch();
+  const ref = { environmentId: EnvironmentId.make("env"), threadId: ThreadId.make("base-change") };
+  expect(
+    addReviewComment(
+      ref,
+      {
+        sectionId: "git:branch-range",
+        sectionTitle: "Changes",
+        filePath: "src/app.ts",
+        diffBaseObjectId: "1111111",
+        startIndex: 0,
+        endIndex: 0,
+        lines: [
+          {
+            change: "context",
+            oldLineNumber: 78,
+            newLineNumber: 80,
+            oldPosition: 78,
+            newPosition: 80,
+            content: "dup",
+          },
+        ],
+      },
+      "stay on 80",
+    ),
+  ).toBe(true);
+
+  const row = (n: number, content: string) => ({
+    kind: "line" as const,
+    change: "context" as const,
+    oldLineNumber: n,
+    newLineNumber: n,
+    oldPosition: n,
+    newPosition: n,
+    content,
+  });
+  relocateReviewComments(ref, "git:branch-range", [
+    {
+      path: "src/app.ts",
+      prevObjectId: "2222222",
+      rows: [row(78, "dup"), row(79, "mid"), row(80, "dup")],
+    },
+  ]);
+
+  expect(appAtomRegistry.get(pendingReviewCommentsAtom(ref))[0]?.record).toMatchObject({
+    startIndex: 2,
+    endIndex: 2,
+    rangeLabel: "80",
+    diffBaseObjectId: "2222222",
+  });
+});

@@ -86,6 +86,7 @@ export interface ReviewRenderableFile {
   readonly withheld?: boolean;
   readonly path: string;
   readonly previousPath: string | null;
+  readonly prevObjectId?: string;
   readonly changeType: ChangeTypes;
   readonly additions: number;
   readonly deletions: number;
@@ -552,6 +553,7 @@ function mapRenderableFile(
     cacheKey,
     path,
     previousPath,
+    ...(file.prevObjectId !== undefined ? { prevObjectId: file.prevObjectId } : {}),
     changeType: file.type,
     additions,
     deletions,
