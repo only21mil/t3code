@@ -506,21 +506,39 @@ T3_BREAK_HELD=0
 t3_release_lock() {
   if [ "$T3_LOCK_HELD" = 1 ] && [ "$(cat "$1" 2>/dev/null || true)" = "$$" ]; then
     if [ "$T3_GUARDED" = 1 ]; then
+      rm -f "$1.owner"
       rm -f "$1"
     else
       # A waiter with a different PATH may have flock. Keep it from
       # reclaiming our PID while this unguarded unlink is pending.
       : >> "$1.releasing.$$"
+      rm -f "$1.owner"
       rm -f "$1"
       rm -f "$1.releasing.$$"
     fi
   fi
   T3_LOCK_HELD=0
   if [ "$T3_BREAK_HELD" = 1 ]; then
+    rm -f "$1.break.owner"
     rm -f "$1.break"
     T3_BREAK_HELD=0
   fi
   exec 9>&-
+}
+t3_write_lock_owner() {
+  [ -r /proc/sys/kernel/random/boot_id ] && [ -L /proc/self/ns/pid ] || return 0
+  T3_BOOT_ID="$(cat /proc/sys/kernel/random/boot_id 2>/dev/null || true)"
+  T3_PID_NS="$(readlink /proc/self/ns/pid 2>/dev/null || true)"
+  T3_MACHINE_ID="$(printf '%s-%s' "$T3_BOOT_ID" "$T3_PID_NS" | LC_ALL=C tr -cd 'A-Za-z0-9-')"
+  T3_LOCK_INO="$(stat -c %i "$1" 2>/dev/null || true)"
+  [ -n "$T3_BOOT_ID" ] && [ -n "$T3_PID_NS" ] && [ -n "$T3_MACHINE_ID" ] && [ -n "$T3_LOCK_INO" ] || return 0
+  case "$T3_LOCK_INO" in *[!0-9]*) return 0 ;; esac
+  T3_OWNER_TMP="$1.owner.$$"
+  if (umask 077; printf '%s %s %s\\n' "$$" "$T3_MACHINE_ID" "$T3_LOCK_INO" >"$T3_OWNER_TMP") 2>/dev/null; then
+    mv -f "$T3_OWNER_TMP" "$1.owner" 2>/dev/null || rm -f "$T3_OWNER_TMP" 2>/dev/null || true
+  else
+    rm -f "$T3_OWNER_TMP" 2>/dev/null || true
+  fi
 }
 t3_pid_alive() {
   case "$1" in "" | 0* | *[!0-9]*) return 1 ;; esac
@@ -544,6 +562,7 @@ t3_acquire_lock() {
     if [ "$T3_RC" = 0 ] && [ "$T3_BREAK_HELD" = 0 ]; then
       if (umask 077; set -C; { printf '%s\\n' "$$" || { rm -f "$1.break"; exit 3; }; } >"$1.break") 2>/dev/null; then
         T3_BREAK_HELD=1
+        if [ "$4" = launch ]; then t3_write_lock_owner "$1.break"; fi
       elif [ "$?" = 3 ] || ! T3_BREAK_OWNER="$(cat "$1.break" 2>/dev/null)"; then
         T3_RC=3
         T3_WRITE_PATH="$1.break"
@@ -622,6 +641,7 @@ t3_acquire_lock() {
               T3_WRITE_PATH="$1"
             fi
           elif [ "$T3_UNSAFE" = 0 ]; then
+            if [ "$4" = launch ]; then rm -f "$1.owner"; fi
             rm -f "$1"
           fi
         fi
@@ -636,6 +656,7 @@ t3_acquire_lock() {
       if [ ! -e "$1" ]; then
         if (umask 077; set -C; { printf '%s\\n' "$$" || exit 3; } >"$1") 2>/dev/null; then
           T3_LOCK_HELD=1
+          if [ "$4" = launch ]; then t3_write_lock_owner "$1"; fi
           return 0
         elif [ "$?" = 3 ]; then
           if [ "$T3_GUARDED" = 0 ]; then

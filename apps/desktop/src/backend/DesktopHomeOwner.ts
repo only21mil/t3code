@@ -1,9 +1,11 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Probes the server's native SQLite ownership lock and an SSH-launched server's command line.
 import * as NodeChildProcess from "node:child_process";
+import * as NodeFS from "node:fs";
 import * as NodeSqlite from "node:sqlite";
 import * as NodeUtil from "node:util";
 
 import { compareSemverVersions } from "@t3tools/shared/semver";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Clock from "effect/Clock";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -126,20 +128,18 @@ export const awaitLiveHomeOwner = Effect.fn("DesktopHomeOwner.awaitLiveHomeOwner
 
 const SSH_LAUNCH_LOCK_WAIT = Duration.seconds(10);
 const SSH_LAUNCH_LOCK_HOLD = Duration.minutes(2);
-const SSH_LAUNCH_LOCK_EMPTY_POLLS = 5;
 const SSH_LAUNCH_LOCK_MAX_IMMEDIATE_RETRIES = 3;
 
-// Mirrors t3_claim_guard in packages/ssh/src/tunnel.ts: keep the guard inode
-// in place and hold fd 9 open until Node closes stdin (or exits).
+// Mirrors t3_claim_guard in packages/ssh/src/tunnel.ts: hold the verified
+// regular-file guard fd 3 open until Node closes stdin (or exits).
 const LAUNCH_LOCK_GUARD_SCRIPT = `
-exec 9>>"$1" || exit 12
 if command -v flock >/dev/null 2>&1; then
-  flock -n 9 || exit 10
+  flock -n 3 || exit 10
 elif command -v perl >/dev/null 2>&1; then
   perl -MFcntl=:flock -e 'flock(STDOUT, LOCK_EX | LOCK_NB) or do {
     exit 10 if $!{EWOULDBLOCK};
     die "$!\\n";
-  }' >&9 || exit $?
+  }' >&3 || exit $?
 else
   exit 11
 fi
@@ -148,16 +148,119 @@ IFS= read -r _ || true
 `;
 
 type LaunchLockGuard = {
-  readonly status: "guarded" | "unguarded" | "busy";
+  readonly status: "guarded" | "unguarded" | "busy" | "invalid";
   readonly release: Effect.Effect<void>;
 };
 
-const acquireLaunchLockGuard = (guardPath: string): Effect.Effect<LaunchLockGuard> =>
-  Effect.callback<LaunchLockGuard>((resume) => {
-    const child = NodeChildProcess.spawn("sh", ["-c", LAUNCH_LOCK_GUARD_SCRIPT, "_", guardPath], {
-      stdio: ["pipe", "pipe", "ignore"],
+const NON_REGULAR_GUARD_ERROR_CODES = new Set(["ELOOP", "EISDIR", "ENXIO", "EOPNOTSUPP"]);
+
+const openRegularGuardFile = (guardPath: string): number | undefined => {
+  const flags =
+    NodeFS.constants.O_WRONLY |
+    NodeFS.constants.O_CREAT |
+    NodeFS.constants.O_APPEND |
+    (NodeFS.constants.O_NOFOLLOW ?? 0) |
+    (NodeFS.constants.O_NONBLOCK ?? 0);
+  let fd: number | undefined;
+  try {
+    fd = NodeFS.openSync(guardPath, flags, 0o600);
+    if (!NodeFS.fstatSync(fd).isFile()) {
+      NodeFS.closeSync(fd);
+      return undefined;
+    }
+    return fd;
+  } catch (error) {
+    if (fd !== undefined) {
+      try {
+        NodeFS.closeSync(fd);
+      } catch {}
+    }
+    const code = error instanceof Error && "code" in error ? String(error.code) : undefined;
+    if (code !== undefined && NON_REGULAR_GUARD_ERROR_CODES.has(code)) {
+      return undefined;
+    }
+    throw error;
+  }
+};
+
+const killGuardChild = (child: NodeChildProcess.ChildProcess, isWindows: boolean): void => {
+  try {
+    child.stdin?.end();
+  } catch {}
+  if (!isWindows && child.pid !== undefined) {
+    try {
+      process.kill(-child.pid, "SIGKILL");
+      return;
+    } catch {}
+  }
+  try {
+    child.kill("SIGKILL");
+  } catch {}
+};
+
+const spawnGuardChild = (
+  guardPath: string,
+  isWindows: boolean,
+):
+  | { readonly _tag: "invalid" }
+  | { readonly _tag: "busy" }
+  | { readonly _tag: "spawned"; readonly child: NodeChildProcess.ChildProcess } => {
+  let guardFd: number | undefined;
+  try {
+    guardFd = openRegularGuardFile(guardPath);
+    if (guardFd === undefined) return { _tag: "invalid" };
+  } catch {
+    return { _tag: "busy" };
+  }
+  try {
+    const child = NodeChildProcess.spawn("sh", ["-c", LAUNCH_LOCK_GUARD_SCRIPT], {
+      stdio: ["pipe", "pipe", "ignore", guardFd],
+      detached: !isWindows,
     });
-    child.stdin.on("error", () => {});
+    return { _tag: "spawned", child };
+  } catch {
+    return { _tag: "busy" };
+  } finally {
+    try {
+      NodeFS.closeSync(guardFd);
+    } catch {}
+  }
+};
+
+const acquireLaunchLockGuard = Effect.fn("DesktopHomeOwner.acquireLaunchLockGuard")(function* (
+  guardPath: string,
+  timeoutMs: number,
+  isWindows: boolean,
+): Effect.fn.Return<LaunchLockGuard> {
+  if (timeoutMs <= 0) {
+    return { status: "busy", release: Effect.void };
+  }
+  const spawned = spawnGuardChild(guardPath, isWindows);
+  if (spawned._tag !== "spawned") {
+    return { status: spawned._tag, release: Effect.void };
+  }
+  const { child } = spawned;
+  const stdin = child.stdin;
+  const stdout = child.stdout;
+  if (stdin === null || stdout === null) {
+    killGuardChild(child, isWindows);
+    return { status: "busy", release: Effect.void };
+  }
+  stdin.on("error", () => {});
+  const release = Effect.callback<void>((resumeRelease) => {
+    if (child.exitCode !== null || child.signalCode !== null) {
+      resumeRelease(Effect.void);
+      return;
+    }
+    child.once("close", () => resumeRelease(Effect.void));
+    stdin.end();
+  }).pipe(
+    Effect.timeoutOrElse({
+      duration: Duration.seconds(1),
+      orElse: () => Effect.sync(() => killGuardChild(child, isWindows)),
+    }),
+  );
+  const waitForGuard = Effect.callback<LaunchLockGuard>((resume) => {
     let settled = false;
     let output = "";
     const finish = (guard: LaunchLockGuard) => {
@@ -165,31 +268,15 @@ const acquireLaunchLockGuard = (guardPath: string): Effect.Effect<LaunchLockGuar
       settled = true;
       resume(Effect.succeed(guard));
     };
-    const release = Effect.callback<void>((resume) => {
-      if (child.exitCode !== null || child.signalCode !== null) {
-        resume(Effect.void);
-        return;
-      }
-      child.once("close", () => resume(Effect.void));
-      child.stdin.end();
-    }).pipe(
-      Effect.timeoutOrElse({
-        duration: Duration.seconds(1),
-        orElse: () =>
-          Effect.sync(() => {
-            child.kill("SIGKILL");
-          }),
-      }),
-    );
-    child.stdout.setEncoding("utf8");
-    child.stdout.on("data", (chunk: string) => {
+    stdout.setEncoding("utf8");
+    stdout.on("data", (chunk: string) => {
       output += chunk;
       if (output.includes("locked\n")) {
         finish({ status: "guarded", release });
       }
     });
     child.once("error", () => {
-      finish({ status: "unguarded", release: Effect.void });
+      finish({ status: "busy", release: Effect.void });
     });
     child.once("exit", (code) => {
       if (code === 11) {
@@ -201,11 +288,35 @@ const acquireLaunchLockGuard = (guardPath: string): Effect.Effect<LaunchLockGuar
     return Effect.sync(() => {
       if (!settled) {
         settled = true;
-        child.stdin.end();
-        child.kill("SIGKILL");
+        killGuardChild(child, isWindows);
       }
     });
   });
+  return yield* waitForGuard.pipe(
+    Effect.timeoutOrElse({
+      duration: Duration.millis(Math.max(1, Math.ceil(timeoutMs))),
+      orElse: () =>
+        Effect.sync(() => killGuardChild(child, isWindows)).pipe(
+          Effect.as<LaunchLockGuard>({ status: "busy", release: Effect.void }),
+        ),
+    }),
+  );
+});
+
+/**
+ * Matches serverOwnerMachine.ts: boot and PID namespace identify where a PID is meaningful.
+ * Linux only; elsewhere machine identity cannot be established and stale locks fail closed.
+ */
+const localMachineId = (): string | undefined => {
+  try {
+    const bootId = NodeFS.readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
+    const pidNs = NodeFS.readlinkSync("/proc/self/ns/pid");
+    const id = `${bootId}-${pidNs}`.replace(/[^a-z0-9-]/gi, "");
+    return id.length > 0 ? id : undefined;
+  } catch {
+    return undefined;
+  }
+};
 
 const parseLockPid = (contents: string): number | undefined => {
   const trimmed = contents.trim();
@@ -213,13 +324,6 @@ const parseLockPid = (contents: string): number | undefined => {
   if (!/^[1-9]\d*$/u.test(trimmed)) return undefined;
   const pid = Number(trimmed);
   return Number.isSafeInteger(pid) ? pid : undefined;
-};
-
-const isStaleLockContents = (contents: string, emptyPolls: number): boolean => {
-  const trimmed = contents.trim();
-  if (trimmed === "") return emptyPolls >= SSH_LAUNCH_LOCK_EMPTY_POLLS;
-  const pid = parseLockPid(trimmed);
-  return pid === undefined || !isProcessAlive(pid);
 };
 
 const createExclusive = (fs: FileSystem.FileSystem, filePath: string, contents: string) =>
@@ -233,11 +337,72 @@ const createExclusive = (fs: FileSystem.FileSystem, filePath: string, contents: 
     }),
   );
 
-const removeIfOwned = (fs: FileSystem.FileSystem, filePath: string, expected: string) =>
-  fs.readFileString(filePath).pipe(
-    Effect.flatMap((contents) => (contents === expected ? fs.remove(filePath) : Effect.void)),
-    Effect.ignore,
-  );
+const removeIfOwned = Effect.fn("DesktopHomeOwner.removeIfOwned")(
+  function* (
+    fs: FileSystem.FileSystem,
+    filePath: string,
+    expected: string,
+    expectedIno?: Option.Option<bigint>,
+  ) {
+    const current = yield* readLaunchLockFile(fs, filePath);
+    if (current._tag !== "content" || current.value !== expected) return;
+    if (
+      expectedIno !== undefined &&
+      Option.isSome(expectedIno) &&
+      Option.getOrUndefined(current.ino) !== expectedIno.value
+    ) {
+      return;
+    }
+    yield* fs.remove(filePath);
+  },
+  (effect) => Effect.ignore(effect),
+);
+
+const removeLockWithOwner = Effect.fn("DesktopHomeOwner.removeLockWithOwner")(
+  function* (
+    fs: FileSystem.FileSystem,
+    filePath: string,
+    expected: string,
+    expectedOwner: string | undefined,
+    expectedIno: Option.Option<bigint>,
+  ) {
+    const current = yield* readLaunchLockFile(fs, filePath);
+    if (current._tag !== "content" || current.value !== expected) return;
+    if (Option.isSome(expectedIno) && Option.getOrUndefined(current.ino) !== expectedIno.value) {
+      return;
+    }
+    if (expectedOwner !== undefined) {
+      yield* removeIfOwned(fs, `${filePath}.owner`, expectedOwner);
+    }
+    yield* fs.remove(filePath);
+  },
+  (effect) => Effect.ignore(effect),
+);
+
+const writeLockOwner = Effect.fn("DesktopHomeOwner.writeLockOwner")(function* (
+  fs: FileSystem.FileSystem,
+  filePath: string,
+  lockContents: string,
+  machineId: string | undefined,
+) {
+  const stat = yield* fs.stat(filePath).pipe(Effect.option);
+  const ino = Option.flatMap(stat, (info) => info.ino);
+  if (machineId === undefined || Option.isNone(ino)) {
+    return { ownerContents: undefined, ino };
+  }
+  const pid = lockContents.trim();
+  const ownerContents = `${pid} ${machineId} ${ino.value.toString()}\n`;
+  const ownerPath = `${filePath}.owner`;
+  const tmpPath = `${ownerPath}.${pid}`;
+  const written = yield* fs
+    .writeFileString(tmpPath, ownerContents, { flag: "w", mode: 0o600 })
+    .pipe(
+      Effect.flatMap(() => fs.rename(tmpPath, ownerPath)),
+      Effect.as(ownerContents),
+      Effect.catch(() => fs.remove(tmpPath).pipe(Effect.ignore, Effect.as(undefined))),
+    );
+  return { ownerContents: written, ino };
+});
 
 const readLaunchLockFile = Effect.fn("DesktopHomeOwner.readLaunchLockFile")(function* (
   fs: FileSystem.FileSystem,
@@ -258,7 +423,34 @@ const readLaunchLockFile = Effect.fn("DesktopHomeOwner.readLaunchLockFile")(func
       ? { _tag: "missing" as const }
       : { _tag: "error" as const };
   }
-  return { _tag: "content" as const, value: raw.success };
+  return { _tag: "content" as const, value: raw.success, ino: stat.success.ino };
+});
+
+/**
+ * Returns the exact `.owner` record only when it proves a dead process in this boot and PID
+ * namespace owns this exact lock inode. Otherwise fail closed so an unguarded launcher on another
+ * host sharing the home is never treated as abandoned.
+ */
+const readVerifiedSameMachineDeadOwner = Effect.fn(
+  "DesktopHomeOwner.readVerifiedSameMachineDeadOwner",
+)(function* (
+  fs: FileSystem.FileSystem,
+  filePath: string,
+  contents: string,
+  ino: Option.Option<bigint>,
+  machineId: string | undefined,
+) {
+  if (machineId === undefined || Option.isNone(ino)) return undefined;
+  const pid = parseLockPid(contents);
+  if (pid === undefined || isProcessAlive(pid)) return undefined;
+  const owner = yield* readLaunchLockFile(fs, `${filePath}.owner`);
+  if (owner._tag !== "content") return undefined;
+  const match = /^([1-9]\d*) ([A-Za-z0-9-]+) (\d+)$/u.exec(owner.value.trim());
+  if (match === null) return undefined;
+  if (match[1] !== String(pid) || match[2] !== machineId || match[3] !== ino.value.toString()) {
+    return undefined;
+  }
+  return owner.value;
 });
 
 const isReleasing = (fs: FileSystem.FileSystem, lockPath: string, owner: string) =>
@@ -266,107 +458,162 @@ const isReleasing = (fs: FileSystem.FileSystem, lockPath: string, owner: string)
     ? fs.exists(`${lockPath}.releasing.${owner}`).pipe(Effect.orElseSucceed(() => true))
     : Effect.succeed(false);
 
+type AcquiredLaunchLock = {
+  readonly ownerContents: string | undefined;
+  readonly ino: Option.Option<bigint>;
+};
+
 const acquireLaunchLock = Effect.fn("DesktopHomeOwner.acquireLaunchLock")(function* (
   lockPath: string,
   lockContents: string,
-) {
+): Effect.fn.Return<AcquiredLaunchLock | undefined, never, FileSystem.FileSystem> {
   const fs = yield* FileSystem.FileSystem;
+  const isWindows = (yield* HostProcess.Platform) === "win32";
   const guardPath = `${lockPath}.guard`;
   const breakPath = `${lockPath}.break`;
+  const machineId = localMachineId();
   const deadline = (yield* Clock.currentTimeMillis) + Duration.toMillis(SSH_LAUNCH_LOCK_WAIT);
-  let emptyLockPolls = 0;
-  let emptyBreakPolls = 0;
   let immediateRetries = 0;
+
+  type RecoveryResult =
+    | { readonly _tag: "acquired"; readonly lock: AcquiredLaunchLock }
+    | { readonly _tag: "retry" }
+    | { readonly _tag: "wait" };
 
   const tryRecoverUnderBreak = (guarded: boolean) =>
     Effect.acquireUseRelease(
-      createExclusive(fs, breakPath, lockContents),
-      (breakState) =>
+      Effect.gen(function* () {
+        const breakState = yield* createExclusive(fs, breakPath, lockContents);
+        if (breakState !== "created") {
+          return { breakState, ownerContents: undefined, ino: Option.none<bigint>() };
+        }
+        const meta = yield* writeLockOwner(fs, breakPath, lockContents, machineId);
+        return { breakState, ...meta };
+      }),
+      (breakClaim): Effect.Effect<RecoveryResult> =>
         Effect.gen(function* () {
-          if (breakState === "error") return "wait" as const;
-          if (breakState === "exists") {
+          if (breakClaim.breakState === "error") return { _tag: "wait" as const };
+          if (breakClaim.breakState === "exists") {
             const existingBreak = yield* readLaunchLockFile(fs, breakPath);
-            if (existingBreak._tag === "missing") {
-              emptyBreakPolls = 0;
-              return "retry" as const;
-            }
-            if (existingBreak._tag !== "content") return "wait" as const;
-            emptyBreakPolls = existingBreak.value.trim() === "" ? emptyBreakPolls + 1 : 0;
-            if (!isStaleLockContents(existingBreak.value, emptyBreakPolls)) {
-              return "wait" as const;
-            }
+            if (existingBreak._tag === "missing") return { _tag: "retry" as const };
+            if (existingBreak._tag !== "content") return { _tag: "wait" as const };
+            const breakOwner = yield* readVerifiedSameMachineDeadOwner(
+              fs,
+              breakPath,
+              existingBreak.value,
+              existingBreak.ino,
+              machineId,
+            );
+            if (breakOwner === undefined) return { _tag: "wait" as const };
             // Older launchers serialize stale removal only on .break; leave an
             // abandoned marker in place and require the flock guard to proceed.
-            if (!guarded) return "wait" as const;
-          } else {
-            emptyBreakPolls = 0;
+            if (!guarded) return { _tag: "wait" as const };
           }
 
           const current = yield* readLaunchLockFile(fs, lockPath);
-          if (current._tag === "missing") {
-            emptyLockPolls = 0;
-            return "retry" as const;
-          }
-          if (current._tag !== "content") return "wait" as const;
+          if (current._tag === "missing") return { _tag: "retry" as const };
+          if (current._tag !== "content") return { _tag: "wait" as const };
           const owner = current.value.trim();
-          if (owner !== "") emptyLockPolls = 0;
-          if (!isStaleLockContents(current.value, emptyLockPolls)) return "wait" as const;
-          if (yield* isReleasing(fs, lockPath, owner)) return "wait" as const;
+          const currentOwner = yield* readVerifiedSameMachineDeadOwner(
+            fs,
+            lockPath,
+            current.value,
+            current.ino,
+            machineId,
+          );
+          if (currentOwner === undefined) return { _tag: "wait" as const };
+          if (yield* isReleasing(fs, lockPath, owner)) return { _tag: "wait" as const };
 
           const confirmed = yield* readLaunchLockFile(fs, lockPath);
-          if (confirmed._tag === "missing") {
-            emptyLockPolls = 0;
-            return "retry" as const;
+          if (confirmed._tag === "missing") return { _tag: "retry" as const };
+          if (
+            confirmed._tag !== "content" ||
+            confirmed.value !== current.value ||
+            Option.getOrUndefined(confirmed.ino) !== Option.getOrUndefined(current.ino)
+          ) {
+            return { _tag: "retry" as const };
           }
-          if (confirmed._tag !== "content" || confirmed.value !== current.value) {
-            return "retry" as const;
+          const confirmedOwner = yield* readVerifiedSameMachineDeadOwner(
+            fs,
+            lockPath,
+            confirmed.value,
+            confirmed.ino,
+            machineId,
+          );
+          if (confirmedOwner === undefined || confirmedOwner !== currentOwner) {
+            return { _tag: "retry" as const };
           }
+          yield* removeIfOwned(fs, `${lockPath}.owner`, confirmedOwner);
           const removed = yield* fs.remove(lockPath).pipe(Effect.result);
           if (Result.isFailure(removed) && removed.failure.reason._tag !== "NotFound") {
-            return "wait" as const;
+            return { _tag: "wait" as const };
           }
           const reclaimed = yield* createExclusive(fs, lockPath, lockContents);
-          if (reclaimed === "created") return "acquired" as const;
-          return reclaimed === "exists" ? ("retry" as const) : ("wait" as const);
+          if (reclaimed === "created") {
+            const lock = yield* writeLockOwner(fs, lockPath, lockContents, machineId);
+            return { _tag: "acquired" as const, lock };
+          }
+          return reclaimed === "exists" ? { _tag: "retry" as const } : { _tag: "wait" as const };
         }),
-      (breakState) =>
-        breakState === "created" ? removeIfOwned(fs, breakPath, lockContents) : Effect.void,
+      (breakClaim) =>
+        breakClaim.breakState === "created"
+          ? removeLockWithOwner(
+              fs,
+              breakPath,
+              lockContents,
+              breakClaim.ownerContents,
+              breakClaim.ino,
+            )
+          : Effect.void,
     );
 
   while (true) {
     const createResult = yield* createExclusive(fs, lockPath, lockContents);
-    if (createResult === "created") return true;
+    if (createResult === "created") {
+      return yield* writeLockOwner(fs, lockPath, lockContents, machineId);
+    }
 
     let outcome: "retry" | "wait" = "wait";
     if (createResult === "exists") {
-      // Fast check without spawning the guard process while a live owner holds the lock.
+      // Fast check without spawning the guard process while a live or unverified owner holds the lock.
       const observed = yield* readLaunchLockFile(fs, lockPath);
       if (observed._tag === "missing") {
-        emptyLockPolls = 0;
         outcome = "retry";
       } else if (observed._tag === "content") {
         const owner = observed.value.trim();
-        emptyLockPolls = owner === "" ? emptyLockPolls + 1 : 0;
-        if (
-          isStaleLockContents(observed.value, emptyLockPolls) &&
-          !(yield* isReleasing(fs, lockPath, owner))
-        ) {
-          const recovered = yield* Effect.acquireUseRelease(
-            acquireLaunchLockGuard(guardPath),
-            (guard) =>
-              guard.status === "busy"
-                ? Effect.succeed<"acquired" | "retry" | "wait">("wait")
-                : tryRecoverUnderBreak(guard.status === "guarded"),
-            (guard) => guard.release,
+        const verifiedOwner = yield* readVerifiedSameMachineDeadOwner(
+          fs,
+          lockPath,
+          observed.value,
+          observed.ino,
+          machineId,
+        );
+        if (verifiedOwner !== undefined && !(yield* isReleasing(fs, lockPath, owner))) {
+          const guardBudget = deadline - (yield* Clock.currentTimeMillis);
+          if (guardBudget <= 0) return undefined;
+          const recovered = yield* Effect.uninterruptibleMask((restore) =>
+            Effect.gen(function* () {
+              const guard = yield* restore(
+                acquireLaunchLockGuard(guardPath, guardBudget, isWindows),
+              );
+              const body: Effect.Effect<RecoveryResult | { readonly _tag: "invalid" }> =
+                guard.status === "invalid"
+                  ? Effect.succeed({ _tag: "invalid" as const })
+                  : guard.status === "busy"
+                    ? Effect.succeed({ _tag: "wait" as const })
+                    : tryRecoverUnderBreak(guard.status === "guarded");
+              return yield* body.pipe(Effect.ensuring(guard.release));
+            }),
           );
-          if (recovered === "acquired") return true;
-          outcome = recovered;
+          if (recovered._tag === "acquired") return recovered.lock;
+          if (recovered._tag === "invalid") return undefined;
+          outcome = recovered._tag;
         }
       }
     }
 
     const remaining = deadline - (yield* Clock.currentTimeMillis);
-    if (remaining <= 0) return false;
+    if (remaining <= 0) return undefined;
     if (outcome === "retry" && immediateRetries < SSH_LAUNCH_LOCK_MAX_IMMEDIATE_RETRIES) {
       immediateRetries += 1;
       continue;
@@ -440,9 +687,15 @@ export const reclaimHomeFromSshServer = Effect.fn("DesktopHomeOwner.reclaimHomeF
     const { baseDir } = yield* DesktopEnvironment.DesktopEnvironment;
     const lockPath = path.join(baseDir, "ssh-launch", ".launch.lock");
     const lockContents = `${process.pid}\n`;
-    const releaseLock = removeIfOwned(fs, lockPath, lockContents);
-    const locked = yield* acquireLaunchLock(lockPath, lockContents);
-    if (!locked) return false;
+    const lock = yield* acquireLaunchLock(lockPath, lockContents);
+    if (lock === undefined) return false;
+    const releaseLock = removeLockWithOwner(
+      fs,
+      lockPath,
+      lockContents,
+      lock.ownerContents,
+      lock.ino,
+    );
     yield* Effect.addFinalizer(() => releaseLock);
     // A launch that held the lock may have replaced that server.
     if (Option.getOrUndefined(yield* readLiveHomeOwner())?.pid !== owner.value.pid) {
