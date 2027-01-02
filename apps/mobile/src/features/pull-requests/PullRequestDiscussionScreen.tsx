@@ -133,6 +133,8 @@ function Discussion({ params }: { params: PullRequestParams & { readonly discuss
       store.update((draft) => (draft.comment === submitted ? { ...draft, comment: "" } : draft));
       void store.flush();
       setNotice(gt`Reply posted.`);
+      // Replies return no comment and refresh only the first page, so reopen an exhausted cursor.
+      setCursor((current) => (current === null ? undefined : current));
       refresh();
       return response;
     });

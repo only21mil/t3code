@@ -87,6 +87,7 @@ export function PullRequestDiscussionScreen() {
   const [cursor, setCursor] = useState<string | null | undefined>();
   const [busy, setBusy] = useState(false);
   const pending = useRef(false);
+  const replyRevision = useRef(0);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const refresh = () => appAtomRegistry.refresh(pullRequests.activity(target));
@@ -121,6 +122,7 @@ export function PullRequestDiscussionScreen() {
   const more = () =>
     operation(async () => {
       if (!thread || !nextCursor) return null;
+      const startedAt = replyRevision.current;
       const result = await runAtomCommand(
         appAtomRegistry,
         pullRequests.threadComments,
@@ -129,7 +131,11 @@ export function PullRequestDiscussionScreen() {
       );
       if (result._tag === "Success") {
         setExtra((comments) => [...comments, ...result.value.comments]);
-        setCursor(result.value.nextCursor);
+        setCursor(
+          result.value.nextCursor === null && replyRevision.current !== startedAt
+            ? undefined
+            : result.value.nextCursor,
+        );
       }
       return commandError(result);
     });
@@ -143,7 +149,10 @@ export function PullRequestDiscussionScreen() {
     );
     const failure = commandError(result);
     if (failure === null) {
+      replyRevision.current += 1;
       setNotice(mNow(msg("Reply posted.")));
+      // Replies return no comment and refresh only the first page, so reopen an exhausted cursor.
+      setCursor((current) => (current === null ? undefined : current));
       refresh();
     }
     return failure;
