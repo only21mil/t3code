@@ -628,7 +628,14 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
     payload?.type === "dynamic_tool"
       ? claudeSkillInvocation(payload.toolName, payload.input)
       : undefined;
-  const fileRead = toolGroupAction(workEntry) === "read";
+  const action = toolGroupAction(workEntry);
+  const fileRead = action === "read";
+  const preserveLabelWhitespace =
+    fileRead ||
+    workEntry.itemType === "file_search" ||
+    action === "file-search" ||
+    action === "code-search" ||
+    action === "search";
   const plainOutput = fileRead
     ? workEntryReadOutput(workEntry, workspaceRoot)
     : skill
@@ -791,7 +798,9 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
                   ? "whitespace-pre-wrap wrap-anywhere"
                   : commandNotice
                     ? "flex"
-                    : "truncate",
+                    : preserveLabelWhitespace
+                      ? "truncate whitespace-pre"
+                      : "truncate",
                 selectableLabel && "select-text!",
                 headingClass,
               )}

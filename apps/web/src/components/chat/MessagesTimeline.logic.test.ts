@@ -1402,6 +1402,50 @@ describe("deriveMessagesTimelineRows", () => {
     expect(failedRows.filter((row) => row.id === "live-activity-row")).toHaveLength(1);
     expect(declinedRows.filter((row) => row.id === "live-activity-row")).toHaveLength(1);
   });
+
+  it("preserves nonblank file_search title whitespace and falls back for blank titles", () => {
+    const fixture = makeStreamingTimelineFixture();
+    const searchEntry = (id: string, title: string | null) => {
+      const source: OrchestrationV2ProjectedTurnItem = {
+        ...fixture.visibleTurnItems[0]!,
+        sourceItemId: TurnItemId.make(id),
+        item: {
+          id: TurnItemId.make(id),
+          threadId: fixture.threadId,
+          runId: fixture.runId,
+          nodeId: null,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 1,
+          startedAt: DateTime.makeUnsafe(fixture.time(1)),
+          completedAt: DateTime.makeUnsafe(fixture.time(1)),
+          updatedAt: DateTime.makeUnsafe(fixture.time(1)),
+          type: "file_search",
+          title,
+          pattern: "foo",
+          status: "completed",
+        },
+      };
+      const [entry] = deriveTimelineEntriesFromVisibleTurnItems({
+        visibleTurnItems: [source],
+        optimisticMessages: [],
+      });
+      if (entry?.kind !== "work") throw new Error("Expected a file_search work entry");
+      return entry.entry;
+    };
+
+    const trailing = searchEntry("search-trailing", "Searched foo in dir ");
+    expect(workEntryDisplayLabel(trailing, undefined)).toBe("Searched foo in dir ");
+    expect(trailing.toolTitle).toBe("Searched foo in dir ");
+
+    const leading = searchEntry("search-leading", "Searched foo in  dir ");
+    expect(workEntryDisplayLabel(leading, undefined)).toBe("Searched foo in  dir ");
+
+    const blank = searchEntry("search-blank", "   ");
+    expect(workEntryDisplayLabel(blank, undefined)).toBe("Searched foo");
+  });
 });
 
 describe("v2 run and attempt history", () => {

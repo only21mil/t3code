@@ -455,7 +455,10 @@ function searchTargetName(value: string | undefined): string | undefined {
   if (!value) {
     return undefined;
   }
-  return value.split(/[\\/]/u).findLast((part) => part.length > 0 && part !== ".");
+  return value.split(/[\\/]/u).findLast((part) => {
+    const trimmed = part.trim();
+    return trimmed.length > 0 && trimmed !== ".";
+  });
 }
 
 export function searchToolLabelParts(data: Record<string, unknown> | undefined) {

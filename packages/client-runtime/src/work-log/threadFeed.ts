@@ -766,6 +766,13 @@ function itemSummary(
   if (item.type === "system_notice") return systemNoticeLabel(item.message, resolve);
   if (item.type === "compaction") return contextCompactionLabel(item, resolve, locale);
   if (item.type === "error") return providerErrorPresentation(item, resolve, locale).label;
+  if (item.type === "file_search") {
+    return (
+      (item.title && item.title.trim().length > 0 ? item.title : undefined) ??
+      formatSearchToolLabel(item, resolve) ??
+      resolve(msg("Searched files"))
+    );
+  }
   const title =
     (item.type === "dynamic_tool"
       ? dynamicToolTitle(item.toolName, item.input, item.title, resolve)
@@ -790,10 +797,6 @@ function itemSummary(
             )}`,
           )
         : resolve(msg`Changed ${{ fileName: item.fileName }}`);
-    case "file_search":
-      return (
-        item.title?.trim() || formatSearchToolLabel(item, resolve) || resolve(msg("Searched files"))
-      );
     case "web_search":
       return resolve(msg("Searched the web"));
     case "approval_request":
@@ -924,7 +927,12 @@ function toWorkLogEntry(
   detail: string | null,
   resolve: M,
 ): WorkLogPresentationEntry {
-  const title = item.title?.trim() || null;
+  const title =
+    item.type === "file_search"
+      ? item.title && item.title.trim().length > 0
+        ? item.title
+        : null
+      : item.title?.trim() || null;
   const common = {
     ...extractToolActivityPresentation(item),
     id: item.id,

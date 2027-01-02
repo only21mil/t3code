@@ -1348,6 +1348,32 @@ describe("buildThreadFeed", () => {
     },
   );
 
+  it("preserves nonblank file_search title whitespace and falls back for blank titles", () => {
+    const searchActivity = (id: string, title: string | null) =>
+      buildThreadFeed([
+        projected(
+          {
+            ...base(id, "2026-06-20T00:00:03.000Z", 2),
+            type: "file_search",
+            status: "completed",
+            title,
+            pattern: "foo",
+          },
+          0,
+        ),
+      ]).flatMap((entry) => (entry.type === "activity-group" ? entry.activities : []))[0]!;
+
+    const trailing = searchActivity("item-search-trailing", "Searched foo in dir ");
+    expect(workEntryRowLabel(trailing.workEntry)).toBe("Searched foo in dir ");
+    expect(trailing.workEntry.toolTitle).toBe("Searched foo in dir ");
+
+    const leading = searchActivity("item-search-leading", "Searched foo in  dir ");
+    expect(workEntryRowLabel(leading.workEntry)).toBe("Searched foo in  dir ");
+
+    const blank = searchActivity("item-search-blank", "   ");
+    expect(workEntryRowLabel(blank.workEntry)).toBe("Searched foo");
+  });
+
   it("labels a retry row by its attempt and outcome instead of its stale message", () => {
     const message = "You've used today's free messages.";
     const activityFor = (status: "running" | "completed") =>

@@ -163,5 +163,25 @@ describe("toolActivity", () => {
     expect(formatSearchToolLabel({ input: { path: "src/a /", pattern: "foo" } })).toBe(
       "Searched foo in a ",
     );
+    expect(formatSearchToolLabel({ input: { path: "src/ ", pattern: "foo" } })).toBe(
+      "Searched foo in src",
+    );
+    expect(formatSearchToolLabel({ input: { path: "/repo/src/ ", pattern: "foo" } })).toBe(
+      "Searched foo in src",
+    );
+    expect(formatSearchToolLabel({ input: { path: "src\\ ", pattern: "foo" } })).toBe(
+      "Searched foo in src",
+    );
+    expect(formatSearchToolLabel({ input: { path: "src/\n", pattern: "foo" } })).toBe(
+      "Searched foo in src",
+    );
+    expect(formatSearchToolLabel({ input: { path: "./ ", pattern: "foo" } })).toBe("Searched foo");
+    expect(formatSearchToolLabel({ input: { path: ". ", pattern: "foo" } })).toBe("Searched foo");
+    expect(formatSearchToolLabel({ input: { path: ". ", glob: "*.ts", pattern: "foo" } })).toBe(
+      "Searched foo in *.ts",
+    );
+    expect(formatSearchToolLabel({ input: { path: "src/dir ", pattern: "foo" } })).toBe(
+      "Searched foo in dir ",
+    );
   });
 });
