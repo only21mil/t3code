@@ -111,6 +111,42 @@ describe("cloneUrlForProtocol", () => {
     );
   });
 
+  it("rewrites SSH-only GitHub and GitLab hosts on port 443 to HTTPS", () => {
+    expect(cloneUrlForProtocol("ssh://git@ssh.github.com:443/pingdotgg/t3code.git", "https")).toBe(
+      "https://github.com/pingdotgg/t3code.git",
+    );
+    expect(cloneUrlForProtocol("ssh://git@altssh.gitlab.com:443/group/sub/repo.git", "https")).toBe(
+      "https://gitlab.com/group/sub/repo.git",
+    );
+    expect(cloneUrlForProtocol("ssh://git@SSH.GITHUB.COM:443/pingdotgg/t3code.git", "https")).toBe(
+      "https://github.com/pingdotgg/t3code.git",
+    );
+    expect(cloneUrlForProtocol("ssh://git@ssh.github.com:443/pingdotgg/t3code.git", "ssh")).toBe(
+      "ssh://git@ssh.github.com:443/pingdotgg/t3code.git",
+    );
+    expect(cloneUrlForProtocol("ssh://git@ssh.github.com/pingdotgg/t3code.git", "https")).toBe(
+      "https://github.com/pingdotgg/t3code.git",
+    );
+    expect(
+      cloneUrlForProtocol("ssh://git@ssh.github.com:2222/pingdotgg/t3code.git", "https"),
+    ).toBeNull();
+    expect(
+      cloneUrlForProtocol("ssh://git@altssh.gitlab.com:2222/group/repo.git", "https"),
+    ).toBeNull();
+    expect(
+      cloneUrlForProtocol("ssh://git@ssh.github.com:22/pingdotgg/t3code.git", "https"),
+    ).toBeNull();
+    expect(
+      cloneUrlForProtocol("ssh://git@ssh.github.com:0443/pingdotgg/t3code.git", "https"),
+    ).toBeNull();
+    expect(
+      cloneUrlForProtocol("ssh://git@github.com:443/pingdotgg/t3code.git", "https"),
+    ).toBeNull();
+    expect(
+      cloneUrlForProtocol("https://ssh.github.com:443/pingdotgg/t3code.git", "ssh"),
+    ).toBeNull();
+  });
+
   it("switches between scp-style SSH and HTTPS", () => {
     expect(cloneUrlForProtocol("git@github.com:pingdotgg/t3code.git", "https")).toBe(
       "https://github.com/pingdotgg/t3code.git",
