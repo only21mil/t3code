@@ -2463,29 +2463,44 @@ function useDeferredWorkLoading(
   const environmentId = ref?.environmentId;
   const threadId = ref?.threadId;
   const anchorsKey = row.deferredWorkItemIds?.join("\n") ?? "";
-  const [failed, setFailed] = useState(false);
-  const load = () => {
+  const loadKey =
+    row.expanded && anchorsKey && environmentId && threadId
+      ? `${environmentId}\0${threadId}\0${anchorsKey}`
+      : null;
+  const [failedKey, setFailedKey] = useState<string | null>(null);
+  if (failedKey !== null && failedKey !== loadKey) setFailedKey(null);
+  const requestIdRef = useRef(0);
+  const load = (key: string) => {
     if (!anchorsKey || environmentId === undefined || threadId === undefined) return;
+    const requestId = ++requestIdRef.current;
     void Promise.all(
       anchorsKey
         .split("\n")
         .map((workAnchorId) => loadWork({ environmentId, input: { threadId, workAnchorId } })),
-    ).then((results) =>
-      setFailed(
-        results.some((result) => result._tag === "Failure" || result.value._tag === "error"),
-      ),
-    );
+    ).then((results) => {
+      if (requestIdRef.current !== requestId) return;
+      const didFail = results.some(
+        (result) => result._tag === "Failure" || result.value._tag === "error",
+      );
+      setFailedKey(didFail ? key : null);
+    });
   };
   const loadOnExpand = useEffectEvent(load);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Restored expanded folds load their deferred server history on mount.
   useEffect(() => {
-    if (row.expanded && anchorsKey && environmentId && threadId) loadOnExpand();
-  }, [row.expanded, anchorsKey, environmentId, threadId]);
-  const error = anchorsKey && failed ? gt`Couldn't load work. Click to retry.` : null;
-  const loading = ref !== null && row.expanded && anchorsKey !== "" && !failed;
+    if (!loadKey) return;
+    loadOnExpand(loadKey);
+    return () => {
+      requestIdRef.current += 1;
+    };
+  }, [loadKey]);
+  const failed = loadKey !== null && failedKey === loadKey;
+  const error = failed ? gt`Couldn't load work. Click to retry.` : null;
+  const loading = loadKey !== null && !failed;
   const toggle = () => {
-    setFailed(false);
-    if (error && row.expanded) load();
+    requestIdRef.current += 1;
+    setFailedKey(null);
+    if (error && loadKey) load(loadKey);
     else onToggle();
   };
 

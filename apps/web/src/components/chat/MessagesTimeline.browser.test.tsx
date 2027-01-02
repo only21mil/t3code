@@ -29,6 +29,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
 import * as Atom from "effect/reactivity/Atom";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
@@ -36,7 +37,7 @@ import { describe, expect, it, onTestFinished, vi } from "vite-plus/test";
 
 import "~/index.css";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
-import { environmentThreadDetails } from "../../state/threads";
+import { environmentThreadDetails, threadEnvironment } from "../../state/threads";
 import { act, fakeTimers, render, stubGlobal } from "../../../test/render";
 import { observeResize } from "~/lib/observeResize";
 import { findAssistantCitationSourceAnchor } from "~/lib/assistantTextSelection";
@@ -552,6 +553,218 @@ describe("MessagesTimeline work rows", () => {
 
     expect(screen.text()).toContain("Follow-up");
     expect(screen.text()).toContain("Interim findings");
+  });
+
+  it("ignores stale deferred work load errors and resets errors on reload", async () => {
+    type DeferredResult =
+      | { readonly _tag: "loaded" }
+      | { readonly _tag: "error"; readonly message: string };
+    const deferred = () => {
+      let resolve!: (value: DeferredResult) => void;
+      const promise = new Promise<DeferredResult>((res) => {
+        resolve = res;
+      });
+      return { promise, resolve };
+    };
+    const loadSpy = vi.spyOn(threadEnvironment.loadEarlierHistory, "run");
+    onTestFinished(() => loadSpy.mockRestore());
+
+    const runId = RunId.make("deferred-run");
+    const at = DateTime.makeUnsafe(CREATED_AT);
+    const makeEntries = (threadId: ThreadId, anchorId: string) =>
+      deriveTimelineEntriesFromVisibleTurnItems({
+        visibleTurnItems: [
+          {
+            position: 0,
+            visibility: "local" as const,
+            sourceThreadId: threadId,
+            sourceItemId: TurnItemId.make("prompt-1"),
+            item: {
+              id: TurnItemId.make("prompt-1"),
+              threadId,
+              runId,
+              nodeId: null,
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: 0,
+              status: "completed" as const,
+              title: null,
+              startedAt: at,
+              completedAt: at,
+              updatedAt: at,
+              type: "user_message" as const,
+              messageId: MessageId.make("prompt-1"),
+              createdBy: "user" as const,
+              creationSource: "web" as const,
+              inputIntent: "turn_start" as const,
+              text: "Check history",
+              attachments: [],
+            },
+          },
+          {
+            position: 1,
+            visibility: "local" as const,
+            sourceThreadId: threadId,
+            sourceItemId: TurnItemId.make(anchorId),
+            item: {
+              id: TurnItemId.make(anchorId),
+              threadId,
+              runId,
+              nodeId: null,
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: 1,
+              status: "completed" as const,
+              title: "Run checks",
+              startedAt: at,
+              completedAt: at,
+              updatedAt: at,
+              type: "command_execution" as const,
+              input: "vp test run",
+              exitCode: 0,
+              deferredWork: {
+                cursor: `cursor-${anchorId}`,
+                itemCount: 160,
+                lastOrdinal: 161,
+                deferredTurn: true as const,
+              },
+            },
+          },
+          {
+            position: 2,
+            visibility: "local" as const,
+            sourceThreadId: threadId,
+            sourceItemId: TurnItemId.make("answer-1"),
+            item: {
+              id: TurnItemId.make("answer-1"),
+              threadId,
+              runId,
+              nodeId: null,
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: 162,
+              status: "completed" as const,
+              title: null,
+              startedAt: at,
+              completedAt: at,
+              updatedAt: at,
+              type: "assistant_message" as const,
+              messageId: MessageId.make("answer-1"),
+              text: "Done.",
+              streaming: false,
+            },
+          },
+        ],
+        optimisticMessages: [],
+      });
+
+    const thread1 = ThreadId.make("thread-deferred-1");
+    const thread2 = ThreadId.make("thread-deferred-2");
+    const props = {
+      ...baseProps(),
+      routeThreadKey: `${ENVIRONMENT_ID}:${thread1}`,
+      latestRun: {
+        runId,
+        status: "completed" as const,
+        startedAt: CREATED_AT,
+        completedAt: CREATED_AT,
+      },
+    };
+
+    const first = deferred();
+    loadSpy.mockReturnValueOnce(Effect.promise(() => first.promise));
+    await using screen = await renderElement(
+      <MessagesTimeline {...props} timelineEntries={makeEntries(thread1, "anchor-1")} />,
+    );
+
+    // Expand fold, collapse before the failing request settles -> no error on collapsed fold.
+    await click(screen.button(/^Worked/));
+    expect(loadSpy).toHaveBeenCalledTimes(1);
+    await click(screen.button(/^Worked/));
+    await act(async () => {
+      first.resolve({ _tag: "error", message: "boom" });
+      await Promise.resolve();
+    });
+    expect(screen.text()).not.toContain("Couldn't load work");
+
+    // Reopen, collapse, and reopen before the earlier failure settles -> new load stays busy.
+    const stale = deferred();
+    const reopened = deferred();
+    loadSpy
+      .mockReset()
+      .mockReturnValueOnce(Effect.promise(() => stale.promise))
+      .mockReturnValueOnce(Effect.promise(() => reopened.promise));
+    await click(screen.button(/^Worked/));
+    await click(screen.button(/^Worked/));
+    await click(screen.button(/^Worked/));
+    await act(async () => {
+      stale.resolve({ _tag: "error", message: "stale" });
+      await Promise.resolve();
+    });
+    expect(screen.text()).not.toContain("Couldn't load work");
+    expect(screen.button(/^Worked/).getAttribute("aria-busy")).toBe("true");
+
+    // Let the active request fail -> error is shown and row is not busy.
+    await act(async () => {
+      reopened.resolve({ _tag: "error", message: "boom" });
+      await Promise.resolve();
+    });
+    expect(screen.text()).toContain("Couldn't load work");
+    expect(screen.button(/^Worked/).getAttribute("aria-busy")).toBe("false");
+
+    // Changing anchors while expanded clears stale error immediately and shows busy + skeleton.
+    const reloadAnchor = deferred();
+    loadSpy.mockReset().mockReturnValueOnce(Effect.promise(() => reloadAnchor.promise));
+    await screen.rerender(
+      <MessagesTimeline {...props} timelineEntries={makeEntries(thread1, "anchor-2")} />,
+    );
+    expect(screen.text()).not.toContain("Couldn't load work");
+    expect(screen.button(/^Worked/).getAttribute("aria-busy")).toBe("true");
+    expect(
+      document.querySelector('[role="status"][aria-label="Loading work history"]'),
+    ).not.toBeNull();
+
+    // Switching thread ignores the previous thread's late failure.
+    const reloadThread = deferred();
+    loadSpy.mockReset().mockReturnValueOnce(Effect.promise(() => reloadThread.promise));
+    await screen.rerender(
+      <MessagesTimeline
+        {...props}
+        routeThreadKey={`${ENVIRONMENT_ID}:${thread2}`}
+        timelineEntries={makeEntries(thread2, "anchor-2")}
+      />,
+    );
+    await act(async () => {
+      reloadAnchor.resolve({ _tag: "error", message: "old-anchor" });
+      await Promise.resolve();
+    });
+    expect(screen.text()).not.toContain("Couldn't load work");
+    await click(screen.button(/^Worked/));
+    expect(screen.button(/^Worked/).getAttribute("aria-busy")).toBe("true");
+
+    // Manual retry clears error immediately while loading, and collapsing ignores its failure.
+    await act(async () => {
+      reloadThread.resolve({ _tag: "error", message: "boom" });
+      await Promise.resolve();
+    });
+    expect(screen.text()).toContain("Couldn't load work");
+    const retry = deferred();
+    loadSpy.mockReset().mockReturnValueOnce(Effect.promise(() => retry.promise));
+    await click(screen.button(/^Worked/));
+    expect(screen.text()).not.toContain("Couldn't load work");
+    expect(screen.button(/^Worked/).getAttribute("aria-busy")).toBe("true");
+    await click(screen.button(/^Worked/));
+    await act(async () => {
+      retry.resolve({ _tag: "error", message: "retry-failed" });
+      await Promise.resolve();
+    });
+    expect(screen.text()).not.toContain("Couldn't load work");
   });
 
   it("pins the live end immediately when the timeline narrows or shrinks during a turn", async () => {
