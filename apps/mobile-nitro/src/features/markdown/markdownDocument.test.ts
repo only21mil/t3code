@@ -170,6 +170,71 @@ describe("markdownReferenceDefinitions", () => {
       kind: "markdown",
       text: "[shot]: https://example.org/real.png\n\n![preview][shot]",
     });
+
+    const continuedListHtml =
+      "![preview][shot]\n\nhttps://example.org/demo.mp4\n\n- item\n\n  [shot]:\n    <details>\n    <summary>logs</summary>\n    </details>\n\n[shot]: /real.png";
+    expect(markdownReferenceDefinitions(continuedListHtml)).toEqual(["[shot]: /real.png"]);
+    expect(splitPullRequestBody(continuedListHtml, markdownReferenceDefinitions)[0]).toMatchObject({
+      kind: "markdown",
+      text: "[shot]: /real.png\n\n![preview][shot]",
+    });
+
+    const continuedListQuote =
+      "![preview][shot]\n\nhttps://example.org/demo.mp4\n\n10. item\n\n    > [shot]: /real.png";
+    expect(markdownReferenceDefinitions(continuedListQuote)).toEqual(["[shot]: /real.png"]);
+    expect(splitPullRequestBody(continuedListQuote, markdownReferenceDefinitions)[0]).toMatchObject(
+      {
+        kind: "markdown",
+        text: "[shot]: /real.png\n\n![preview][shot]",
+      },
+    );
+    expect(
+      markdownReferenceDefinitions(
+        "![preview][shot]\n\nhttps://example.org/demo.mp4\n\n10. item\n\n    > [shot]:\n    > /real.png",
+      ),
+    ).toEqual(["[shot]: /real.png"]);
+    expect(markdownReferenceDefinitions("10.\titem\n\n\t> [shot]:\n\t> /real.png")).toEqual([
+      "[shot]: /real.png",
+    ]);
+  });
+
+  it("keeps a completed destination when an optional next-line title crosses a block boundary", () => {
+    const parenTitleList =
+      "Shot ![x][a]\n\nhttps://example.org/demo.mp4\n\n[a]: https://e.org/a.png\n(Please check:\n- desktop\n- mobile)";
+    expect(markdownReferenceDefinitions(parenTitleList)).toEqual(["[a]: https://e.org/a.png"]);
+    expect(splitPullRequestBody(parenTitleList, markdownReferenceDefinitions)[0]).toMatchObject({
+      kind: "markdown",
+      text: "[a]: https://e.org/a.png\n\nShot ![x][a]",
+    });
+
+    expect(markdownReferenceDefinitions('[a]: https://e.org/x.png\n"title\n> more"\ntext')).toEqual(
+      ["[a]: https://e.org/x.png"],
+    );
+    expect(markdownReferenceDefinitions('[a]: https://e.org/x.png\n"title\n- more"\ntext')).toEqual(
+      ["[a]: https://e.org/x.png"],
+    );
+    expect(markdownReferenceDefinitions('[a]: https://e.org/x.png\n"title\n```\nmore"')).toEqual([
+      "[a]: https://e.org/x.png",
+    ]);
+    expect(markdownReferenceDefinitions('[a]:\nhttps://e.org/x.png\n"title\n- more"')).toEqual([
+      "[a]: https://e.org/x.png",
+    ]);
+    expect(
+      markdownReferenceDefinitions('[a]: https://e.org/x.png "title\n# Heading\nend"'),
+    ).toEqual([]);
+
+    const headingInterruptedTitle =
+      '![preview][shot]\n\nhttps://example.org/demo.mp4\n\n[shot]: /real.png\n"Example\n# Heading\nend"\n\n[shot]: /later.png';
+    expect(markdownReferenceDefinitions(headingInterruptedTitle)).toEqual([
+      "[shot]: /real.png",
+      "[shot]: /later.png",
+    ]);
+    expect(
+      splitPullRequestBody(headingInterruptedTitle, markdownReferenceDefinitions)[0],
+    ).toMatchObject({
+      kind: "markdown",
+      text: "[shot]: /real.png\n[shot]: /later.png\n\n![preview][shot]",
+    });
   });
 });
 

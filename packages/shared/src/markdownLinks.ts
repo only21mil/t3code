@@ -883,6 +883,8 @@ export function visitMarkdownLines(
     code: boolean,
     boundary?: "start" | "around",
     containerLine?: number,
+    containers?: readonly number[],
+    contentColumn?: number,
   ) => void,
   blankHtmlComments = false,
 ): boolean {
@@ -1086,6 +1088,8 @@ export function visitMarkdownLines(
         false,
         heading ? "around" : paragraph ? undefined : "start",
         containers.length > 0 ? index : undefined,
+        containers,
+        position + indent,
       );
       if (heading) {
         paragraph = false;

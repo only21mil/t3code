@@ -542,7 +542,6 @@ const BLANK_LINE = /\n[ \t\r]*\n/;
 const BLANK_LINE_AFTER_NL = /[ \t\r]*\n/y;
 const BLOCKQUOTE_PREFIX = /(?: {0,3}>[ \t]?)+/y;
 const REF_CONTAINER_BLOCKQUOTE = 0;
-const REF_LIST_MARKER = /^(?:[-+*]|\d{1,9}[.)])(?=[ \t])/;
 const REF_EOL_NEWLINE = /[ \t]*(?:\r?\n|\r)/y;
 const REF_HORIZ_SPACE = /[ \t]*/y;
 // CommonMark §4.6 HTML block types 1–6 can interrupt a paragraph (type 7 cannot).
@@ -612,41 +611,15 @@ function createColumnCursor(text: string, start: number) {
   };
 }
 
-/** Parses blockquote and list containers at the start of `line` using CommonMark column widths. */
-function refContainerPrefix(line: string): {
-  readonly openOffset: number;
-  readonly containers: readonly number[];
-} {
-  const containers: number[] = [];
-  const cursor = createColumnCursor(line, 0);
-  while (cursor.pos < line.length || cursor.spare > 0) {
-    const startPos = cursor.pos;
-    const startCol = cursor.col;
-    cursor.skipSpaces(4);
-    if (cursor.col - startCol > 3) return { openOffset: startPos, containers };
-    if (line[cursor.pos] === ">") {
-      containers.push(REF_CONTAINER_BLOCKQUOTE);
-      cursor.advance(1);
-      cursor.skipSpaces(1);
-      continue;
-    }
-    const marker = REF_LIST_MARKER.exec(line.slice(cursor.pos));
-    if (marker !== null) {
-      cursor.advance(marker[0].length);
-      const afterMarker = cursor.save();
-      const afterMarkerCol = cursor.col;
-      cursor.skipSpaces(5);
-      const padding = cursor.col - afterMarkerCol;
-      containers.push(afterMarkerCol - startCol + (padding > 4 ? 1 : padding));
-      if (padding > 4) {
-        cursor.restore(afterMarker);
-        cursor.skipSpaces(1);
-      }
-      continue;
-    }
-    break;
+/** Maps a tab-expanded CommonMark column back to its character offset in `line`. */
+function rawColumnOffset(line: string, targetCol: number): number {
+  let pos = 0;
+  let col = 0;
+  while (pos < line.length && col < targetCol) {
+    col = line[pos] === "\t" ? col + 4 - (col % 4) : col + 1;
+    pos += 1;
   }
-  return { openOffset: cursor.pos, containers };
+  return pos;
 }
 
 /** Matches at most the enclosing `containers` on a continuation line, plus trailing horizontal space. */
@@ -665,8 +638,9 @@ function matchRefContinuation(
         cursor.skipSpaces(1);
         continue;
       }
-    } else if (cursor.skipSpaces(container) === container) {
-      continue;
+    } else {
+      const width = Math.abs(container);
+      if (cursor.skipSpaces(width) === width) continue;
     }
     cursor.restore(saved);
     break;
@@ -737,45 +711,60 @@ function refLinkDefinitionAt(
   text: string,
   lineStart: number,
   line: string,
+  containers: readonly number[],
+  contentColumn: number,
 ): {
   readonly label: string;
   readonly open: number;
+  readonly destEnd: number | null;
   readonly end: number;
-  readonly containers: readonly number[];
 } | null {
-  const { openOffset, containers } = refContainerPrefix(line);
-  const open = lineStart + openOffset;
+  const open = lineStart + rawColumnOffset(line, contentColumn);
   if (text[open] !== "[" || text[open + 1] === "^") return null;
   const label = refLinkLabelAt(text, open);
   if (label === null || text[label.end] !== ":") return null;
   const pos = matchRefGap(text, label.end + 1, containers, false)!;
   const angle = text[pos] === "<" ? matchSticky(ANGLE_DEST, text, pos) : null;
-  const destEnd =
+  const rawDestEnd =
     angle !== null ? pos + angle[0].length : bareMarkdownLinkDestinationEnd(text, pos);
-  if (destEnd === null || destEnd === pos) return null;
-  const eol = matchSticky(HORIZ_EOL, text, destEnd);
+  if (rawDestEnd === null || rawDestEnd === pos) return null;
+  const eol = matchSticky(HORIZ_EOL, text, rawDestEnd);
   if (eol === null) {
-    const space = matchSticky(HORIZ_SPACE_ONE, text, destEnd);
-    const titleEnd = space === null ? null : refLinkTitleEnd(text, destEnd + space[0].length);
-    return titleEnd === null ? null : { label: label.label, open, end: titleEnd, containers };
+    const space = matchSticky(HORIZ_SPACE_ONE, text, rawDestEnd);
+    const titleEnd = space === null ? null : refLinkTitleEnd(text, rawDestEnd + space[0].length);
+    return titleEnd === null ? null : { label: label.label, open, destEnd: null, end: titleEnd };
   }
-  const nextPos = matchRefGap(text, destEnd, containers, true);
+  const destEnd = rawDestEnd + eol[0].length;
+  const nextPos = matchRefGap(text, rawDestEnd, containers, true);
   const titleEnd = nextPos === null ? null : refLinkTitleEnd(text, nextPos);
-  return { label: label.label, open, end: titleEnd ?? destEnd + eol[0].length, containers };
+  return { label: label.label, open, destEnd, end: titleEnd ?? destEnd };
 }
 
 function collectDefinedRefLabels(scan: string): ReadonlySet<string> {
   const labels = new Set<string>();
   let skipUntil = 0;
   let afterRefDef = false;
-  const visit = (line: string, start: number, code: boolean, boundary?: "start" | "around") => {
+  const visit = (
+    line: string,
+    start: number,
+    code: boolean,
+    boundary?: "start" | "around",
+    _containerLine?: number,
+    containers?: readonly number[],
+    contentColumn?: number,
+  ) => {
     if (code) {
       afterRefDef = false;
       return;
     }
     if (skipUntil >= start + line.length) return;
-    if (skipUntil <= start && (boundary === "start" || afterRefDef)) {
-      const def = refLinkDefinitionAt(scan, start, line);
+    if (
+      skipUntil <= start &&
+      (boundary === "start" || afterRefDef) &&
+      containers !== undefined &&
+      contentColumn !== undefined
+    ) {
+      const def = refLinkDefinitionAt(scan, start, line, containers, contentColumn);
       if (def !== null) {
         labels.add(normalizeRefLabel(def.label));
         skipUntil = def.end;
@@ -1206,22 +1195,30 @@ export function markdownReferenceDefinitions(markdown: string): string[] {
   let skipUntil = 0;
   let afterRefDef = false;
   let pending: {
+    readonly open: number;
+    readonly destEnd: number | null;
     readonly end: number;
-    readonly text: string;
     readonly containers: readonly number[];
   } | null = null;
   visitMarkdownLines(
     source,
-    (line, start, code, boundary) => {
+    (line, start, code, boundary, _containerLine, containers, contentColumn) => {
       const lineEnd = start + line.length;
       if (pending !== null) {
         if (code || boundary !== undefined || isHtmlBlockInterruption(line, pending.containers)) {
+          if (pending.destEnd !== null && pending.destEnd <= start) {
+            definitions.push(
+              flattenRefDefinition(source, pending.open, pending.destEnd, pending.containers),
+            );
+          }
           pending = null;
           skipUntil = 0;
           afterRefDef = false;
         } else {
           if (pending.end <= lineEnd) {
-            definitions.push(pending.text);
+            definitions.push(
+              flattenRefDefinition(source, pending.open, pending.end, pending.containers),
+            );
             pending = null;
             skipUntil = lineEnd;
             afterRefDef = true;
@@ -1234,16 +1231,25 @@ export function markdownReferenceDefinitions(markdown: string): string[] {
         return;
       }
       if (skipUntil >= lineEnd) return;
-      if (skipUntil <= start && (boundary === "start" || afterRefDef)) {
-        const def = refLinkDefinitionAt(source, start, line);
+      if (
+        skipUntil <= start &&
+        (boundary === "start" || afterRefDef) &&
+        containers !== undefined &&
+        contentColumn !== undefined
+      ) {
+        const def = refLinkDefinitionAt(source, start, line, containers, contentColumn);
         if (def !== null) {
-          const text = flattenRefDefinition(source, def.open, def.end, def.containers);
           if (def.end <= lineEnd) {
-            definitions.push(text);
+            definitions.push(flattenRefDefinition(source, def.open, def.end, containers));
             skipUntil = def.end;
             afterRefDef = true;
           } else {
-            pending = { end: def.end, text, containers: def.containers };
+            pending = {
+              open: def.open,
+              destEnd: def.destEnd,
+              end: def.end,
+              containers: containers.slice(),
+            };
             skipUntil = def.end;
           }
           return;
@@ -1579,7 +1585,15 @@ function htmlScriptNumbers(markdown: string): {
   let skipUntil = 0;
   let openBrackets = 0;
   let afterRefDef = false;
-  const visit = (line: string, start: number, code: boolean, boundary?: "start" | "around") => {
+  const visit = (
+    line: string,
+    start: number,
+    code: boolean,
+    boundary?: "start" | "around",
+    _containerLine?: number,
+    containers?: readonly number[],
+    contentColumn?: number,
+  ) => {
     if (code) {
       inComment = false;
       openBrackets = 0;
@@ -1601,8 +1615,14 @@ function htmlScriptNumbers(markdown: string): {
       pos = commentEnd + 3;
       afterRefDef = false;
     }
-    if (pos === 0 && hasRefDef && (boundary === "start" || afterRefDef)) {
-      const def = refLinkDefinitionAt(scan, start, line);
+    if (
+      pos === 0 &&
+      hasRefDef &&
+      (boundary === "start" || afterRefDef) &&
+      containers !== undefined &&
+      contentColumn !== undefined
+    ) {
+      const def = refLinkDefinitionAt(scan, start, line, containers, contentColumn);
       if (def !== null) {
         skipUntil = def.end;
         afterRefDef = true;
