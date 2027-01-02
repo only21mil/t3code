@@ -639,3 +639,104 @@ it.effect("force-delete refuses threads that changed after the confirm's snapsho
     }).pipe(Effect.provide(layerServices));
   }).pipe(Effect.provide(layerDatabase)),
 );
+
+it.effect("cancels unsettled thread effects when force-deleting a project's child threads", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const projectId = ProjectId.make("project:cancel-unsettled-effects");
+    const threadId = ThreadId.make("thread:cancel-unsettled-effects");
+    const commandId = CommandId.make("command:cancel-unsettled-effects:delete");
+    const nowIso = "2026-09-04T12:00:00.000Z";
+    yield* seedProject(projectId);
+    yield* TestClock.setTime(Date.parse(nowIso));
+
+    const unsettledEffects = [
+      {
+        effectId: "effect:unsettled:continue",
+        type: "provider-runtime.continue",
+        status: "running",
+        payload: { type: "provider-runtime.continue", sourceRunId: "run:1" },
+      },
+      {
+        effectId: "effect:unsettled:title",
+        type: "thread-title.generate",
+        status: "pending",
+        payload: {
+          type: "thread-title.generate",
+          kind: { type: "initial", messageId: "msg:1" },
+        },
+      },
+      {
+        effectId: "effect:unsettled:start",
+        type: "provider-turn.start",
+        status: "pending",
+        payload: { type: "provider-turn.start", runId: "run:2" },
+      },
+      {
+        effectId: "effect:unsettled:restart",
+        type: "provider-turn.restart",
+        status: "pending",
+        payload: {
+          type: "provider-turn.restart",
+          providerSessionId: "session:1",
+          providerThreadId: "pthread:1",
+          providerTurnId: "pturn:1",
+          interruptedAttemptId: "attempt:1",
+          runId: "run:3",
+        },
+      },
+      {
+        effectId: "effect:unsettled:rollback",
+        type: "provider-thread.rollback",
+        status: "pending",
+        payload: {
+          type: "provider-thread.rollback",
+          providerThreadId: "pthread:1",
+          checkpointId: "checkpoint:1",
+          scopeId: "scope:1",
+        },
+      },
+    ] as const;
+
+    yield* Effect.gen(function* () {
+      const eventSink = yield* EventSink.EventSinkV2;
+      const service = yield* ProjectService.make;
+      yield* eventSink.write({ events: [nativeThreadCreated(projectId, threadId)] });
+      for (const effect of unsettledEffects) {
+        yield* sql`
+          INSERT INTO orchestration_v2_effect_outbox (
+            effect_id, command_id, thread_id, effect_type, payload_json,
+            status, attempt_count, available_at, created_at, updated_at
+          ) VALUES (
+            ${effect.effectId}, 'command:prior-work', ${threadId}, ${effect.type},
+            ${JSON.stringify(effect.payload)}, ${effect.status}, 0,
+            ${nowIso}, ${nowIso}, ${nowIso}
+          )
+        `;
+      }
+
+      yield* service.delete({ commandId, projectId, force: true });
+
+      const rows = yield* sql<{
+        readonly effect_id: string;
+        readonly effect_type: string;
+        readonly status: string;
+        readonly last_error: string | null;
+      }>`
+        SELECT effect_id, effect_type, status, last_error
+        FROM orchestration_v2_effect_outbox
+        WHERE thread_id = ${threadId}
+        ORDER BY effect_id ASC
+      `;
+      for (const effect of unsettledEffects) {
+        const row = rows.find((entry) => entry.effect_id === effect.effectId);
+        assert.isDefined(row);
+        assert.equal(row?.status, "cancelled");
+        assert.equal(row?.last_error, "Thread deleted.");
+      }
+      const purge = rows.find((entry) => entry.effect_type === "thread-content.purge");
+      assert.isDefined(purge);
+      assert.equal(purge?.status, "pending");
+    }).pipe(Effect.provide(layerServices));
+  }).pipe(Effect.provide(layerDatabase)),
+);

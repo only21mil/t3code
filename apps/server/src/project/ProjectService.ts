@@ -39,7 +39,10 @@ import {
 } from "../orchestration-v2/ProjectCommands.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ThreadCommandExecutor from "../orchestration-v2/ThreadCommandExecutor.ts";
-import { planThreadDeletion } from "../orchestration-v2/ThreadDeletion.ts";
+import {
+  planThreadDeletion,
+  THREAD_DELETE_CANCELLED_EFFECTS,
+} from "../orchestration-v2/ThreadDeletion.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { deletedProjectOverridePatch } from "../provider/ProjectSettingsOverrideSweep.ts";
 import { makeIsManagedWorktreePath } from "../worktreesDirectory.ts";
@@ -927,6 +930,10 @@ export const make = Effect.gen(function* () {
       acceptedAt: now,
       events: plan.events,
       effects: plan.effects,
+      cancelUnsettledEffects: {
+        effectTypes: THREAD_DELETE_CANCELLED_EFFECTS,
+        reason: "Thread deleted.",
+      },
     });
     if (
       committed.receipt.threadId !== command.threadId ||

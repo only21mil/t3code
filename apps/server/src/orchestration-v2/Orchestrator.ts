@@ -348,7 +348,7 @@ import {
 } from "./captain.ts";
 import { hasReleasableDelegationClaim } from "./remoteDelegatedTask.ts";
 import { canShareGroup, newGroupFor } from "./threadGroups.ts";
-import { planThreadDeletion } from "./ThreadDeletion.ts";
+import { planThreadDeletion, THREAD_DELETE_CANCELLED_EFFECTS } from "./ThreadDeletion.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ServerSettings from "../serverSettings.ts";
 import {
@@ -22281,13 +22281,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           // A start still opening its session would attach it after the detach above ran.
           cancelUnsettledEffects: {
             threadIds: [command.threadId, ...cascadeIds],
-            effectTypes: [
-              "provider-runtime.continue",
-              "thread-title.generate",
-              "provider-turn.start",
-              "provider-turn.restart",
-              "provider-thread.rollback",
-            ],
+            effectTypes: THREAD_DELETE_CANCELLED_EFFECTS,
             reason: "Thread deleted.",
           },
         };

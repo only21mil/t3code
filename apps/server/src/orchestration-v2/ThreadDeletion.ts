@@ -6,8 +6,16 @@ import type {
 import type * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 
-import type { PendingOrchestrationEffectV2 } from "./EffectOutbox.ts";
+import type { OrchestrationEffectRequestV2, PendingOrchestrationEffectV2 } from "./EffectOutbox.ts";
 import type * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+
+export const THREAD_DELETE_CANCELLED_EFFECTS = [
+  "provider-runtime.continue",
+  "thread-title.generate",
+  "provider-turn.start",
+  "provider-turn.restart",
+  "provider-thread.rollback",
+] as const satisfies ReadonlyArray<OrchestrationEffectRequestV2["type"]>;
 
 export interface ThreadDeletionPlan {
   readonly events: ReadonlyArray<OrchestrationV2DomainEvent>;
