@@ -3,8 +3,10 @@ import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Cause from "effect/Cause";
+import * as ConfigProvider from "effect/ConfigProvider";
 import * as Layer from "effect/Layer";
 import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import { vi } from "vite-plus/test";
 
@@ -51,6 +53,12 @@ describe("CursorSdkCatalog", () => {
       expected: "no-user",
     },
     { route: "me", status: 403, body: { code: "plan_required" }, expected: "plan" },
+    {
+      route: "models",
+      status: 401,
+      body: { error: { message: "unauthorized" } },
+      expected: "unauthenticated",
+    },
     { route: "models", status: 403, body: { error: { code: "plan_required" } }, expected: "plan" },
     { route: "me", status: 503, body: "Unavailable", expected: "error" },
   ])(
@@ -75,6 +83,13 @@ describe("CursorSdkCatalog", () => {
           },
         ];
         const client = HttpClient.make((request) => {
+          if (request.url.startsWith("https://api2.cursor.sh/")) {
+            expect(request.method).toBe("POST");
+            const responseBody = request.url.endsWith("/auth/exchange_user_api_key")
+              ? { accessToken: "access-token" }
+              : { useModelParameters: false, models: [] };
+            return Effect.succeed(HttpClientResponse.fromWeb(request, Response.json(responseBody)));
+          }
           expect(request.headers.authorization).toBe("Bearer test-key");
           expect(request.method).toBe("GET");
           requests.push(request.url);
@@ -139,6 +154,409 @@ describe("CursorSdkCatalog", () => {
       expect((yield* catalog.read("test-key")).models).toEqual([model]);
       expect((yield* catalog.read("test-key")).models).toEqual([model]);
       expect(modelCalls).toBe(3);
+    }),
+  );
+
+  it.effect("discovers early-access models from AvailableModels and caches merged results", () =>
+    Effect.gen(function* () {
+      let modelRequests = 0;
+      let availableModelsRequests = 0;
+      const client = HttpClient.make((request: HttpClientRequest.HttpClientRequest) => {
+        if (request.url === "https://api.cursor.com/v1/me") {
+          return Effect.succeed(HttpClientResponse.fromWeb(request, Response.json(user)));
+        }
+        if (request.url === "https://api.cursor.com/v1/models") {
+          modelRequests += 1;
+          return Effect.succeed(
+            HttpClientResponse.fromWeb(request, Response.json({ items: [model] })),
+          );
+        }
+        if (request.url === "https://api2.cursor.sh/auth/exchange_user_api_key") {
+          expect(request.method).toBe("POST");
+          expect(request.headers.authorization).toBe("Bearer test-key");
+          return Effect.succeed(
+            HttpClientResponse.fromWeb(request, Response.json({ accessToken: "access-token" })),
+          );
+        }
+        if (request.url === "https://api2.cursor.sh/aiserver.v1.AiService/AvailableModels") {
+          availableModelsRequests += 1;
+          expect(request.method).toBe("POST");
+          expect(request.headers.authorization).toBe("Bearer access-token");
+          expect(request.headers["connect-protocol-version"]).toBe("1");
+          expect(request.headers["x-cursor-client-type"]).toBe("sdk");
+          const rawBody =
+            request.body._tag === "Uint8Array" ? new TextDecoder().decode(request.body.body) : "";
+          expect(JSON.parse(rawBody)).toEqual({
+            useModelParameters: true,
+            doNotUseMarkdown: true,
+          });
+          return Effect.succeed(
+            HttpClientResponse.fromWeb(
+              request,
+              Response.json({
+                useModelParameters: true,
+                models: [
+                  {
+                    name: "grok-5-beta",
+                    clientDisplayName: "Grok 5 Beta (Full)",
+                    inputboxShortModelName: "Grok 5 Beta",
+                    idAliases: ["grok-5"],
+                    parameterDefinitions: [
+                      {
+                        id: "effort",
+                        name: "Effort",
+                        parameterType: {
+                          enumParameter: {
+                            values: [
+                              { value: "medium", displayName: "Medium" },
+                              { value: "high", displayName: "High" },
+                            ],
+                          },
+                        },
+                      },
+                      {
+                        id: "fast",
+                        name: "Fast",
+                        parameterType: {
+                          booleanParameter: {
+                            values: [{ value: "false" }, { value: "true", displayName: "Fast" }],
+                          },
+                        },
+                      },
+                    ],
+                    variants: [
+                      {
+                        parameterValues: [
+                          { id: "effort", value: "medium" },
+                          { id: "fast", value: "false" },
+                        ],
+                        displayName: "Grok 5 Beta Medium",
+                        isDefaultNonMaxConfig: true,
+                      },
+                      {
+                        parameterValues: [
+                          { id: "effort", value: "high" },
+                          { id: "fast", value: "false" },
+                        ],
+                        displayName: "Grok 5 Beta High",
+                        displayNameOutsidePicker: "Grok 5 Beta High Max",
+                        tagline: "Extended reasoning",
+                        isDefaultMaxConfig: true,
+                        isMaxMode: true,
+                      },
+                    ],
+                  },
+                  {
+                    name: "auto-smart",
+                    clientDisplayName: "Auto Smart",
+                  },
+                ],
+              }),
+            ),
+          );
+        }
+        return Effect.die(`Unexpected request: ${request.url}`);
+      });
+      const catalog = yield* CursorSdkCatalog.CursorSdkCatalog.pipe(
+        Effect.provide(
+          CursorSdkCatalog.layer.pipe(Layer.provide(Layer.succeed(HttpClient.HttpClient, client))),
+        ),
+      );
+
+      const first = yield* catalog.read("test-key");
+      const second = yield* catalog.read("test-key");
+      expect(second).toEqual(first);
+      expect(modelRequests).toBe(1);
+      expect(availableModelsRequests).toBe(1);
+      expect(first.models).toEqual([
+        model,
+        {
+          id: "grok-5-beta",
+          displayName: "Grok 5 Beta",
+          aliases: ["grok-5"],
+          parameters: [
+            {
+              id: "effort",
+              displayName: "Effort",
+              values: [
+                { value: "medium", displayName: "Medium" },
+                { value: "high", displayName: "High" },
+              ],
+            },
+            {
+              id: "fast",
+              displayName: "Fast",
+              values: [{ value: "false" }, { value: "true", displayName: "Fast" }],
+            },
+          ],
+          variants: [
+            {
+              params: [
+                { id: "effort", value: "medium" },
+                { id: "fast", value: "false" },
+              ],
+              displayName: "Grok 5 Beta Medium",
+            },
+            {
+              params: [
+                { id: "effort", value: "high" },
+                { id: "fast", value: "false" },
+              ],
+              displayName: "Grok 5 Beta High Max",
+              description: "Extended reasoning",
+              isDefault: true,
+              isMaxMode: true,
+            },
+          ],
+        },
+        {
+          id: "auto-smart",
+          displayName: "Auto Smart",
+        },
+        {
+          id: "default",
+          displayName: "Auto",
+          aliases: ["auto"],
+        },
+      ]);
+    }),
+  );
+
+  it.effect("merges duplicate model IDs without dropping metadata or duplicating auto", () =>
+    Effect.gen(function* () {
+      const publicModels: Array<SDKModel> = [
+        {
+          id: "claude-opus-4-8",
+          displayName: "Opus 4.8",
+          description: "Public description",
+          aliases: ["opus"],
+          parameters: [{ id: "context", values: [{ value: "300k" }] }],
+          variants: [{ displayName: "300K", params: [{ id: "context", value: "300k" }] }],
+        },
+        {
+          id: "grok-4.5",
+          displayName: "Grok 4.5",
+          aliases: ["grok"],
+        },
+        {
+          id: "auto",
+          displayName: "Auto",
+        },
+      ];
+      const client = HttpClient.make((request) => {
+        if (request.url === "https://api.cursor.com/v1/me") {
+          return Effect.succeed(HttpClientResponse.fromWeb(request, Response.json(user)));
+        }
+        if (request.url === "https://api.cursor.com/v1/models") {
+          return Effect.succeed(
+            HttpClientResponse.fromWeb(request, Response.json({ items: publicModels })),
+          );
+        }
+        if (request.url === "https://api2.cursor.sh/auth/exchange_user_api_key") {
+          return Effect.succeed(
+            HttpClientResponse.fromWeb(request, Response.json({ accessToken: "access-token" })),
+          );
+        }
+        if (request.url === "https://api2.cursor.sh/aiserver.v1.AiService/AvailableModels") {
+          return Effect.succeed(
+            HttpClientResponse.fromWeb(
+              request,
+              Response.json({
+                useModelParameters: true,
+                models: [
+                  {
+                    name: "claude-opus-4-8",
+                    clientDisplayName: "Opus 4.8 Agent",
+                    idAliases: ["opus", "opus-4-8"],
+                    gatewayPublishedModelId: "claude-opus-4-8",
+                  },
+                  {
+                    name: "grok-4.5",
+                    clientDisplayName: "Grok 4.5",
+                    idAliases: ["grok-4-5"],
+                    parameterDefinitions: [
+                      {
+                        id: "effort",
+                        parameterType: {
+                          enumParameter: { values: [{ value: "high", displayName: "High" }] },
+                        },
+                      },
+                    ],
+                    variants: [
+                      {
+                        parameterValues: [{ id: "effort", value: "high" }],
+                        displayName: "High",
+                        isDefaultNonMaxConfig: true,
+                      },
+                    ],
+                  },
+                  {
+                    name: "auto-smart",
+                    clientDisplayName: "Auto Smart",
+                  },
+                ],
+              }),
+            ),
+          );
+        }
+        return Effect.die(`Unexpected request: ${request.url}`);
+      });
+      const catalog = yield* CursorSdkCatalog.CursorSdkCatalog.pipe(
+        Effect.provide(
+          CursorSdkCatalog.layer.pipe(Layer.provide(Layer.succeed(HttpClient.HttpClient, client))),
+        ),
+      );
+
+      const snapshot = yield* catalog.read("test-key");
+      expect(snapshot.models).toEqual([
+        {
+          id: "claude-opus-4-8",
+          displayName: "Opus 4.8",
+          description: "Public description",
+          aliases: ["opus", "opus-4-8"],
+          parameters: [{ id: "context", values: [{ value: "300k" }] }],
+          variants: [{ displayName: "300K", params: [{ id: "context", value: "300k" }] }],
+        },
+        {
+          id: "grok-4.5",
+          displayName: "Grok 4.5",
+          aliases: ["grok", "grok-4-5"],
+          parameters: [{ id: "effort", values: [{ value: "high", displayName: "High" }] }],
+          variants: [
+            {
+              params: [{ id: "effort", value: "high" }],
+              displayName: "High",
+              isDefault: true,
+            },
+          ],
+        },
+        {
+          id: "auto",
+          displayName: "Auto",
+        },
+        {
+          id: "auto-smart",
+          displayName: "Auto Smart",
+        },
+      ]);
+    }),
+  );
+
+  it.effect.each([
+    {
+      name: "AvailableModels returns HTTP 500",
+      exchangeStatus: 200,
+      availableStatus: 500,
+      availableBody: { error: { message: "boom" } },
+    },
+    {
+      name: "API key exchange fails",
+      exchangeStatus: 503,
+      availableStatus: 200,
+      availableBody: { useModelParameters: true, models: [] },
+    },
+    {
+      name: "AvailableModels reports useModelParameters false",
+      exchangeStatus: 200,
+      availableStatus: 200,
+      availableBody: {
+        useModelParameters: false,
+        models: [
+          {
+            name: "legacy-model",
+            parameterDefinitions: [
+              { id: "effort", parameterType: { enumParameter: { values: [{ value: "high" }] } } },
+            ],
+          },
+        ],
+      },
+    },
+    {
+      name: "AvailableModels returns flat legacy models without parameter metadata",
+      exchangeStatus: 200,
+      availableStatus: 200,
+      availableBody: {
+        useModelParameters: true,
+        models: [{ name: "flat-legacy-model", clientDisplayName: "Flat Legacy" }],
+      },
+    },
+  ])("falls back to /v1/models when $name", ({ exchangeStatus, availableStatus, availableBody }) =>
+    Effect.gen(function* () {
+      const client = HttpClient.make((request) => {
+        if (request.url === "https://api.cursor.com/v1/me") {
+          return Effect.succeed(HttpClientResponse.fromWeb(request, Response.json(user)));
+        }
+        if (request.url === "https://api.cursor.com/v1/models") {
+          return Effect.succeed(
+            HttpClientResponse.fromWeb(request, Response.json({ items: [model] })),
+          );
+        }
+        if (request.url === "https://api2.cursor.sh/auth/exchange_user_api_key") {
+          return Effect.succeed(
+            HttpClientResponse.fromWeb(
+              request,
+              Response.json(
+                exchangeStatus === 200 ? { accessToken: "access-token" } : { error: "down" },
+                { status: exchangeStatus },
+              ),
+            ),
+          );
+        }
+        return Effect.succeed(
+          HttpClientResponse.fromWeb(
+            request,
+            Response.json(availableBody, { status: availableStatus }),
+          ),
+        );
+      });
+      const catalog = yield* CursorSdkCatalog.CursorSdkCatalog.pipe(
+        Effect.provide(
+          CursorSdkCatalog.layer.pipe(Layer.provide(Layer.succeed(HttpClient.HttpClient, client))),
+        ),
+      );
+
+      const snapshot = yield* catalog.read("test-key");
+      expect(snapshot).toEqual({ user, models: [model] });
+    }),
+  );
+
+  it.effect("does not query api2.cursor.sh when CURSOR_BACKEND_URL is customized", () =>
+    Effect.gen(function* () {
+      const requestedUrls: Array<string> = [];
+      const client = HttpClient.make((request) => {
+        requestedUrls.push(request.url);
+        if (request.url === "https://cursor-proxy.example/v1/me") {
+          return Effect.succeed(HttpClientResponse.fromWeb(request, Response.json(user)));
+        }
+        if (request.url === "https://cursor-proxy.example/v1/models") {
+          return Effect.succeed(
+            HttpClientResponse.fromWeb(request, Response.json({ items: [model] })),
+          );
+        }
+        return Effect.die(`Unexpected request: ${request.url}`);
+      });
+      const catalog = yield* CursorSdkCatalog.CursorSdkCatalog.pipe(
+        Effect.provide(
+          CursorSdkCatalog.layer.pipe(
+            Layer.provide(Layer.succeed(HttpClient.HttpClient, client)),
+            Layer.provide(
+              ConfigProvider.layer(
+                ConfigProvider.fromEnv({
+                  env: { CURSOR_BACKEND_URL: "https://cursor-proxy.example" },
+                }),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      const snapshot = yield* catalog.read("test-key");
+      expect(snapshot).toEqual({
+        user,
+        models: [model],
+        endpoint: "https://cursor-proxy.example",
+      });
+      expect(requestedUrls.some((url) => url.includes("api2.cursor.sh"))).toBe(false);
     }),
   );
 });
