@@ -4,16 +4,31 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
-import { ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  CommandId,
+  EnvironmentId,
+  MessageId,
+  ProjectId,
+  RunId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestratorMcpThreadReadInput,
+  OrchestratorMcpThreadWaitInput,
+} from "@t3tools/contracts/orchestratorMcp";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NetService from "@t3tools/shared/Net";
 import * as ConfigProvider from "effect/ConfigProvider";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Queue from "effect/Queue";
+import * as Stream from "effect/Stream";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as TestClock from "effect/testing/TestClock";
@@ -21,7 +36,16 @@ import * as TestConsole from "effect/testing/TestConsole";
 import * as Command from "effect/cli/Command";
 import { vi } from "vite-plus/test";
 
+import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
 import type { McpToolSession } from "../mcp/AcpMcpStdioBridge.ts";
+import type { McpInvocationScope } from "../mcp/McpInvocationContext.ts";
+import * as OrchestratorMcpService from "../mcp/OrchestratorMcpService.ts";
+import { CodexProviderCapabilities } from "../orchestration-v2/Adapters/CodexAdapterSupport.ts";
+import * as EffectWorker from "../orchestration-v2/EffectWorker.ts";
+import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
+import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
+import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import {
   makePersistedServerRuntimeState,
   persistServerRuntimeState,
@@ -888,8 +912,151 @@ it.effect("--wait stops when the thread waits for an answer instead of polling f
     });
 
     assert.deepStrictEqual(yield* waitForRun(tools, threadId, runId), { type: "needs_input" });
+
+    // A restart cut the run, and only the answer to its question starts the run that reports.
+    const cut = scriptedTools({
+      t3_thread_wait: [
+        { threadId, runId, status: "cancelled", timedOut: true },
+        { threadId, runId, status: "cancelled", timedOut: true },
+      ],
+      t3_thread_read: [{ thread: { pendingRequestCount: 1, nonBlockingRequestCount: 1 } }],
+    });
+    assert.deepStrictEqual(yield* waitForRun(cut.tools, threadId, runId), { type: "needs_input" });
   }),
 );
+
+it.effect("--wait outlasts a captain's question, which does not pause its turn", () => {
+  const driver = ProviderDriverKind.make("codex");
+  const instanceId = ProviderInstanceId.make("codex");
+  const modelSelection = { instanceId, model: "gpt-5.4" };
+  const turns: Array<McpToolkitSupport.ScriptedStartedTurn> = [];
+  const adapter = McpToolkitSupport.makeScriptedProviderAdapter({
+    instanceId,
+    driver,
+    model: modelSelection.model,
+    cwd: process.cwd(),
+    capabilities: CodexProviderCapabilities,
+    turns,
+  });
+  return Effect.gen(function* () {
+    const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const threads = yield* ThreadManagementService.ThreadManagementService;
+    const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+    const captainId = ThreadId.make("thread:captain");
+    yield* orchestrator.dispatch({
+      type: "thread.create",
+      commandId: CommandId.make("create-captain"),
+      threadId: captainId,
+      projectId: ProjectId.make("project:captain"),
+      title: "Captain",
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+      captain: true,
+      createdBy: "user",
+      creationSource: "web",
+    });
+    const running = yield* orchestrator.streamDomainEvents.pipe(
+      Stream.filter(
+        (event) => event.type === "provider-turn.updated" && event.payload.status === "running",
+      ),
+      Stream.take(1),
+      Stream.runDrain,
+      Effect.forkScoped({ startImmediately: true }),
+    );
+    yield* orchestrator.dispatch({
+      type: "message.dispatch",
+      commandId: CommandId.make("send-captain"),
+      threadId: captainId,
+      messageId: MessageId.make("message:captain"),
+      text: "Plan the release",
+      attachments: [],
+      dispatchMode: { type: "start_immediately" },
+      createdBy: "user",
+      creationSource: "web",
+    });
+    yield* worker.drain();
+    yield* Fiber.join(running);
+    yield* threads.askCaptainUser({
+      threadId: captainId,
+      commandId: CommandId.make("ask-user"),
+      question: "Alpha or Beta?",
+      choices: ["Alpha", "Beta"],
+    });
+
+    const projection = yield* orchestrator.getThreadProjection(captainId);
+    const run = projection.runs[0]!;
+    const providerTurn = projection.providerTurns[0]!;
+    const completeTurn = Effect.gen(function* () {
+      const { turn, events } = turns[0]!;
+      const completedAt = yield* DateTime.now;
+      yield* Queue.offerAll(events, [
+        {
+          type: "provider_turn.updated",
+          driver,
+          providerTurn: { ...providerTurn, status: "completed", completedAt },
+        },
+        {
+          type: "turn.terminal",
+          driver,
+          providerThreadId: providerTurn.providerThreadId,
+          providerTurnId: providerTurn.id,
+          runOrdinal: turn.runOrdinal,
+          status: "completed",
+          failure: null,
+          threadDisposition: "reusable",
+        },
+      ] satisfies ReadonlyArray<ProviderAdapter.ProviderAdapterEvent>);
+    });
+
+    const scope: McpInvocationScope = {
+      environmentId: EnvironmentId.make("environment:cli-thread-test"),
+      requestNamespace: "cli-thread-test",
+      thread: undefined,
+      client: { sessionId: "cli", label: "t3 thread cli", access: "full-access" },
+      capabilities: new Set(["orchestration"]),
+      issuedAt: 1,
+    };
+    let slices = 0;
+    const call = ((tool: string, args: unknown) => {
+      if (tool === "t3_thread_read") {
+        return service.readThread(scope, args as OrchestratorMcpThreadReadInput).pipe(Effect.orDie);
+      }
+      const input = args as OrchestratorMcpThreadWaitInput;
+      // The captain is still working after the first slice and ends its turn in the second.
+      const firstSlice = input.timeoutMs === 15_000 && ++slices === 1;
+      const waited = service
+        .waitForThread(scope, firstSlice ? { ...input, timeoutMs: 1 } : input)
+        .pipe(TestClock.withLive, Effect.orDie);
+      return input.timeoutMs === 15_000 && !firstSlice
+        ? completeTurn.pipe(Effect.andThen(waited))
+        : waited;
+    }) as ThreadTools["call"];
+
+    assert.deepStrictEqual(yield* waitForRun({ call }, captainId, run.id), {
+      type: "ended",
+      runId: run.id,
+      status: "completed",
+    });
+  }).pipe(
+    Effect.scoped,
+    Effect.provide(
+      OrchestratorMcpService.layer.pipe(
+        Layer.provideMerge(
+          McpToolkitSupport.makeMcpTestBaseLayer({
+            prefix: "t3-thread-wait-captain-",
+            name: "thread-wait-captain",
+            adapterRegistry: ProviderAdapterRegistry.layerSingle(adapter),
+            settings: { captainsEnabled: true },
+          }),
+        ),
+      ),
+    ),
+  );
+});
 
 it.effect("start sends each --option as a typed model option", () =>
   Effect.gen(function* () {
