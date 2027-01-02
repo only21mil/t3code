@@ -164,7 +164,7 @@ function sshEndpoint(
 ): { hostname: string; port: string | null; path: string } | null {
   const hostname = parseGitRemoteHost(remoteUrl)?.hostname;
   if (hostname === undefined) return null;
-  const url = /^ssh:\/\//iu.test(remoteUrl)
+  const url = /^(?:ssh|git\+ssh|ssh\+git):\/\//iu.test(remoteUrl)
     ? URL.parse(decodeGitRemotePathSeparators(remoteUrl))
     : null;
   return url === null
