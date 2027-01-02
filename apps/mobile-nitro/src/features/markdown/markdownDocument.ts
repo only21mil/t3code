@@ -545,7 +545,10 @@ const LINK_LABEL = /\[((?:\\[\s\S]|[^[\]\\]){1,999})\]/y;
 const ANGLE_DEST = /<(?:\\[^\r\n]|[^<>\\\r\n])*>/y;
 const LINK_TITLE = /"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|\((?:\\[\s\S]|[^()\\])*\)/y;
 const QUOTE_MARKER = / {0,3}>[ \t]?/y;
-const BLOCKQUOTE_START = / {0,3}>/y;
+// CommonMark paragraph-interrupting block starts (quote, fence, ATX heading, setext underline,
+// thematic break, list item that can interrupt a paragraph, and HTML block types 1–6).
+const REF_BLOCK_START =
+  / {0,3}(?:>|`{3,}(?![^`\r\n]*`)|~{3,}|#{1,6}(?:[ \t\r\n]|$)|(?:=+|-+)[ \t]*(?=\r|\n|$)|([-*_])(?:[ \t]*\1){2,}[ \t]*(?=\r|\n|$)|(?:[-+*]|1[.)])[ \t]|<(?:!--|\?|![A-Z]|!\[CDATA\[|(?:pre|script|style|textarea)(?:[ \t\r\n>]|$)|\/?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?:[ \t\r\n>]|\/?>|$)))/iy;
 const LINK_LABEL_GLOBAL = /\[((?:\\[\s\S]|[^[\]\\]){1,999})\]/g;
 const HORIZ_SPACE_ONE = /[ \t]+/y;
 const HORIZ_EOL = /[ \t]*(?=\r|\n|$)/y;
@@ -553,6 +556,16 @@ const HORIZ_EOL = /[ \t]*(?=\r|\n|$)/y;
 function matchSticky(pattern: RegExp, text: string, index: number): RegExpExecArray | null {
   pattern.lastIndex = index;
   return pattern.exec(text);
+}
+
+function stripRefQuoteMarkers(text: string, start: number, quoteDepth: number): number {
+  let pos = start;
+  for (let quotes = 0; quotes < quoteDepth; quotes += 1) {
+    const marker = matchSticky(QUOTE_MARKER, text, pos);
+    if (marker === null) break;
+    pos += marker[0].length;
+  }
+  return pos;
 }
 
 function refGapEnd(
@@ -567,12 +580,8 @@ function refGapEnd(
   if (ch === "\r" && text[pos + 1] === "\n") pos += 2;
   else if (ch === "\n" || ch === "\r") pos += 1;
   else return requireNewline ? null : pos;
-  for (let quotes = 0; quotes < quoteDepth; quotes += 1) {
-    const marker = matchSticky(QUOTE_MARKER, text, pos);
-    if (marker === null) break;
-    pos += marker[0].length;
-  }
-  if (matchSticky(BLOCKQUOTE_START, text, pos) !== null) return null;
+  pos = stripRefQuoteMarkers(text, pos, quoteDepth);
+  if (matchSticky(REF_BLOCK_START, text, pos) !== null) return null;
   while (text[pos] === " " || text[pos] === "\t") pos += 1;
   return pos;
 }
@@ -586,11 +595,41 @@ function refLinkLabelAt(
   return { label: match[1]!, end: open + match[0].length };
 }
 
-function refLinkTitleEnd(text: string, start: number): number | null {
-  const title = matchSticky(LINK_TITLE, text, start);
-  if (title === null || BLANK_LINE.test(title[0])) return null;
-  const eol = matchSticky(HORIZ_EOL, text, start + title[0].length);
-  return eol === null ? null : start + title[0].length + eol[0].length;
+function collapseRefLineBreaks(value: string, quoteDepth: number): string | null {
+  let result = "";
+  let pos = 0;
+  while (pos < value.length) {
+    let breakAt = pos;
+    while (breakAt < value.length && value[breakAt] !== "\r" && value[breakAt] !== "\n") {
+      breakAt += 1;
+    }
+    if (breakAt === value.length) return result + value.slice(pos);
+    let end = breakAt;
+    while (end > pos && (value[end - 1] === " " || value[end - 1] === "\t")) end -= 1;
+    result += value.slice(pos, end);
+    pos = value[breakAt] === "\r" && value[breakAt + 1] === "\n" ? breakAt + 2 : breakAt + 1;
+    pos = stripRefQuoteMarkers(value, pos, quoteDepth);
+    if (matchSticky(REF_BLOCK_START, value, pos) !== null) return null;
+    while (value[pos] === " " || value[pos] === "\t") pos += 1;
+    if (value[pos] === "\r" || value[pos] === "\n") return null;
+    if (result.length > 0 && pos < value.length) result += " ";
+  }
+  return result;
+}
+
+function refLinkTitle(
+  text: string,
+  start: number,
+  quoteDepth: number,
+): { readonly text: string; readonly end: number } | null {
+  const match = matchSticky(LINK_TITLE, text, start);
+  if (match === null) return null;
+  const eol = matchSticky(HORIZ_EOL, text, start + match[0].length);
+  if (eol === null) return null;
+  const collapsed = collapseRefLineBreaks(match[0], quoteDepth);
+  return collapsed === null
+    ? null
+    : { text: collapsed, end: start + match[0].length + eol[0].length };
 }
 
 interface RefLinkDefinition {
@@ -598,13 +637,8 @@ interface RefLinkDefinition {
   readonly destStart: number;
   readonly destEnd: number;
   readonly angled: boolean;
-  readonly titleStart?: number;
-  readonly titleEnd?: number;
+  readonly title?: string;
   readonly end: number;
-}
-
-function collapseRefLineBreaks(value: string): string {
-  return value.replace(/[ \t]*[\r\n][ \t\r\n>]*/g, " ");
 }
 
 function refLinkDefinitionAt(
@@ -621,6 +655,8 @@ function refLinkDefinitionAt(
   for (let i = 0; i < prefix.length; i += 1) {
     if (prefix[i] === ">") quoteDepth += 1;
   }
+  const collapsedLabel = collapseRefLineBreaks(label.label, quoteDepth);
+  if (collapsedLabel === null || !/\S/.test(collapsedLabel)) return null;
   const pos = refGapEnd(text, label.end + 1, quoteDepth, false);
   if (pos === null) return null;
   const angle = text[pos] === "<" ? matchSticky(ANGLE_DEST, text, pos) : null;
@@ -628,7 +664,7 @@ function refLinkDefinitionAt(
     angle !== null ? pos + angle[0].length : bareMarkdownLinkDestinationEnd(text, pos);
   if (destEnd === null || destEnd === pos) return null;
   const base = {
-    label: collapseRefLineBreaks(label.label),
+    label: collapsedLabel,
     destStart: pos,
     destEnd,
     angled: angle !== null,
@@ -636,23 +672,19 @@ function refLinkDefinitionAt(
   const eol = matchSticky(HORIZ_EOL, text, destEnd);
   if (eol === null) {
     const space = matchSticky(HORIZ_SPACE_ONE, text, destEnd);
-    const titleStart = space === null ? undefined : destEnd + space[0].length;
-    const titleEnd = titleStart === undefined ? null : refLinkTitleEnd(text, titleStart);
-    return titleEnd === null ? null : { ...base, titleStart, titleEnd, end: titleEnd };
+    const title = space === null ? null : refLinkTitle(text, destEnd + space[0].length, quoteDepth);
+    return title === null ? null : { ...base, title: title.text, end: title.end };
   }
-  const titleStart = refGapEnd(text, destEnd, quoteDepth, true) ?? undefined;
-  const titleEnd = titleStart === undefined ? null : refLinkTitleEnd(text, titleStart);
-  return titleEnd !== null
-    ? { ...base, titleStart, titleEnd, end: titleEnd }
+  const titleStart = refGapEnd(text, destEnd, quoteDepth, true);
+  const title = titleStart === null ? null : refLinkTitle(text, titleStart, quoteDepth);
+  return title !== null
+    ? { ...base, title: title.text, end: title.end }
     : { ...base, end: destEnd + eol[0].length };
 }
 
 function formatRefLinkDefinition(markdown: string, def: RefLinkDefinition): string {
   const destination = markdown.slice(def.destStart, def.destEnd);
-  const title =
-    def.titleStart !== undefined && def.titleEnd !== undefined
-      ? ` ${collapseRefLineBreaks(markdown.slice(def.titleStart, def.titleEnd).trimEnd())}`
-      : "";
+  const title = def.title === undefined ? "" : ` ${def.title}`;
   return `[${def.label}]: ${destination}${title}`;
 }
 
@@ -1104,6 +1136,24 @@ export const markdownParts = cached((markdown: string): ReadonlyArray<MarkdownPa
   return withMissingReferenceDefinitions(parts, markdown, scan, definitions);
 });
 
+function hasPrecedingRefLabel(text: string, closeIndex: number): boolean {
+  if (closeIndex < 1 || text[closeIndex] !== "]" || isEscapedAt(text, closeIndex)) {
+    return false;
+  }
+  const minStart = Math.max(0, closeIndex - 1000);
+  let depth = 1;
+  for (let i = closeIndex - 1; i >= minStart; i -= 1) {
+    const ch = text[i]!;
+    if ((ch !== "[" && ch !== "]") || isEscapedAt(text, i)) continue;
+    if (ch === "]") depth += 1;
+    else if (ch === "[") {
+      depth -= 1;
+      if (depth === 0) return true;
+    }
+  }
+  return false;
+}
+
 function withMissingReferenceDefinitions(
   parts: ReadonlyArray<MarkdownPart>,
   markdown: string,
@@ -1126,7 +1176,12 @@ function withMissingReferenceDefinitions(
     for (const match of prose.matchAll(LINK_LABEL_GLOBAL)) {
       const label = normalizeRefLabel(match[1]!);
       if (seen.has(label) || !definitions.has(label)) continue;
-      if (prose[match.index + match[0].length] === "(") continue;
+      if (
+        prose[match.index + match[0].length] === "(" &&
+        !hasPrecedingRefLabel(prose, match.index - 1)
+      ) {
+        continue;
+      }
       if (partDefs?.get(label) === definitions.get(label)) continue;
       seen.add(label);
       if (formatted === undefined) {

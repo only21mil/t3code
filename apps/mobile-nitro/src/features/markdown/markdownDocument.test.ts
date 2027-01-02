@@ -565,6 +565,86 @@ describe("markdownParts", () => {
     expect(markdownReferenceDefinitions('> [shot]: https://example.org/a.png\n> "title"')).toEqual([
       '[shot]: https://example.org/a.png "title"',
     ]);
+
+    const afterFenceBody = "https://e.org/demo.mp4\n\n[Repro]:\n```sh\nnpm test\n```\n";
+    expect(markdownReferenceDefinitions(afterFenceBody)).toEqual([]);
+    const afterFenceSegments = splitPullRequestBody(afterFenceBody, markdownReferenceDefinitions);
+    expect(afterFenceSegments[1]).toMatchObject({
+      kind: "markdown",
+      text: "[Repro]:\n```sh\nnpm test\n```",
+    });
+
+    const exampleWithFence =
+      "See [Example] below.\n\n![shot](https://e.org/s.png)\n\n[Example]:\n```js\nfoo()\n```\n";
+    expect(markdownParts(exampleWithFence)[0]).toMatchObject({
+      kind: "markdown",
+      text: "See [Example] below.\n",
+    });
+
+    const logsWithDetails =
+      "See [Logs] below.\n\n![shot](https://e.org/s.png)\n\n[Logs]:\n<details>\n<summary>Logs</summary>\n</details>\n";
+    expect(markdownParts(logsWithDetails)[0]).toMatchObject({
+      kind: "markdown",
+      text: "See [Logs] below.\n",
+    });
+
+    const shadowedByFence =
+      "![b][shot]\n\n[shot]:\n```\nhttps://x.org/c.png\n```\n\n[shot]: https://example.org/correct.png";
+    expect(markdownReferenceDefinitions(shadowedByFence)).toEqual([
+      "[shot]: https://example.org/correct.png",
+    ]);
+    expect(
+      markdownParts(shadowedByFence)
+        .filter((part) => part.kind === "image")
+        .map((part) => part.image.url),
+    ).toEqual(["https://example.org/correct.png"]);
+
+    expect(markdownReferenceDefinitions("[a]:\n---")).toEqual([]);
+    expect(markdownReferenceDefinitions("[a]:\n===")).toEqual([]);
+    expect(markdownReferenceDefinitions("[a]:\n***")).toEqual([]);
+    expect(markdownReferenceDefinitions("[a]:\n# heading")).toEqual([]);
+    expect(markdownReferenceDefinitions("[a]:\n- item")).toEqual([]);
+    expect(markdownReferenceDefinitions("[a]:\n1. item")).toEqual([]);
+    expect(markdownReferenceDefinitions("[a]:\n<!doctype html>")).toEqual([]);
+    expect(markdownReferenceDefinitions("[a]:\n~~~js\nfoo()\n~~~")).toEqual([]);
+    expect(markdownReferenceDefinitions("[a]:\n```a```")).toEqual(["[a]: ```a```"]);
+
+    const fullRefBeforeParen = `Compare ![before][shot](old) here.\n\n![after](https://example.org/after.png)\n\n[shot]:\n  ${privateAssetUrl}`;
+    const fullRefParts = markdownParts(fullRefBeforeParen);
+    expect(fullRefParts[0]).toMatchObject({
+      kind: "markdown",
+      text: `[shot]: ${privateAssetUrl}\n\nCompare ![before][shot](old) here.\n`,
+    });
+    expect(
+      fullRefParts.flatMap((part) =>
+        part.kind === "markdown"
+          ? extractInlineMarkdownImageUrls(part.text, { includeLinked: true })
+          : [],
+      ),
+    ).toEqual([privateAssetUrl]);
+
+    const quotedMultilineLabel =
+      "![before][my shot]\n\n[my\n> shot]: https://example.org/quoted.png\n\n[my shot]: https://example.org/correct.png";
+    expect(markdownReferenceDefinitions(quotedMultilineLabel)).toEqual([
+      "[my shot]: https://example.org/correct.png",
+    ]);
+    expect(
+      markdownParts(quotedMultilineLabel)
+        .filter((part) => part.kind === "image")
+        .map((part) => part.image.url),
+    ).toEqual(["https://example.org/correct.png"]);
+    expect(
+      markdownReferenceDefinitions("> [my\n> > shot]: https://example.org/quoted.png"),
+    ).toEqual([]);
+    expect(markdownReferenceDefinitions("> [my\n> shot]: https://example.org/quoted.png")).toEqual([
+      "[my shot]: https://example.org/quoted.png",
+    ]);
+    expect(
+      markdownReferenceDefinitions('> [a]: https://example.org/a.png\n> "t1\n> > t2"'),
+    ).toEqual(["[a]: https://example.org/a.png"]);
+    expect(markdownReferenceDefinitions('[a]: https://example.org/a.png\n"t1\n> t2"')).toEqual([
+      "[a]: https://example.org/a.png",
+    ]);
   });
 });
 
