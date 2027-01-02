@@ -34,7 +34,7 @@ import {
   withDiffStat,
 } from "./pullRequestList.logic";
 import { pullRequestSurfaceId } from "~/rightPanelStore";
-import { pullRequestGroups } from "./pullRequestListGroups.logic";
+import { isPullRequestListEntrySelected, pullRequestGroups } from "./pullRequestListGroups.logic";
 
 const VIEWERS = { "github.com": "Bilal" } as const;
 
@@ -734,6 +734,62 @@ describe("filter picker choices", () => {
     const authors = [{ actor: actor("rlefevre", "Ren\u00e9e"), count: 1, mergedCount: 0 }];
 
     expect(pullRequestAuthorChoices(authors, [], "Renee")).toEqual(authors);
+  });
+});
+
+describe("isPullRequestListEntrySelected", () => {
+  const row = entry({ number: 42, host: "github.com", repository: "pingdotgg/t3code" });
+
+  it("matches repository and host case-insensitively", () => {
+    expect(
+      isPullRequestListEntrySelected(
+        {
+          environmentId: row.environmentId,
+          repository: "PingDotGG/T3Code",
+          host: "GitHub.com",
+          number: 42,
+        },
+        row,
+      ),
+    ).toBe(true);
+  });
+
+  it("rejects null or mismatched selection fields", () => {
+    expect(isPullRequestListEntrySelected(null, row)).toBe(false);
+    expect(
+      isPullRequestListEntrySelected(
+        { environmentId: ENV_2, repository: row.repository, host: row.host, number: 42 },
+        row,
+      ),
+    ).toBe(false);
+    expect(
+      isPullRequestListEntrySelected(
+        { environmentId: row.environmentId, repository: "other/repo", host: row.host, number: 42 },
+        row,
+      ),
+    ).toBe(false);
+    expect(
+      isPullRequestListEntrySelected(
+        {
+          environmentId: row.environmentId,
+          repository: row.repository,
+          host: undefined,
+          number: 42,
+        },
+        row,
+      ),
+    ).toBe(false);
+    expect(
+      isPullRequestListEntrySelected(
+        {
+          environmentId: row.environmentId,
+          repository: row.repository,
+          host: row.host,
+          number: 43,
+        },
+        row,
+      ),
+    ).toBe(false);
   });
 });
 

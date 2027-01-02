@@ -25,6 +25,23 @@ import {
 export const pullRequestListEntryId = (target: Parameters<typeof pullRequestSurfaceId>[0]) =>
   pullRequestSurfaceId({ ...target, repository: target.repository.toLowerCase() });
 
+export function isPullRequestListEntrySelected(
+  selected: {
+    readonly environmentId: string | undefined;
+    readonly repository: string;
+    readonly host: string | undefined;
+    readonly number: number;
+  } | null,
+  entry: Pick<EnvironmentPullRequestEntry, "environmentId" | "repository" | "host" | "number">,
+): boolean {
+  return (
+    selected?.environmentId === entry.environmentId &&
+    selected.repository.toLowerCase() === entry.repository.toLowerCase() &&
+    selected.host?.toLowerCase() === entry.host.toLowerCase() &&
+    selected.number === entry.number
+  );
+}
+
 /** The held rows narrowed to what the reader asked for, in the groups the list shows. */
 export function pullRequestGroups({
   known,

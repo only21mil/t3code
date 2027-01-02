@@ -12,6 +12,7 @@ import {
   scorePullRequestMatch,
   type PullRequestGroup,
 } from "./pullRequestList.logic";
+import { isPullRequestListEntrySelected } from "./pullRequestListGroups.logic";
 import { PullRequestRow, type PullRequestRowTarget } from "./PullRequestRow";
 import {
   PullRequestSpeedModeProvider,
@@ -124,12 +125,7 @@ export function PullRequestListGroups({
                       query.length > 0 &&
                       scorePullRequestMatch(entry, query) <= MATCHED_ELSEWHERE_SCORE
                     }
-                    selected={
-                      selected?.environmentId === entry.environmentId &&
-                      selected.repository === entry.repository &&
-                      selected.host?.toLowerCase() === entry.host.toLowerCase() &&
-                      selected.number === entry.number
-                    }
+                    selected={isPullRequestListEntrySelected(selected, entry)}
                     onSelect={onSelect}
                     onIntent={onIntent}
                     hostActions={hostActionsOf(entry)}
