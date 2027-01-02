@@ -247,7 +247,13 @@ import {
   isUnreadSteer,
   isUndeliveredMailboxSteer,
 } from "./NotificationMailbox.ts";
-import { EventSinkV2, type ReactorEventStream, type RunFieldUpdates } from "./EventSink.ts";
+import {
+  EventSinkV2,
+  EventSinkWorkspaceChangedError,
+  type ExpectedThreadWorkspace,
+  type ReactorEventStream,
+  type RunFieldUpdates,
+} from "./EventSink.ts";
 import {
   decideGuestMessageSend,
   guestShareAfterCancelledSend,
@@ -532,6 +538,7 @@ export class OrchestratorWorkspaceChangedError extends Schema.TaggedError<Orches
 }
 
 const isOrchestratorDispatchError = Schema.is(OrchestratorDispatchError);
+const isEventSinkWorkspaceChangedError = Schema.is(EventSinkWorkspaceChangedError);
 
 /** The ceiling refusal under however many dispatch errors wrapped it on the way out. */
 function runtimePolicyCeilingCause(error: unknown) {
@@ -657,11 +664,7 @@ export type ThreadGroupSetCommand = Extract<
   /** Rejected when another thread is in `expectedGroup` as the change commits. */
   readonly onlyIfAlone?: true;
 };
-export interface ExpectedThreadWorkspace {
-  readonly projectId: ProjectId;
-  readonly worktreePath: string | null;
-  readonly workspaceRoot?: string;
-}
+export type { ExpectedThreadWorkspace };
 export type MessageDispatchCommand = Extract<
   OrchestrationV2Command,
   { readonly type: "message.dispatch" }
@@ -23260,15 +23263,22 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(command.type === "thread.group.set" && command.onlyIfAlone && command.expectedGroup
           ? { unlessGroupShared: command.expectedGroup.id }
           : {}),
+        ...(command.type === "message.dispatch" && command.expectedWorkspace !== undefined
+          ? { expectedWorkspace: command.expectedWorkspace }
+          : {}),
       })
       .pipe(
-        Effect.mapError(
-          (cause) =>
-            new OrchestratorDispatchError({
-              commandId: command.commandId,
-              commandType: command.type,
-              cause,
-            }),
+        Effect.mapError((cause) =>
+          command.type === "message.dispatch" && isEventSinkWorkspaceChangedError(cause.cause)
+            ? new OrchestratorWorkspaceChangedError({
+                commandId: command.commandId,
+                threadId: command.threadId,
+              })
+            : new OrchestratorDispatchError({
+                commandId: command.commandId,
+                commandType: command.type,
+                cause,
+              }),
         ),
       );
 

@@ -693,3 +693,144 @@ it.effect(
       }).pipe(Effect.scoped, Effect.provide(gatedLayer));
     }),
 );
+
+it.effect(
+  "rejects a gated root-bound dispatch without a receipt when project.update commits during planning",
+  () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse("2026-11-01T08:00:00.000Z"));
+      const rootARef = yield* Ref.make("");
+      const rootBRef = yield* Ref.make("");
+      const bChecked = yield* Deferred.make<void>();
+      const bRelease = yield* Deferred.make<void>();
+      const gateCwds = yield* Ref.make<ReadonlyArray<string | undefined>>([]);
+      const refusedCommandId = yield* Ref.make<CommandId | null>(null);
+
+      const gatedLayer = Layer.merge(
+        NodeServices.layer,
+        makeScheduledTaskServiceLayer({
+          decorateLaunch: (real) => ({
+            ...real,
+            isNonGitProject: () => Effect.succeed(false),
+          }),
+          processRunner: {
+            run: ({ cwd }) =>
+              Effect.gen(function* () {
+                yield* Ref.update(gateCwds, (all) => [...all, cwd]);
+                const rootA = yield* Ref.get(rootARef);
+                const rootB = yield* Ref.get(rootBRef);
+                if (cwd === rootA) return processRunOutput(0);
+                if (cwd === rootB) {
+                  yield* Deferred.succeed(bChecked, undefined);
+                  yield* Deferred.await(bRelease);
+                  return processRunOutput(1);
+                }
+                return processRunOutput(1);
+              }),
+          },
+        }),
+      );
+
+      yield* Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const projects = yield* ProjectService.ProjectService;
+        const eventSink = yield* EventSink.EventSinkV2;
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const sql = yield* SqlClient.SqlClient;
+        const service = yield* ScheduledTaskService.ScheduledTaskService;
+
+        const rootA = yield* fileSystem.realPath(
+          yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-gate-root-a-" }),
+        );
+        const rootB = yield* fileSystem.realPath(
+          yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-gate-root-b-" }),
+        );
+        yield* Ref.set(rootARef, rootA);
+        yield* Ref.set(rootBRef, rootB);
+
+        const projectId = ProjectId.make(input.projectId);
+        yield* projects.create({
+          commandId: CommandId.make("gate-root-project"),
+          projectId,
+          title: "Project",
+          workspaceRoot: rootA,
+        });
+        const threadId = ThreadId.make("thread-gate-root-move");
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make("gate-root-thread"),
+          threadId,
+          projectId,
+          title: "Gated root thread",
+          modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+        });
+
+        const { task } = yield* service.upsert(
+          yield* decodeInput({
+            ...input,
+            threadId,
+            gateScript: "test -f ready",
+            schedule: { type: "interval", everyMs: 60_000 },
+          }),
+        );
+
+        const moveInjected = yield* Deferred.make<void>();
+        // Commit workspaceRoot = B right after Orchestrator's preflight read and planning finish.
+        const realCommitCommand = eventSink.commitCommand;
+        const commitSpy = vi.spyOn(eventSink, "commitCommand").mockImplementation((commitInput) =>
+          Effect.gen(function* () {
+            if (
+              commitInput.commandType === "message.dispatch" &&
+              commitInput.expectedWorkspace !== undefined &&
+              (yield* Ref.get(refusedCommandId)) === null
+            ) {
+              yield* Ref.set(refusedCommandId, commitInput.commandId);
+              yield* projects
+                .update({
+                  commandId: CommandId.make("gate-root-project-update"),
+                  projectId,
+                  workspaceRoot: rootB,
+                })
+                .pipe(Effect.orDie);
+              yield* Deferred.succeed(moveInjected, undefined);
+            }
+            return yield* realCommitCommand(commitInput);
+          }),
+        );
+        yield* Effect.addFinalizer(() => Effect.sync(() => commitSpy.mockRestore()));
+
+        yield* TestClock.adjust("66 seconds");
+        yield* Deferred.await(moveInjected);
+        yield* TestClock.adjust("15 seconds");
+        yield* Deferred.await(bChecked);
+
+        const rejectedId = yield* Ref.get(refusedCommandId);
+        expect(rejectedId).not.toBeNull();
+        const receipts = yield* sql`
+          SELECT command_id FROM orchestration_command_receipts WHERE command_id = ${rejectedId}
+        `;
+        expect(receipts).toHaveLength(0);
+
+        const beforeBFinish = (yield* service.list()).tasks[0];
+        expect(beforeBFinish?.nextRunAt).toBe(task.nextRunAt);
+        expect(beforeBFinish?.lastRunStatus).toBe(task.lastRunStatus);
+        expect(beforeBFinish?.runCount).toBe(0);
+
+        yield* Deferred.succeed(bRelease, undefined);
+        yield* service.subscribeList().pipe(
+          Stream.filter(({ tasks }) => tasks[0]?.nextRunAt !== task.nextRunAt),
+          Stream.runHead,
+        );
+        expect(yield* Ref.get(gateCwds)).toEqual([rootA, rootB]);
+        const records = yield* orchestrator.getThreadRecords(threadId, ["messages", "runs"]);
+        expect(records.messages).toHaveLength(0);
+        expect(records.runs).toHaveLength(0);
+      }).pipe(Effect.scoped, Effect.provide(gatedLayer));
+    }),
+);

@@ -65,6 +65,24 @@ import * as ProjectStore from "./ProjectStore.ts";
 import { makeStreamingTextLinker } from "./streamingText.ts";
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
 
+export interface ExpectedThreadWorkspace {
+  readonly projectId: ProjectId;
+  readonly worktreePath: string | null;
+  readonly workspaceRoot?: string;
+}
+
+export class EventSinkWorkspaceChangedError extends Schema.TaggedError<EventSinkWorkspaceChangedError>()(
+  "EventSinkWorkspaceChangedError",
+  {
+    commandId: CommandId,
+    threadId: ThreadId,
+  },
+) {
+  override get message(): string {
+    return `Thread ${this.threadId} changed workspace before command ${this.commandId} could commit.`;
+  }
+}
+
 export class EventSinkWriteError extends Schema.TaggedError<EventSinkWriteError>()(
   "EventSinkWriteError",
   {
@@ -276,6 +294,8 @@ export interface EventSinkV2Shape {
     readonly runFieldUpdates?: RunFieldUpdates;
     /** Reject the command if a thread other than threadId is in this group at commit time. */
     readonly unlessGroupShared?: string;
+    /** Reject without writing a receipt if the thread or project root changed before commit. */
+    readonly expectedWorkspace?: ExpectedThreadWorkspace;
   }) => Effect.Effect<
     {
       readonly receipt: CommandReceiptStore.CommandReceiptV2;
@@ -1836,6 +1856,7 @@ const layerBase: Layer.Layer<
         input.updateDelegatedCompletionOnlyRunId === undefined &&
         input.runFieldUpdates === undefined &&
         input.unlessGroupShared === undefined &&
+        input.expectedWorkspace === undefined &&
         input.cancelUnsettledEffects === undefined &&
         (yield* CurrentProviderBatch) === undefined &&
         Option.isNone(yield* Effect.serviceOption(sql.transactionService))
@@ -1898,6 +1919,51 @@ const layerBase: Layer.Layer<
       const result = yield* commitThenPublish(
         [input.threadId, ...projectedThreadIds(input.events)],
         Effect.gen(function* () {
+          if (input.expectedWorkspace !== undefined) {
+            if (
+              Option.isSome(yield* commandReceipts.getByCommandId(input.commandId)) ||
+              Option.isSome(yield* commandReceipts.getProjectByCommandId(input.commandId))
+            ) {
+              const existing = yield* existingCommandResult(input.commandId);
+              return { ...existing, committed: false as const, cancelledEffectIds: [] };
+            }
+            const expected = input.expectedWorkspace;
+            const [thread] = yield* sql<{
+              readonly project_id: string;
+              readonly worktree_path: string | null;
+            }>`
+              SELECT project_id,
+                     CASE WHEN json_valid(payload_json)
+                       THEN json_extract(payload_json, '$.worktreePath') END AS worktree_path
+              FROM orchestration_v2_projection_threads
+              WHERE thread_id = ${input.threadId} AND deleted_at IS NULL
+              LIMIT 1
+            `;
+            if (
+              thread === undefined ||
+              thread.project_id !== expected.projectId ||
+              (thread.worktree_path ?? null) !== expected.worktreePath
+            ) {
+              return yield* new EventSinkWorkspaceChangedError({
+                commandId: input.commandId,
+                threadId: input.threadId,
+              });
+            }
+            if (expected.workspaceRoot !== undefined) {
+              const [project] = yield* sql<{ readonly workspace_root: string }>`
+                SELECT workspace_root
+                FROM projection_projects
+                WHERE project_id = ${expected.projectId} AND deleted_at IS NULL
+                LIMIT 1
+              `;
+              if (project === undefined || project.workspace_root !== expected.workspaceRoot) {
+                return yield* new EventSinkWorkspaceChangedError({
+                  commandId: input.commandId,
+                  threadId: input.threadId,
+                });
+              }
+            }
+          }
           const reserved = yield* commandReceipts.insertIfAbsent({
             commandId: input.commandId,
             threadId: input.threadId,
