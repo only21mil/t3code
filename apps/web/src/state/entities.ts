@@ -14,6 +14,7 @@ import type {
   ThreadStructureVisibleTurnItem,
 } from "@t3tools/client-runtime/state/shell";
 import {
+  createRemoteDescendantSubagentsAtom,
   EMPTY_THREAD_HISTORY_META,
   type EnvironmentThreadStatus,
   type ThreadHistoryMeta,
@@ -50,6 +51,7 @@ import { translatableError } from "@t3tools/client-runtime/errors";
 import {
   hasAnyThreadSubagents,
   hasSettledDelegatedChild,
+  type RemoteDescendantShellsMap,
 } from "@t3tools/client-runtime/state/thread-subagents";
 import { quietThreadShellList } from "@t3tools/client-runtime/state/threads";
 
@@ -735,6 +737,18 @@ export function useThreadRelationshipShells(
 
 const EMPTY_SUBAGENT_SHELLS: ReadonlyArray<OrchestrationV2ThreadShell> = [];
 const EMPTY_SUBAGENT_SHELLS_ATOM = Atom.make(EMPTY_SUBAGENT_SHELLS);
+
+const remoteDescendantSubagentsAtom = createRemoteDescendantSubagentsAtom({
+  subagentsSourceAtom: environmentThreadDetails.subagentsSourceAtom,
+  connectionPhaseAtom: environmentPresentations.connectionPhaseAtom,
+  descendantSubagentsAtom: environmentThreadShells.descendantSubagentsAtom,
+});
+
+export function useRemoteDescendantSubagents(
+  ref: ScopedThreadRef | null,
+): RemoteDescendantShellsMap {
+  return useAtomValue(remoteDescendantSubagentsAtom(ref));
+}
 
 export function useDescendantSubagentShells(
   ref: ScopedThreadRef | null,

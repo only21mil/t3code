@@ -13,6 +13,7 @@ import {
   sharedCaptainModel,
   type CaptainRequest,
 } from "@t3tools/client-runtime/state/captain";
+import { threadKey } from "@t3tools/client-runtime/state/entities";
 import { scopeThreadShell, type EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import type { SubagentWorkflowGroup } from "@t3tools/client-runtime/state/subagentRuntime";
 import {
@@ -52,6 +53,7 @@ import {
   environmentProjects,
   environmentThreadDetails,
   environmentThreadShells,
+  remoteDescendantSubagentsAtom,
   threadFamilies,
 } from "../../state/threads.ts";
 import { Icon } from "../../ui/Icon.tsx";
@@ -382,7 +384,7 @@ function AgentRowBody(props: {
     tree.canMoveThreads && captainRef !== null ? captainRowRemoval(row, captainRef) : null;
   const request = tree.requestByThread.get(captainRowThreadKey(row, environmentId) ?? "");
   const pr =
-    tree.parentShell?.captain && row.childShell !== null
+    tree.parentShell?.captain && row.childThreadId !== null && row.childShell !== null
       ? threadPrBadge({ environmentId, pullRequests: row.childShell.pullRequests ?? [] })
       : null;
   const own = resolveSubagentRowPresentation(displaySubagent, target !== null, m);
@@ -419,7 +421,7 @@ function AgentRowBody(props: {
               completedAt: row.completedAt === null ? null : DateTime.formatIso(row.completedAt),
             }}
           />
-          {presentation.runsOn === null ? null : (
+          {presentation.runsOn === null || row.depth > 0 ? null : (
             <>
               <MetaSeparator />
               <MetaText shrink>{m(msg`on ${{ label: presentation.runsOn }}`)}</MetaText>
@@ -431,8 +433,11 @@ function AgentRowBody(props: {
             subagent={displaySubagent}
             hoisted={{
               providerLookup: tree.providerLookup,
-              parentShell: tree.shellsById.get(row.parentThreadId) ?? tree.parentShell,
-              childShell: row.childShell,
+              parentShell:
+                row.subagent?.remoteChild !== undefined
+                  ? null
+                  : (tree.shellsById.get(row.parentThreadId) ?? tree.parentShell),
+              childShell: row.subagent?.remoteChild !== undefined ? null : row.childShell,
               projectsById: tree.projectsById,
               modelNamedOnce: tree.modelNamedOnce,
             }}
@@ -489,7 +494,7 @@ function AgentRowBody(props: {
                 onPress: () => void moveThreadToCaptain(removable, { from: captainRef! }),
               },
             ]),
-        ...(childShell === null || row.subtreeActive
+        ...(childShell === null || row.childThreadId === null || row.subtreeActive
           ? []
           : [
               {
@@ -532,6 +537,8 @@ export function ThreadAgentsScreen(props?: { readonly inspector?: ThreadAgentsIn
 
   const subagentsSource = useAtomValue(environmentThreadDetails.subagentsSourceAtom(threadRef));
   const descendantShells = useAtomValue(environmentThreadShells.descendantSubagentsAtom(threadRef));
+  const remoteDescendantShells = useAtomValue(remoteDescendantSubagentsAtom(threadRef));
+  const hiddenKeys = useAtomValue(environmentThreadShells.hiddenThreadKeysAtom);
   const parent = useAtomValue(environmentThreadShells.quietThreadShellAtom(threadRef));
   const parentShell = parent?.source ?? null;
   const isCaptain = parent?.captain != null;
@@ -563,10 +570,21 @@ export function ThreadAgentsScreen(props?: { readonly inspector?: ThreadAgentsIn
         currentThreadId: threadRef.threadId,
         projection: subagentsSource,
         shells: descendantShells,
+        remoteDescendantShells,
+        isRemoteThreadHidden: (targetEnvironmentId, targetId) =>
+          hiddenKeys.has(threadKey({ environmentId: targetEnvironmentId, threadId: targetId })),
         excludedChildIds,
         resolve: m,
       }),
-    [descendantShells, excludedChildIds, m, subagentsSource, threadRef.threadId],
+    [
+      descendantShells,
+      excludedChildIds,
+      hiddenKeys,
+      m,
+      remoteDescendantShells,
+      subagentsSource,
+      threadRef.threadId,
+    ],
   );
   const requests = useAtomValue(
     isCaptain ? captainRequestsAtom(threadRef) : NO_CAPTAIN_REQUESTS_ATOM,

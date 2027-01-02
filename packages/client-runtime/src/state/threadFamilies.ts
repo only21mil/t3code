@@ -17,6 +17,7 @@ import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 
+import type { EnvironmentConnectionPhase } from "../connection/presentation.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import type * as EnvironmentRegistry from "../connection/registry.ts";
 import { EnvironmentRpcUnavailableError, request } from "../rpc/client.ts";
@@ -24,7 +25,12 @@ import { arrayElementsEqual, parseThreadKey, threadKey } from "./entities.ts";
 import { createEnvironmentQueryAtomFamily, selectEnvironmentQueryData } from "./runtime.ts";
 import type { EnvironmentShellState } from "./shell.ts";
 import { getShellArrayReplacementIndex, replaceShellArrayAt } from "./shellReducer.ts";
-import { deriveThreadSubagentsOverview } from "./threadSubagents.ts";
+import {
+  collectRemoteChildRefs,
+  deriveThreadSubagentsOverview,
+  remoteSubagentKey,
+  type RemoteDescendantShellsMap,
+} from "./threadSubagents.ts";
 
 const EMPTY_FAMILY: OrchestrationV2ThreadFamily = { snapshotSequence: 0, threads: [] };
 const EMPTY_READS: ReadonlyArray<OrchestrationV2ThreadFamily> = [];
@@ -78,6 +84,60 @@ export function createThreadActiveAgentCountAtom(input: {
   });
   const none = Atom.make(0);
   return (ref: ScopedThreadRef | null) => (ref === null ? none : family(threadKey(ref)));
+}
+
+const EMPTY_REMOTE_DESCENDANT_SHELLS: RemoteDescendantShellsMap = new Map();
+
+function sameRemoteDescendantShells(
+  previous: RemoteDescendantShellsMap,
+  next: RemoteDescendantShellsMap,
+): boolean {
+  if (previous.size !== next.size) return false;
+  for (const [key, shells] of next) {
+    const prevShells = previous.get(key);
+    if (prevShells === undefined || !arrayElementsEqual(prevShells, shells)) return false;
+  }
+  return true;
+}
+
+/**
+ * Descendant subagent shells synced on connected linked environments for a thread's remote
+ * claimed leads / remote subagents, keyed by `environmentId:threadId`. Skips all remote
+ * subscriptions for threads without remote children or disconnected environments.
+ */
+export function createRemoteDescendantSubagentsAtom(input: {
+  readonly subagentsSourceAtom: (
+    ref: ScopedThreadRef,
+  ) => Atom.Atom<Parameters<typeof collectRemoteChildRefs>[0]>;
+  readonly connectionPhaseAtom: (
+    environmentId: EnvironmentId,
+  ) => Atom.Atom<EnvironmentConnectionPhase | undefined>;
+  readonly descendantSubagentsAtom: (
+    ref: ScopedThreadRef,
+  ) => Atom.Atom<ReadonlyArray<OrchestrationV2ThreadShell>>;
+}) {
+  const family = Atom.family((key: string) => {
+    const ref = parseThreadKey(key);
+    return Atom.make((get): RemoteDescendantShellsMap => {
+      const refs = collectRemoteChildRefs(get(input.subagentsSourceAtom(ref)));
+      if (refs.length === 0) return EMPTY_REMOTE_DESCENDANT_SHELLS;
+      let next: Map<string, ReadonlyArray<OrchestrationV2ThreadShell>> | undefined;
+      for (const remoteRef of refs) {
+        if (get(input.connectionPhaseAtom(remoteRef.environmentId)) !== "connected") continue;
+        const shells = get(input.descendantSubagentsAtom(remoteRef));
+        if (shells.length === 0) continue;
+        next ??= new Map();
+        next.set(remoteSubagentKey(remoteRef), shells);
+      }
+      return next ?? EMPTY_REMOTE_DESCENDANT_SHELLS;
+    }).pipe(
+      Atom.withEquality(sameRemoteDescendantShells),
+      Atom.setIdleTTL(0),
+      Atom.withLabel(`environment-remote-descendant-subagents:${key}`),
+    );
+  });
+  const empty = Atom.make(EMPTY_REMOTE_DESCENDANT_SHELLS);
+  return (ref: ScopedThreadRef | null) => (ref === null ? empty : family(threadKey(ref)));
 }
 
 /**

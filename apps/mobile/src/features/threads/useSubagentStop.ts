@@ -40,10 +40,11 @@ export function useSubagentStop(props: {
           childShell: props.childShell ?? null,
           active: props.active ?? false,
         });
+  const targetEnvironmentId = target?.environmentId ?? props.environmentId;
   const canStopWorkflow = useAtomValue(
-    orchestrationEnvironment.stopWorkflow.permissionAtom(props.environmentId),
+    orchestrationEnvironment.stopWorkflow.permissionAtom(targetEnvironmentId),
   );
-  const canInterrupt = useEnvironmentScope(props.environmentId, AuthOrchestrationOperateScope);
+  const canInterrupt = useEnvironmentScope(targetEnvironmentId, AuthOrchestrationOperateScope);
   const stopWorkflow = useAtomCommand(orchestrationEnvironment.stopWorkflow);
   const interruptTurn = useAtomCommand(threadEnvironment.interruptTurn);
   const [phase, setPhase] = useState<"idle" | "confirming" | "stopping">("idle");
@@ -62,8 +63,8 @@ export function useSubagentStop(props: {
     setPhase("stopping");
     const result = await (
       target.kind === "workflow"
-        ? stopWorkflow({ environmentId: props.environmentId, input: target.input })
-        : interruptTurn({ environmentId: props.environmentId, input: target.input })
+        ? stopWorkflow({ environmentId: targetEnvironmentId, input: target.input })
+        : interruptTurn({ environmentId: targetEnvironmentId, input: target.input })
     ).finally(() => setPhase("idle"));
     if (result._tag === "Failure") {
       Dialog.alert(workflow ? gt`Could not stop workflow` : gt`Could not stop agent`);

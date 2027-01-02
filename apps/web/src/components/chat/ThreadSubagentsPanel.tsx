@@ -62,6 +62,7 @@ import {
   useProjects,
   useQuietThreadProjection,
   useQuietThreadShell,
+  useRemoteDescendantSubagents,
   useReopenedRemoteTasks,
 } from "~/state/entities";
 import {
@@ -367,6 +368,10 @@ function RemoteSubagentRow(props: {
   const childRef = scopeThreadRef(remoteChild.environmentId, remoteChild.threadId);
   const childShell = useQuietThreadShell(childRef);
   const connected = useEnvironmentConnected(remoteChild.environmentId);
+  const canOperateRemote = useEnvironmentScope(
+    connected && row.stopTarget !== null ? remoteChild.environmentId : null,
+    AuthOrchestrationOperateScope,
+  );
   const titles = useEnvironmentQuery(
     connected && childShell === null
       ? orchestrationEnvironment.threadTitles({
@@ -386,6 +391,13 @@ function RemoteSubagentRow(props: {
     .get(remoteChild.environmentId)
     ?.find((entry) => entry.instanceId === subagent.providerInstanceId);
   const preview = formatCompactPreview(subagentDetailPreview(subagent));
+  const stopTarget = connected && canOperateRemote ? row.stopTarget : null;
+  const stopKey =
+    stopTarget === null
+      ? row.key
+      : `${stopTarget.environmentId ?? ctx.threadRef.environmentId}:${
+          "subagentId" in stopTarget.input ? stopTarget.input.subagentId : stopTarget.input.threadId
+        }`;
 
   return (
     <div role="listitem">
@@ -403,11 +415,21 @@ function RemoteSubagentRow(props: {
         }
         title={title}
         titleBadge={
-          <span className="shrink-0 text-2xs text-muted-foreground">
-            <T>
-              on <Var>{remoteChild.label}</Var>
-            </T>
-          </span>
+          <>
+            {row.depth === 0 ? (
+              <span className="shrink-0 text-2xs text-muted-foreground">
+                <T>
+                  on <Var>{remoteChild.label}</Var>
+                </T>
+              </span>
+            ) : null}
+            {row.childCount > 0 ? (
+              <span className="inline-flex shrink-0 items-center gap-0.5 text-2xs text-muted-foreground">
+                <GitForkIcon aria-hidden className="size-3" />
+                <span className="tabular-nums">{row.childCount}</span>
+              </span>
+            ) : null}
+          </>
         }
         trailing={
           <SubagentRowTrailing
@@ -441,6 +463,22 @@ function RemoteSubagentRow(props: {
                 : gt`Open on ${{ label: remoteChild.label }}`}
             </span>
           </TooltipPopup>
+        }
+        actions={
+          stopTarget !== null ? (
+            <RowActionButton
+              label={gt`Stop subagent ${{ threadTitle: title }}`}
+              tooltip={<T>Stop subagent</T>}
+              disabled={ctx.stoppingId !== null}
+              onClick={() => ctx.stopTarget(stopKey, stopTarget)}
+            >
+              {ctx.stoppingId === stopKey ? (
+                <Spinner size="xs" />
+              ) : (
+                <SquareIcon aria-hidden className="size-3 fill-current text-destructive" />
+              )}
+            </RowActionButton>
+          ) : null
         }
       />
     </div>
@@ -868,6 +906,7 @@ export function ThreadSubagentsPanel({ threadRef }: { readonly threadRef: Scoped
   const projection = useQuietThreadProjection(threadRef)?.projection ?? null;
   const currentShell = useQuietThreadShell(threadRef);
   const descendantShells = useDescendantSubagentShells(threadRef);
+  const remoteDescendantShells = useRemoteDescendantSubagents(threadRef);
   const providersByEnvironment = useEnvironmentProvidersIgnoringCheckedAt();
   const hiddenKeys = useHiddenThreadKeys();
   const allProjects = useProjects();
@@ -896,8 +935,11 @@ export function ThreadSubagentsPanel({ threadRef }: { readonly threadRef: Scoped
     currentThreadId: threadId,
     projection,
     shells: descendantShells,
+    remoteDescendantShells,
     reopenedRemoteTaskIds: reopenedRemoteTasks,
     isThreadHidden: (targetId) => hiddenKeys.has(threadKey({ environmentId, threadId: targetId })),
+    isRemoteThreadHidden: (targetEnvironmentId, targetId) =>
+      hiddenKeys.has(threadKey({ environmentId: targetEnvironmentId, threadId: targetId })),
     excludedChildIds: useAtomValue(environmentThreadShells.excludedSubagentIdsAtom(threadRef)),
     resolve: m,
   });
@@ -932,10 +974,11 @@ export function ThreadSubagentsPanel({ threadRef }: { readonly threadRef: Scoped
   const stopTarget = async (stopKey: string, target: PanelSubagentStopTarget) => {
     if (stoppingId !== null) return;
     setStoppingId(stopKey);
+    const targetEnvironmentId = target.environmentId ?? environmentId;
     const result =
       target.kind === "workflow"
-        ? await stopWorkflowCommand({ environmentId, input: target.input })
-        : await interruptTurn({ environmentId, input: target.input });
+        ? await stopWorkflowCommand({ environmentId: targetEnvironmentId, input: target.input })
+        : await interruptTurn({ environmentId: targetEnvironmentId, input: target.input });
     setStoppingId(null);
     if (result._tag === "Failure") {
       toastManager.add({
