@@ -2254,15 +2254,17 @@ export function ThreadsSettingsPanel() {
                 );
               }}
               normalizeDraft={(previous, next) => {
-                const connectedIds = connectedEnvironments.map(
-                  (environment) => environment.environmentId,
-                );
                 const draftIds = addProjectDraftTargets.current;
-                addProjectDraftTargets.current =
+                const draftEnvironments =
                   draftIds === null
-                    ? new Set(connectedIds)
-                    : new Set(connectedIds.filter((id) => draftIds.has(id)));
-                return resolveScopedPastedPath(previous, next, connectedEnvironments);
+                    ? connectedEnvironments
+                    : connectedEnvironments.filter((environment) =>
+                        draftIds.has(environment.environmentId),
+                      );
+                addProjectDraftTargets.current = new Set(
+                  draftEnvironments.map((environment) => environment.environmentId),
+                );
+                return resolveScopedPastedPath(previous, next, draftEnvironments);
               }}
               placeholder={mixedAddProjectBaseDirectory ? gt`Mixed` : gt`Default`}
               spellCheck={false}

@@ -52,13 +52,15 @@ describe("settings draft commits", () => {
             });
           }}
           normalizeDraft={(previous, next) => {
-            const connectedIds = props.connected.map((environment) => environment.environmentId);
             const draftIds = draftTargets.current;
-            draftTargets.current =
+            const draftEnvironments =
               draftIds === null
-                ? new Set(connectedIds)
-                : new Set(connectedIds.filter((id) => draftIds.has(id)));
-            return resolveScopedPastedPath(previous, next, props.connected);
+                ? props.connected
+                : props.connected.filter((environment) => draftIds.has(environment.environmentId));
+            draftTargets.current = new Set(
+              draftEnvironments.map((environment) => environment.environmentId),
+            );
+            return resolveScopedPastedPath(previous, next, draftEnvironments);
           }}
         />
       );
@@ -67,12 +69,13 @@ describe("settings draft commits", () => {
     await using screen = await render(<Field connected={[linux]} />);
     const input = screen.getByRole("textbox");
     await input.click();
-    await userEvent.fill(input, "~/work\\[archive]");
-    await expect.element(input).toHaveValue("~/work[archive]");
+    await userEvent.fill(input, "~/work/");
 
     await screen.rerender(<Field connected={[linux, windows]} />);
+    await userEvent.fill(input, "~/work/My\\ Repo");
+    await expect.element(input).toHaveValue("~/work/My Repo");
     await userEvent.tab();
 
-    expect(commits).toEqual([{ value: "~/work[archive]", environmentIds: ["linux"] }]);
+    expect(commits).toEqual([{ value: "~/work/My Repo", environmentIds: ["linux"] }]);
   });
 });

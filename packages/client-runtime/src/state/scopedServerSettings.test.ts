@@ -677,4 +677,20 @@ describe("resolveScopedPastedPath", () => {
     );
     expect(resolveScopedPastedPath("~/", "~/work\\[archive]", [])).toBe("~/work\\[archive]");
   });
+
+  it("preserves backslashes in full paths unless every target host is POSIX", () => {
+    const path = "~/work\\[archive]";
+    expect(resolveScopedPastedPath("", path, [host("linux")])).toBe("~/work[archive]");
+    expect(resolveScopedPastedPath("", path, [host("linux"), host("darwin")])).toBe(
+      "~/work[archive]",
+    );
+    expect(resolveScopedPastedPath("", path, [host("windows")])).toBe(path);
+    expect(resolveScopedPastedPath("", path, [host("linux"), host("windows")])).toBe(path);
+    expect(resolveScopedPastedPath("", path, [host("linux"), host(null)])).toBe(path);
+    expect(resolveScopedPastedPath("", path, [])).toBe(path);
+    expect(resolveScopedPastedPath("", "/tmp/My\\ Repo", [host("windows")])).toBe("/tmp/My\\ Repo");
+    expect(resolveScopedPastedPath("", "/tmp/My\\ Repo", [host("linux"), host("windows")])).toBe(
+      "/tmp/My\\ Repo",
+    );
+  });
 });

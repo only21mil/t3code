@@ -112,18 +112,20 @@ export function WorktreesDirectoryRow() {
           }}
           onChange={(event) => {
             edited.current = true;
-            const connectedIds = connectedEnvironments.map(
-              (environment) => environment.environmentId,
-            );
             const draftIds = draftEnvironmentIds.current;
-            draftEnvironmentIds.current =
+            const draftEnvironments =
               draftIds === null
-                ? new Set(connectedIds)
-                : new Set(connectedIds.filter((id) => draftIds.has(id)));
+                ? connectedEnvironments
+                : connectedEnvironments.filter((environment) =>
+                    draftIds.has(environment.environmentId),
+                  );
+            draftEnvironmentIds.current = new Set(
+              draftEnvironments.map((environment) => environment.environmentId),
+            );
             draft.current = resolveScopedPastedPath(
               draft.current,
               event.target.value,
-              connectedEnvironments,
+              draftEnvironments,
             );
             event.target.value = draft.current;
           }}

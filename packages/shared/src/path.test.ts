@@ -68,6 +68,17 @@ describe("resolvePastedPath", () => {
     expect(resolvePastedPath("~/", path)).toBe(path);
   });
 
+  it("preserves backslashes in full paths on Windows or unknown hosts", () => {
+    const path = "~/work\\[archive]";
+    expect(resolvePastedPath("", path, "linux")).toBe("~/work[archive]");
+    expect(resolvePastedPath("", path, "darwin")).toBe("~/work[archive]");
+    expect(resolvePastedPath("", path, "windows")).toBe(path);
+    expect(resolvePastedPath("", path, "unknown")).toBe(path);
+    expect(resolvePastedPath("", path)).toBe(path);
+    expect(resolvePastedPath("", "/tmp/My\\ Repo", "windows")).toBe("/tmp/My\\ Repo");
+    expect(resolvePastedPath("", "/tmp/My\\ Repo", "unknown")).toBe("/tmp/My\\ Repo");
+  });
+
   it.each([
     ["typing a separator", "/Users/me", "/Users/me/"],
     ["deleting", "/Users/me/", "/Users/me"],

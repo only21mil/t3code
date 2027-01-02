@@ -22,11 +22,13 @@ export function resolveScopedPastedPath(
     } | null;
   }[],
 ): string {
-  const allPosix = environments.every(({ serverConfig }) => {
-    const os = serverConfig?.environment.platform.os;
-    return os === "linux" || os === "darwin";
-  });
-  const os = allPosix ? environments[0]?.serverConfig?.environment.platform.os : undefined;
+  const allPosix =
+    environments.length > 0 &&
+    environments.every(({ serverConfig }) => {
+      const os = serverConfig?.environment.platform.os;
+      return os === "linux" || os === "darwin";
+    });
+  const os = allPosix ? environments[0]?.serverConfig?.environment.platform.os : "unknown";
   return resolvePastedPath(previous, next, os);
 }
 
