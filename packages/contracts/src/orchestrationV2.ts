@@ -653,6 +653,8 @@ export const OrchestrationV2LinkedThreadClaim = Schema.Struct({
   label: Schema.String,
   title: TrimmedNonEmptyString,
   modelSelection: ModelSelection,
+  /** Whether the thread was pinned there when taken over. Absent from older servers. */
+  pinned: Schema.optional(Schema.Boolean),
 });
 export type OrchestrationV2LinkedThreadClaim = typeof OrchestrationV2LinkedThreadClaim.Type;
 

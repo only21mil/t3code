@@ -5,6 +5,7 @@ import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  captainLinkedPinnedKeys,
   captainRemoteThreadRefs,
   captainRowLeadKind,
   createCaptainRemotePinnedKeysAtom,
@@ -242,6 +243,70 @@ describe("captainRowLeadKind", () => {
     expect(registry.get(atom)).toBe(first);
     registry.set(pinnedShell, { pinnedAt: null } as EnvironmentThreadShell);
     expect(registry.get(atom).size).toBe(0);
+    registry.dispose();
+  });
+
+  it("falls back to captain link claim pin state when a remote shell is absent, while live shells win", () => {
+    const claimedPinnedRef = { environmentId: remoteEnvId, threadId: ThreadId.make("r-claim-pin") };
+    const claimedUnpinnedRef = {
+      environmentId: remoteEnvId,
+      threadId: ThreadId.make("r-claim-unpin"),
+    };
+    const claimedPinnedShell = Atom.make<EnvironmentThreadShell | null>(null);
+    const claimedUnpinnedShell = Atom.make<EnvironmentThreadShell | null>(null);
+    const remotePinnedKeysAtom = createCaptainRemotePinnedKeysAtom((ref) =>
+      ref.threadId === claimedPinnedRef.threadId ? claimedPinnedShell : claimedUnpinnedShell,
+    );
+    const claimedPinnedRow = row("r-claim-pin", 0, "completed", {
+      childShell: null,
+      childThreadId: null,
+      subagent: remoteSubagent("r-claim-pin", "claim-pinned"),
+    });
+    const claimedUnpinnedRow = row("r-claim-unpin", 0, "completed", {
+      childShell: null,
+      childThreadId: null,
+      subagent: remoteSubagent("r-claim-unpin", "claim-unpinned"),
+    });
+    const fallback = captainLinkedPinnedKeys([
+      { ...claimedPinnedRef, pinned: true },
+      { ...claimedUnpinnedRef, pinned: false },
+    ]);
+    expect([...fallback]).toEqual([threadKey(claimedPinnedRef)]);
+
+    const registry = AtomRegistry.make();
+    const atom = remotePinnedKeysAtom(
+      captainRemoteThreadRefs([claimedPinnedRow, claimedUnpinnedRow]),
+      fallback,
+    );
+    const absentKeys = registry.get(atom);
+    expect([...absentKeys]).toEqual([threadKey(claimedPinnedRef)]);
+    expect(captainRowLeadKind(claimedPinnedRow, absentKeys)).toBe("pinned");
+    expect(captainRowLeadKind(claimedUnpinnedRow, absentKeys)).toBe("takenOver");
+
+    // Eight newer unpinned threads in Done must not push the pinned linked thread out of preview.
+    const newerDone = Array.from({ length: 8 }, (_, index) =>
+      row(`done-${index}`, 0, "completed", { childShell: shellMeta({}) }),
+    );
+    const grouped = groupCaptainThreads(
+      [...newerDone, claimedPinnedRow],
+      [],
+      environmentId,
+      absentKeys,
+    );
+    expect(grouped.get("done")!.slice(0, 8)[0]?.key).toBe("r-claim-pin");
+    expect(
+      orderCaptainRows([...newerDone, claimedPinnedRow], [], environmentId, absentKeys)[0]?.key,
+    ).toBe("r-claim-pin");
+
+    // A live direct shell always overrides the claim snapshot.
+    registry.set(claimedPinnedShell, { pinnedAt: null } as EnvironmentThreadShell);
+    registry.set(claimedUnpinnedShell, {
+      pinnedAt: "2026-06-01T12:00:00.000Z",
+    } as EnvironmentThreadShell);
+    const liveKeys = registry.get(atom);
+    expect([...liveKeys]).toEqual([threadKey(claimedUnpinnedRef)]);
+    expect(captainRowLeadKind(claimedPinnedRow, liveKeys)).toBe("takenOver");
+    expect(captainRowLeadKind(claimedUnpinnedRow, liveKeys)).toBe("pinned");
     registry.dispose();
   });
 });
