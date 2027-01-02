@@ -31,6 +31,21 @@ describe("normalizeGitRemoteUrl", () => {
     expect(normalizeGitRemoteUrl("ssh://git@github.com/T3Tools%2FT3Code.git")).toBe(
       "github.com/t3tools/t3code",
     );
+    for (const scheme of ["git+ssh", "ssh+git"]) {
+      expect(normalizeGitRemoteUrl(`${scheme}://git@github.com/T3Tools/T3Code.git`)).toBe(
+        "github.com/t3tools/t3code",
+      );
+      expect(normalizeGitRemoteUrl(`${scheme}://git@github.com/T3Tools%2FT3Code.git`)).toBe(
+        "github.com/t3tools/t3code",
+      );
+      expect(normalizeGitRemoteUrl(`${scheme}://git@code.example.test/team/spec#2026.git`)).toBe(
+        "code.example.test/team/spec%232026",
+      );
+      expect(parseGitRemoteRepository(`${scheme}://git@github.com/T3Tools/T3Code.git`)).toEqual({
+        host: "github.com",
+        path: "t3tools/t3code",
+      });
+    }
     expect(normalizeGitRemoteUrl("https://github.com/T3Tools/T3Code.git?view=compact")).toBe(
       "github.com/t3tools/t3code",
     );
@@ -114,7 +129,16 @@ describe("normalizeGitRemoteUrl", () => {
       "https://git.example.com/repo.git",
     );
     expect(normalizeGitRemoteUrl("git+ssh://git@git.example.com/srv/app/.git")).toBe(
-      "git+ssh://git.example.com/srv/app",
+      "git.example.com/srv/app",
+    );
+    expect(normalizeGitRemoteUrl("ftp://git@git.example.com/srv/app/.git")).toBe(
+      "ftp://git.example.com/srv/app",
+    );
+    expect(normalizeGitRemoteUrl("git+ssh://git:s3cr3ttok@git.example.com:2222/repo.git")).toBe(
+      "git+ssh://git@git.example.com:2222/repo",
+    );
+    expect(normalizeGitRemoteUrl("ssh+git://git:s3cr3ttok@git.example.com:2222/repo.git")).toBe(
+      "ssh+git://git@git.example.com:2222/repo",
     );
     expect(normalizeGitRemoteUrl("https://git.example.com/repo@v2.git")).toBe(
       "https://git.example.com/repo@v2",
