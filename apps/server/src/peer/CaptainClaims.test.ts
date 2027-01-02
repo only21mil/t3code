@@ -1161,6 +1161,157 @@ live(
 );
 
 live(
+  "a finished ordinary remote child unpinned and deleted while offline clears its cached pin on reconnect",
+  Effect.gen(function* () {
+    const { here, there } = yield* setup();
+    const childId = ThreadId.make("thread:deleted-remote-helper");
+    yield* there.threads.dispatch({
+      type: "thread.create",
+      createdBy: "agent",
+      creationSource: "mcp",
+      commandId: CommandId.make("command:create:deleted-remote-helper"),
+      threadId: childId,
+      projectId: ProjectId.make(`project:${box.label}`),
+      title: "deleted-remote-helper",
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+      linkOrigin: {
+        sessionId: "peer-session",
+        label: laptop.label,
+        access: "full-access",
+      },
+      delegatedFrom: {
+        environmentId: laptop.environmentId,
+        threadId: captainId,
+        title: "captain",
+      },
+    });
+    const captainRun = yield* here.setRun(captainId, "running");
+    yield* here.threads.dispatch({
+      type: "delegated_task.remote.request",
+      commandId: CommandId.make("command:delegate:deleted-remote-helper"),
+      parentThreadId: captainId,
+      parentRunId: captainRun,
+      parentNodeId: NodeId.make(`node:${captainId}`),
+      task: "Finished helper to delete",
+      title: "deleted-remote-helper",
+      driver,
+      modelSelection,
+      remoteChild: {
+        environmentId: box.environmentId,
+        threadId: childId,
+        label: box.label,
+        title: "deleted-remote-helper",
+      },
+    });
+    const [delegated] = yield* tasks(here);
+    yield* here.threads.dispatch({
+      type: "delegated_task.remote.complete",
+      commandId: CommandId.make("command:complete:deleted-remote-helper"),
+      parentThreadId: captainId,
+      taskId: delegated!.id,
+      status: "completed",
+      result: "done",
+      remoteResultRunId: RunId.make(`run:${childId}`),
+    });
+    yield* here.setRun(captainId, "completed", "done");
+
+    yield* there.threads.dispatch({
+      type: "thread.pin",
+      commandId: CommandId.make("command:pin:deleted-remote-helper"),
+      threadId: childId,
+      orderKey: "gm",
+    });
+    yield* here.claims.start();
+    const pinnedTask = yield* until(
+      here,
+      captainId,
+      tasks(here),
+      ([task]) => task?.remoteChild?.pinned === true,
+    );
+    assert.strictEqual(pinnedTask[0]?.remoteChild?.pinned, true);
+
+    yield* there.threads.dispatch({
+      type: "thread.unpin",
+      commandId: CommandId.make("command:unpin:deleted-remote-helper"),
+      threadId: childId,
+    });
+    yield* there.threads.dispatch({
+      type: "thread.delete",
+      commandId: CommandId.make("command:delete:deleted-remote-helper"),
+      threadId: childId,
+    });
+
+    const callWatch = (
+      threadId: ThreadId,
+      ownerThreadId: ThreadId,
+      access: "full-access" | "auto",
+      sessionId: string,
+    ) =>
+      there.claims
+        .watchPins({
+          claims: [],
+          delegated: [
+            {
+              threadId,
+              captainEnvironmentId: laptop.environmentId,
+              captainThreadId: ownerThreadId,
+              pinned: true,
+            },
+          ],
+          timeoutMs: 25,
+        })
+        .pipe(
+          Effect.provideService(McpInvocationContext.McpInvocationContext, {
+            environmentId: box.environmentId,
+            requestNamespace: "test",
+            thread: undefined,
+            client: {
+              sessionId,
+              label: "Laptop",
+              access,
+              linked: true,
+            },
+            capabilities: new Set(["orchestration" as const]),
+            issuedAt: 0,
+          }),
+          Effect.provideService(ThreadManagement.ThreadManagementService, there.threads),
+        );
+
+    // Denied access, wrong captain, and unknown IDs must not clear the cached pin.
+    assert.deepEqual(yield* callWatch(childId, captainId, "auto", "other-session"), {
+      updates: [],
+      timedOut: true,
+    });
+    assert.deepEqual(
+      yield* callWatch(childId, ThreadId.make("thread:other-captain"), "full-access", "peer"),
+      { updates: [], timedOut: true },
+    );
+    assert.deepEqual(
+      yield* callWatch(ThreadId.make("thread:never-existed"), captainId, "full-access", "peer"),
+      { updates: [], timedOut: true },
+    );
+
+    // Reconnecting with full access clears the cached pin while keeping task history.
+    const restarted = yield* makeMachine(laptop, here.kept);
+    yield* restarted.claims.start();
+    const afterReconnect = yield* until(
+      restarted,
+      captainId,
+      tasks(restarted),
+      ([task]) => task?.remoteChild?.pinned === false,
+    );
+    assert.lengthOf(afterReconnect, 1);
+    assert.strictEqual(afterReconnect[0]?.id, delegated!.id);
+    assert.strictEqual(afterReconnect[0]?.status, "completed");
+    assert.strictEqual(afterReconnect[0]?.remoteChild?.pinned, false);
+  }),
+);
+
+live(
   "a live thread deletion wakes watchPins and reports the claim lost",
   Effect.gen(function* () {
     const { here, there } = yield* setup();
@@ -1263,6 +1414,34 @@ live(
       (captain) => captain.linkedThreads?.length === 0,
     );
     assert.deepEqual(afterCleared.linkedThreads, []);
+    assert.deepEqual(yield* notices(here), [
+      { taken: true, told: true },
+      { taken: false, told: true },
+    ]);
+  }),
+);
+
+live(
+  "a captain give_back whose reply drops before the watcher connects preserves byCaptain attribution",
+  Effect.gen(function* () {
+    const { here } = yield* setup();
+    assert.deepEqual(yield* move(here, "take", true), { settled: true });
+
+    const failed = yield* move(here, "give_back", true).pipe(yield* losingReplies, Effect.flip);
+    assert.strictEqual(failed.reason, "unreachable");
+
+    yield* here.claims.start();
+    const afterCleared = yield* until(
+      here,
+      captainId,
+      here.read(captainId),
+      (captain) => captain.linkedThreads?.length === 0,
+    );
+    assert.deepEqual(afterCleared.linkedThreads, []);
+    assert.deepEqual(yield* notices(here), [
+      { taken: true, told: true },
+      { taken: false, told: true },
+    ]);
   }),
 );
 
