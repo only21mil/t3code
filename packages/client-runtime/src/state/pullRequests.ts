@@ -497,10 +497,15 @@ export function comparePullRequestSummaries(
 ): number {
   const merged = Number(incoming.state === "merged") - Number(current.state === "merged");
   if (merged !== 0) return merged;
-  const updated = Date.parse(incoming.updatedAt) - Date.parse(current.updatedAt);
-  if (updated !== 0) return updated;
-  if (current.observedAt === undefined && incoming.observedAt === undefined) return 0;
-  return (incoming.observedAt ?? -Infinity) - (current.observedAt ?? -Infinity);
+  const incomingUpdated = Date.parse(incoming.updatedAt);
+  const currentUpdated = Date.parse(current.updatedAt);
+  const updated = incomingUpdated - currentUpdated;
+  if (Number.isFinite(updated) && updated !== 0) return updated;
+  if (current.observedAt !== undefined || incoming.observedAt !== undefined) {
+    const observed = (incoming.observedAt ?? -Infinity) - (current.observedAt ?? -Infinity);
+    if (observed !== 0) return observed;
+  }
+  return Number(Number.isFinite(incomingUpdated)) - Number(Number.isFinite(currentUpdated));
 }
 
 export function newestPullRequestSummary(

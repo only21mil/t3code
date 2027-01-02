@@ -1,14 +1,21 @@
 import { ProjectId } from "@t3tools/contracts/baseSchemas";
+import { SourceControlProviderKind } from "@t3tools/contracts/sourceControl";
+import type { PullRequestListEntry, PullRequestSummary } from "@t3tools/contracts/pullRequest";
+import type { ThreadPullRequestLink } from "@t3tools/contracts/threadPullRequest";
 import { expect, it } from "@effect/vitest";
 
 import {
+  acceptsObservedMergeability,
   advanceScopedPullRequestRefreshState,
   appendPullRequestRefreshLog,
+  comparePullRequestSummaries,
   EMPTY_PULL_REQUEST_REFRESH_LOG,
+  newestPullRequestSummary,
   pullRequestRefreshMatchesList,
   pullRequestRefreshMatchesListStats,
   pullRequestRefreshMatchesRef,
   pullRequestRefreshMatchesStack,
+  reconcileThreadPullRequestSnapshots,
 } from "./pullRequests.ts";
 
 it("filters scoped pull request refresh events, handles reconnect gaps, and survives ring wraparound", () => {
@@ -595,4 +602,103 @@ it("matches Azure DevOps URL, legacy, shorthand, and selector panels against can
   expect(pullRequestRefreshMatchesListStats(coldAzureMutation, { refs: [otherOrgLegacyRef] })).toBe(
     false,
   );
+});
+
+it("falls back from unparseable updatedAt values to observedAt and prefers valid dates when unobserved", () => {
+  const baseEntry: PullRequestListEntry = {
+    provider: SourceControlProviderKind.make("github"),
+    host: "github.com",
+    projectId: ProjectId.make("project-1"),
+    projectTitle: "web",
+    repository: "acme/web",
+    number: 1,
+    title: "Old title",
+    url: "https://github.com/acme/web/pull/1",
+    author: null,
+    state: "open",
+    isDraft: false,
+    headBranch: "feat",
+    baseBranch: "main",
+    createdAt: "2026-09-11T00:00:00.000Z",
+    updatedAt: "2026-09-12T00:00:00.000Z",
+    observedAt: 100,
+    additions: 0,
+    deletions: 0,
+    viewerReviewRequested: false,
+    labels: [],
+    mergeability: "unknown",
+  };
+  const baseSummary: PullRequestSummary = baseEntry;
+  const unparseableNewer: PullRequestSummary = {
+    ...baseSummary,
+    title: "New title",
+    mergeability: "mergeable",
+    updatedAt: "",
+    observedAt: 200,
+  };
+  const invalidCurrent: PullRequestSummary = {
+    ...baseSummary,
+    updatedAt: "not-a-date",
+    observedAt: 300,
+  };
+
+  // Unparseable updatedAt falls through to observedAt instead of returning NaN.
+  expect(comparePullRequestSummaries(baseSummary, unparseableNewer)).toBe(100);
+  expect(comparePullRequestSummaries(invalidCurrent, unparseableNewer)).toBe(-100);
+  expect(comparePullRequestSummaries(baseSummary, { ...unparseableNewer, observedAt: 100 })).toBe(
+    -1,
+  );
+  expect(newestPullRequestSummary(baseSummary, unparseableNewer)).toBe(unparseableNewer);
+  expect(newestPullRequestSummary(invalidCurrent, unparseableNewer)).toBe(invalidCurrent);
+  expect(acceptsObservedMergeability(baseEntry, unparseableNewer)).toBe(true);
+
+  // Merged state still wins even when the other side has an unparseable updatedAt.
+  const mergedUnparseable: PullRequestSummary = {
+    ...baseSummary,
+    state: "merged",
+    updatedAt: "",
+    observedAt: 50,
+  };
+  expect(newestPullRequestSummary(baseSummary, mergedUnparseable)).toBe(mergedUnparseable);
+  expect(newestPullRequestSummary(mergedUnparseable, baseSummary)).toBe(mergedUnparseable);
+
+  // Without observedAt, valid dates win over unparseable answers and two unparseable dates tie.
+  const datedLink: ThreadPullRequestLink = {
+    host: "github.com",
+    repository: "acme/web",
+    number: 1,
+    url: "https://github.com/acme/web/pull/1",
+    source: "manual",
+    linkedAt: "2026-09-12T00:00:00.000Z",
+    stack: null,
+    snapshot: {
+      state: "open",
+      title: "Saved dated title",
+      headBranch: "feat",
+      baseBranch: "main",
+      isDraft: false,
+      updatedAt: "2026-09-12T00:00:00.000Z",
+      syncedAt: "2026-09-12T00:00:00.000Z",
+    },
+  };
+  expect(
+    reconcileThreadPullRequestSnapshots([datedLink], () => ({
+      state: "open",
+      isDraft: false,
+      title: "Unparseable answer title",
+      updatedAt: "",
+    })),
+  ).toEqual([datedLink]);
+  expect(
+    comparePullRequestSummaries(
+      { state: "open", updatedAt: "" },
+      { state: "open", updatedAt: "2026-09-12T00:00:00.000Z" },
+    ),
+  ).toBe(1);
+  expect(
+    comparePullRequestSummaries(
+      { state: "open", updatedAt: "" },
+      { state: "open", updatedAt: "not-a-date" },
+    ),
+  ).toBe(0);
 });
