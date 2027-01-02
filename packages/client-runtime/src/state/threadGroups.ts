@@ -13,6 +13,35 @@ import type { EnvironmentThreadShell } from "./models.ts";
 import type { ThreadListSection } from "./threadList.ts";
 
 type Grouped = { readonly group?: ThreadGroup | null | undefined };
+type CaptainLeadRow = Grouped & { readonly captain?: unknown };
+
+/** Group ids containing a captain in the given section; their members lift alongside it. */
+export function captainGroupIds(threads: readonly CaptainLeadRow[]): ReadonlySet<string> {
+  const ids = new Set<string>();
+  for (const thread of threads) {
+    if (thread.captain && thread.group != null) ids.add(thread.group.id);
+  }
+  return ids;
+}
+
+export function isCaptainLead(thread: CaptainLeadRow, groupIds: ReadonlySet<string>): boolean {
+  return Boolean(thread.captain) || (thread.group != null && groupIds.has(thread.group.id));
+}
+
+/** A captain in a group brings the group along, so its members stay under their heading. */
+export function captainsFirst<T extends CaptainLeadRow>(
+  threads: readonly T[],
+  showsGroups: boolean,
+): readonly T[] {
+  if (!threads.some((thread) => thread.captain)) return threads;
+  const groupIds = showsGroups ? captainGroupIds(threads) : new Set<string>();
+  const leads: T[] = [];
+  const rest: T[] = [];
+  for (const thread of threads) {
+    (isCaptainLead(thread, groupIds) ? leads : rest).push(thread);
+  }
+  return [...leads, ...rest];
+}
 
 export function threadGroupIcons(threads: readonly Listed[]) {
   const icons = new Map<string, NonNullable<ThreadGroup["icon"]>>();

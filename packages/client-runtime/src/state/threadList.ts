@@ -23,7 +23,7 @@ import {
   type ThreadSearchShell,
   type EnvironmentThreadSearchMatch,
 } from "./threadSearch.ts";
-import { adjacentGroupMembers, placePinnedGroups } from "./threadGroups.ts";
+import { adjacentGroupMembers, captainsFirst, placePinnedGroups } from "./threadGroups.ts";
 import { effectiveSnoozed } from "./threadSettled.ts";
 import { isShownUnderParent, movedThreadCopyKeys } from "./threadShell.ts";
 import {
@@ -251,19 +251,6 @@ export interface ThreadListPartition<T> {
   readonly searchableThreads: readonly T[];
   readonly nextSnoozeWakeAt: string | null;
 }
-
-/** A captain in a group brings the group along, so its members stay under their heading. */
-const captainsFirst = <T extends PartitionableThread>(
-  threads: readonly T[],
-  showsGroups: boolean,
-): readonly T[] => {
-  const captains = threads.filter((thread) => thread.captain);
-  if (captains.length === 0) return threads;
-  const groupIds = new Set(showsGroups ? captains.flatMap(({ group }) => group?.id ?? []) : []);
-  const leads = (thread: T) =>
-    Boolean(thread.captain) || (thread.group != null && groupIds.has(thread.group.id));
-  return [...threads.filter(leads), ...threads.filter((thread) => !leads(thread))];
-};
 
 export function partitionThreadList<T extends PartitionableThread>(
   input: PartitionThreadListInput<T>,

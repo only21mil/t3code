@@ -4,7 +4,7 @@ import { appAtomRegistry } from "../../state/atom-registry";
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { effectiveSnoozed } from "@t3tools/client-runtime/state/thread-settled";
-import { adjacentGroupMembers } from "@t3tools/client-runtime/state/thread-groups";
+import { adjacentGroupMembers, captainsFirst } from "@t3tools/client-runtime/state/thread-groups";
 import { threadArrangementPreviewTops } from "@t3tools/client-runtime/state/thread-order";
 import {
   getThreadListOrderedSection,
@@ -238,9 +238,12 @@ function ThreadArrangementSheet(props: { onClose: () => void }) {
       arrangeablePinned: pinned,
       followers,
       active: boringSidebarEnabled
-        ? sortWorkingThreadsBySend(active)
+        ? captainsFirst(sortWorkingThreadsBySend(active), false)
         : workingShelfEnabled
-          ? sortInboxThreadsByReturn(active, threadListInboxReturns.returnedAt, threads)
+          ? captainsFirst(
+              sortInboxThreadsByReturn(active, threadListInboxReturns.returnedAt, threads),
+              true,
+            )
           : active,
       snoozed: parked.filter((thread) => effectiveSnoozed(thread, { now })),
       settled: sortSettledThreads(parked.filter((thread) => !effectiveSnoozed(thread, { now }))),

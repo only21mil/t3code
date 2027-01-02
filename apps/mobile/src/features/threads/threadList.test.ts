@@ -16,7 +16,9 @@ import { presentThreadShell } from "@t3tools/client-runtime/state/models";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 import { planPinnedReorder } from "@t3tools/client-runtime/state/thread-sort";
+import { threadArrangementPreviewTops } from "@t3tools/client-runtime/state/thread-order";
 import {
+  computeThreadMoveAvailability,
   createPendingThreadOrder,
   createThreadMovePlanner,
   threadOrderAfterMove,
@@ -379,6 +381,109 @@ describe("getThreadListOrderedSection", () => {
         (thread) => thread.id,
       ),
     ).toEqual(["pinned-first", "pinned-later"]);
+  });
+
+  it("keeps captains and captain groups first in Active and matches buildThreadListItems", () => {
+    const normalGroup = { id: "g-normal", name: "Normal" };
+    const captainGroup = { id: "g-cap", name: "Captain group" };
+    const modelSelection = makeRawThreadShell({}).modelSelection;
+    const threads = [
+      makeThread({
+        id: ThreadId.make("normal-1"),
+        title: "Normal 1",
+        group: normalGroup,
+        modelSelection,
+        createdAt: "2026-06-01T12:00:00.000Z",
+      }),
+      makeThread({
+        id: ThreadId.make("normal-2"),
+        title: "Normal 2",
+        group: normalGroup,
+        modelSelection,
+        createdAt: "2026-06-01T11:00:00.000Z",
+      }),
+      makeThread({
+        id: ThreadId.make("cap-group-member"),
+        title: "Cap member",
+        group: captainGroup,
+        modelSelection,
+        createdAt: "2026-06-01T09:00:00.000Z",
+      }),
+      makeThread({
+        id: ThreadId.make("cap-group-lead"),
+        title: "Cap lead",
+        group: captainGroup,
+        captain: { promotedAt: NOW },
+        modelSelection,
+        createdAt: "2026-06-01T08:00:00.000Z",
+      }),
+      makeThread({
+        id: ThreadId.make("captain"),
+        title: "Captain",
+        captain: { promotedAt: NOW },
+        modelSelection,
+        createdAt: "2026-06-01T07:00:00.000Z",
+      }),
+      makeThread({
+        id: ThreadId.make("plain"),
+        title: "Plain",
+        modelSelection,
+        createdAt: "2026-06-01T10:00:00.000Z",
+      }),
+    ];
+    const expected = [
+      "cap-group-lead",
+      "cap-group-member",
+      "captain",
+      "normal-2",
+      "normal-1",
+      "plain",
+    ];
+    expect(
+      getThreadListOrderedSection({ threads, section: "active", now: NOW }).map(
+        (thread) => thread.id,
+      ),
+    ).toEqual(expected);
+    expect(
+      buildThreadListItems({ threads, environmentId: null, searchQuery: "", now: NOW }).items.map(
+        (item) => item.thread.id,
+      ),
+    ).toEqual(expected);
+  });
+
+  it("does not lift a group whose captain is snoozed or settled", () => {
+    const group = { id: "g-parked", name: "Parked captain" };
+    const modelSelection = makeRawThreadShell({}).modelSelection;
+    const threads = [
+      makeThread({
+        id: ThreadId.make("parked-captain"),
+        title: "Parked captain",
+        group,
+        captain: { promotedAt: NOW },
+        settledOverride: "settled",
+        modelSelection,
+        createdAt: "2026-06-01T09:00:00.000Z",
+      }),
+      makeThread({
+        id: ThreadId.make("group-member"),
+        title: "Group member",
+        group,
+        modelSelection,
+        createdAt: "2026-06-01T08:00:00.000Z",
+      }),
+      makeThread({
+        id: ThreadId.make("active-captain"),
+        title: "Active captain",
+        captain: { promotedAt: NOW },
+        modelSelection,
+        createdAt: "2026-06-01T07:00:00.000Z",
+      }),
+    ];
+    expect(
+      getThreadListOrderedSection({ threads, section: "active", now: NOW }).map(
+        (thread) => thread.id,
+      ),
+    ).toEqual(["active-captain", "group-member"]);
   });
 });
 
@@ -1028,6 +1133,196 @@ describe("pending mobile thread moves", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("blocks Active moves and drags across the captain boundary while allowing within-tier moves", () => {
+    const modelSelection = makeRawThreadShell({}).modelSelection;
+    const row = (id: string, activeOrderKey: string, extra?: Partial<EnvironmentThreadShell>) =>
+      makeThread({ id: ThreadId.make(id), title: id, modelSelection, activeOrderKey, ...extra });
+    const rows = [
+      row("C1", "a", { captain: { promotedAt: NOW } }),
+      row("C2", "b", { captain: { promotedAt: NOW } }),
+      row("T1", "c"),
+      row("T2", "d"),
+    ];
+    const ordered = getThreadListOrderedSection({ threads: rows, section: "active", now: NOW });
+    expect(ordered.map((r) => r.id)).toEqual(["C1", "C2", "T1", "T2"]);
+    const writable = new Set([environmentId]);
+    const availability = computeThreadMoveAvailability({
+      ordered,
+      allThreads: rows,
+      section: "active",
+      reorderableEnvironmentIds: writable,
+    });
+    expect(availability.get(`${environmentId}:C1`)).toEqual({
+      canMoveUp: false,
+      canMoveDown: true,
+    });
+    expect(availability.get(`${environmentId}:C2`)).toEqual({
+      canMoveUp: true,
+      canMoveDown: false,
+    });
+    expect(availability.get(`${environmentId}:T1`)).toEqual({
+      canMoveUp: false,
+      canMoveDown: true,
+    });
+    expect(availability.get(`${environmentId}:T2`)).toEqual({
+      canMoveUp: true,
+      canMoveDown: false,
+    });
+
+    const plan = createThreadMovePlanner({
+      ordered,
+      allThreads: rows,
+      section: "active",
+      reorderableEnvironmentIds: writable,
+    });
+    expect(plan(`${environmentId}:C2`, "down")).toBeNull();
+    expect(plan(`${environmentId}:T1`, "up")).toBeNull();
+    expect(
+      plan(`${environmentId}:T1`, {
+        section: "active",
+        targetId: `${environmentId}:C1`,
+        placement: "before",
+      }),
+    ).toBeNull();
+    expect(
+      plan(`${environmentId}:T1`, { section: "active", targetId: null, placement: "before" }),
+    ).toBeNull();
+    expect(
+      plan(`${environmentId}:C1`, {
+        section: "active",
+        targetId: `${environmentId}:T1`,
+        placement: "after",
+      }),
+    ).toBeNull();
+    expect(
+      plan(`${environmentId}:T2`, {
+        section: "active",
+        targetId: `${environmentId}:C2`,
+        placement: "after",
+      }),
+    ).toHaveLength(1);
+    expect(
+      plan(`${environmentId}:C1`, {
+        section: "active",
+        targetId: `${environmentId}:T1`,
+        placement: "before",
+      }),
+    ).toHaveLength(1);
+
+    // Cross-section unpin onto Active header or after C2 succeeds; before C1 is blocked.
+    const pinned = row("P1", "e", { pinnedAt: NOW, pinOrderKey: "a" });
+    const withPinned = [pinned, ...rows];
+    const crossPlan = createThreadMovePlanner({
+      ordered,
+      allThreads: withPinned,
+      section: "active",
+      reorderableEnvironmentIds: writable,
+    });
+    expect(
+      crossPlan(`${environmentId}:P1`, { section: "active", targetId: null, placement: "before" }),
+    ).toHaveLength(1);
+    expect(
+      crossPlan(`${environmentId}:P1`, {
+        section: "active",
+        targetId: `${environmentId}:C1`,
+        placement: "before",
+      }),
+    ).toBeNull();
+    expect(
+      crossPlan(`${environmentId}:P1`, {
+        section: "active",
+        targetId: `${environmentId}:C2`,
+        placement: "after",
+      }),
+    ).toHaveLength(1);
+  });
+
+  it("lets non-captains reorder without rewriting an offline captain with a later order key", () => {
+    const modelSelection = makeRawThreadShell({}).modelSelection;
+    const offlineEnv = EnvironmentId.make("environment-offline");
+    const offlineCaptain = makeThreadShellFixture({
+      environmentId: offlineEnv,
+      id: ThreadId.make("C1"),
+      title: "C1",
+      modelSelection,
+      activeOrderKey: "z",
+      captain: { promotedAt: NOW },
+    });
+    const t1 = makeThread({
+      id: ThreadId.make("T1"),
+      title: "T1",
+      modelSelection,
+      activeOrderKey: "a",
+    });
+    const t2 = makeThread({
+      id: ThreadId.make("T2"),
+      title: "T2",
+      modelSelection,
+      activeOrderKey: "b",
+    });
+    const rows = [offlineCaptain, t1, t2];
+    const ordered = getThreadListOrderedSection({ threads: rows, section: "active", now: NOW });
+    expect(ordered.map((r) => r.id)).toEqual(["C1", "T1", "T2"]);
+    const writable = new Set([environmentId]);
+    const availability = computeThreadMoveAvailability({
+      ordered,
+      allThreads: rows,
+      section: "active",
+      reorderableEnvironmentIds: writable,
+    });
+    expect(availability.get(`${environmentId}:T2`)?.canMoveUp).toBe(true);
+    const assignments = createThreadMovePlanner({
+      ordered,
+      allThreads: rows,
+      section: "active",
+      reorderableEnvironmentIds: writable,
+    })(`${environmentId}:T2`, "up");
+    expect(assignments).not.toBeNull();
+    expect(assignments!.some((a) => a.id.startsWith(`${offlineEnv}:`))).toBe(false);
+    const saved = rows.map((row) => {
+      const hit = assignments!.find((a) => a.id === `${row.environmentId}:${row.id}`);
+      return hit ? { ...row, activeOrderKey: hit.orderKey, activeOrderAt: NOW } : row;
+    });
+    expect(layout(saved, null)).toEqual(["C1", "T2", "T1"]);
+  });
+
+  it("keeps captains above non-captains in Active arrangement previews", () => {
+    const modelSelection = makeRawThreadShell({}).modelSelection;
+    const pinnedCaptain = makeThread({
+      id: ThreadId.make("PC"),
+      title: "PC",
+      modelSelection,
+      pinnedAt: NOW,
+      pinOrderKey: "a",
+      captain: { promotedAt: NOW },
+    });
+    const activePlain = makeThread({
+      id: ThreadId.make("T1"),
+      title: "T1",
+      modelSelection,
+      activeOrderKey: "a",
+    });
+    const threads = [pinnedCaptain, activePlain];
+    const tops = threadArrangementPreviewTops({
+      sections: {
+        arrangeablePinned: [pinnedCaptain],
+        followers: [],
+        active: [activePlain],
+      },
+      threads,
+      source: pinnedCaptain,
+      section: "active",
+      keys: new Map([[`${environmentId}:PC`, "z"]]),
+      now: NOW,
+      boringSidebarEnabled: false,
+      workingShelfEnabled: false,
+      returnedAt: () => undefined,
+      headerHeight: 32,
+      rowHeight: 56,
+    })!;
+    expect(tops.get(`${environmentId}:PC`)!).toBeLessThan(tops.get(`${environmentId}:T1`)!);
   });
 });
 
