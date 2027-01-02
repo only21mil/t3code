@@ -53,9 +53,9 @@ import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import * as ConnectionWakeups from "../connection/wakeups.ts";
 import { safeErrorLogAttributes } from "../errors/safeLog.ts";
 import * as ClientCapabilities from "../platform/capabilities.ts";
-import { makeFirstFiberScheduler } from "../platform/hostYield.ts";
 import * as Persistence from "../platform/persistence.ts";
 import { runCachePersistence } from "./cachePersistence.ts";
+import { selectCaptainConversation } from "./captain.ts";
 import * as ManagedRelay from "../relay/managedRelay.ts";
 import {
   isAuthorizationFailure,
@@ -1265,6 +1265,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
       catchUp = [];
     }),
   );
+  const synchronizations = yield* Queue.sliding<void>(1);
   // Keep this per-batch streaming path untraced for the same reason as applyEventsLocked.
   const receiveItems = Effect.fnUntraced(function* (
     received: ReadonlyArray<readonly [input: unknown, item: OrchestrationV2ThreadStreamItem]>,
@@ -1325,6 +1326,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
           yield* Ref.set(awaitingCompletion, true);
         }
         yield* remember(items);
+        if (completes) yield* Queue.offer(synchronizations, undefined);
         if (completes && refreshAfterReplay && committed.state.status === "live") {
           const input = attempt;
           const original = Option.getOrNull(committed.state.data);
@@ -1739,6 +1741,34 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
           : Effect.void,
     );
   });
+
+  // A captain's own work is hidden, so a window of nothing else would open as an empty chat.
+  const loadHiddenCaptainConversation = Effect.fn(
+    "EnvironmentThreadState.loadHiddenCaptainConversation",
+  )(function* () {
+    let previousCursor: string | null = null;
+    while (true) {
+      const { data, history, status } = yield* SubscriptionRef.get(state);
+      if (status === "deleted" || Option.isNone(data)) return;
+      const { thread, visibleTurnItems } = data.value;
+      if (
+        thread.captain == null ||
+        !history.hasMoreHistory ||
+        history.historyCursor === previousCursor ||
+        selectCaptainConversation(visibleTurnItems, thread.captain).length > 0
+      )
+        return;
+      previousCursor = history.historyCursor;
+      const result = yield* loadEarlier(undefined);
+      if (result._tag !== "loaded") return;
+    }
+  });
+  if (canLoadHistory) {
+    yield* Stream.fromQueue(synchronizations).pipe(
+      Stream.runForEach(loadHiddenCaptainConversation),
+      Effect.forkScoped,
+    );
+  }
 
   // A cached item can stay running after the server finished it, and no event will ever
   // name it again: it can sit outside every bounded window, and a repeated Stop records
@@ -2168,21 +2198,42 @@ export class EnvironmentThreads extends Context.Service<
 
 // Covers a slow phone's launch. After this the thread's fibers take their turn like any other.
 const FIRST_THREAD_LIMIT_MS = 10_000;
-let firstThread: { readonly key: string; readonly until: number } | undefined;
+
+/** Runs one sync's fibers ahead of other work until `end`. */
+export interface FirstSyncScheduler {
+  readonly scheduler: Scheduler.Scheduler;
+  readonly end: () => void;
+}
+
+let firstThread:
+  | {
+      readonly key: string;
+      readonly until: number;
+      readonly makeScheduler: (limitMs: number) => FirstSyncScheduler;
+    }
+  | undefined;
 
 /**
- * For the thread a launch opens, on a client whose fibers wait behind renders (`scheduleFiberTask`):
- * the next sync of that thread runs its steps at once until the thread is current or fails.
+ * For the thread a launch opens, on a client whose fibers wait behind renders: the next
+ * sync of that thread runs on a scheduler from `makeScheduler` until the thread is current or fails.
  */
-export const syncThreadFirst = (ref: ScopedThreadRef): void => {
-  firstThread = { key: threadKey(ref), until: performance.now() + FIRST_THREAD_LIMIT_MS };
+export const syncThreadFirst = (
+  ref: ScopedThreadRef,
+  makeScheduler: (limitMs: number) => FirstSyncScheduler,
+): void => {
+  firstThread = {
+    key: threadKey(ref),
+    until: performance.now() + FIRST_THREAD_LIMIT_MS,
+    makeScheduler,
+  };
 };
 
 const takeFirstScheduler = (key: string) => {
   if (firstThread?.key !== key) return undefined;
-  const left = firstThread.until - performance.now();
+  const { makeScheduler, until } = firstThread;
   firstThread = undefined;
-  return left > 0 ? makeFirstFiberScheduler(left) : undefined;
+  const left = until - performance.now();
+  return left > 0 ? makeScheduler(left) : undefined;
 };
 
 const make = Effect.gen(function* () {
