@@ -71,9 +71,25 @@ describe("liveThoughtLine", () => {
     ],
     ["Redacted ****1234 here.", "Redacted ****1234 here."],
     ["Search `**/foo/**` and `2**3` next.", "Search **/foo/** and 2**3 next."],
+    ["*a\nb*", "a b"],
+    ["***a\nb***", "a b"],
+    ["*a\r\nb*", "a b"],
+    ["*a\n\nb*", "*a b*"],
+    ["Use *multiple\nlines* now.", "Use multiple lines now."],
+    ["Use ***multiple\nlines*** now.", "Use multiple lines now."],
+    ["2 * 3\n4 * 5", "2 * 3 4 * 5"],
     ["Check **the `**/*.ts` glob** in dist/** now.", "Check the **/*.ts glob in dist/** now."],
   ])("strips bold markers and keeps literal double asterisks in %j", (thought, expected) => {
     expect(liveThoughtLine(thought)).toBe(expected);
+  });
+
+  it("does not finalize a multiline italic span before its closing asterisk arrives", () => {
+    const start = "still working\n".repeat(200);
+    expect(liveThoughtLine(start + "*a\n")).toBe(start.replaceAll("\n", " ") + "*a");
+    expect(liveThoughtLine(start + "*a\nb*\n")).toBe(start.replaceAll("\n", " ") + "a b");
+
+    const longTail = "\n" + "more line\n".repeat(300);
+    expect(liveThoughtLine("I checked *first.\nsecond* now." + longTail)).toBe("I checked first.");
   });
 
   it.each([

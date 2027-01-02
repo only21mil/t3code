@@ -1319,7 +1319,7 @@ const unlinkedText = (markdown: string) =>
 const plainText = (unlinked: string) =>
   stripBoldMarkers(unlinked)
     .replace(/`+|~~/g, "")
-    .replace(/(^|[^\w*])\*(?!\s)([^*\n]+)(?<!\s)\*(?![\w*])/g, "$1$2")
+    .replace(/(^|[^\w*])\*(?!\s)((?:[^*\n]|\n(?![ \t]*\r?\n))+)(?<!\s)\*(?![\w*])/g, "$1$2")
     .replace(/(^|\W)_(?![\s_])((?:[^_\n]|(?<=\w)_(?=\w))+)(?<![\s_])_(?!\w)/g, "$1$2")
     .replace(/\s+/g, " ");
 
@@ -1407,7 +1407,7 @@ function streamedThoughtText(markdown: string): string {
   if (previous?.hasSentence) return previous.text;
   const offset = previous?.source.length ?? 0;
   const rest = markdown.slice(offset);
-  const unsafe = markdown.length <= maxThoughtPrefix ? 0 : rest.search(/\[|\*\*/);
+  const unsafe = markdown.length <= maxThoughtPrefix ? 0 : rest.search(/\[|\*\*|\*(?!\s)/);
   let text = previous?.text ?? "";
   const end = (unsafe === -1 ? rest : rest.slice(0, unsafe)).lastIndexOf("\n") + 1;
   if (end > 0) {
@@ -1442,9 +1442,9 @@ export function liveThoughtLine(
   const markdown = sliceSource ? sliceSource(source) : source;
   if (heading !== undefined) return plainText(unlinkedText(markdown)).trim();
   // Read short prefixes, doubling in length, until one shows the first sentence. Only links and code
-  // spans reach across a blank line, and bold across a single newline, so a prefix with none left
-  // open reads the same as the whole text up to its end. One that fails costs a full parse on top,
-  // so prefixes stay short.
+  // spans reach across a blank line, and bold or italic asterisks across a single newline, so a
+  // prefix with none left open reads the same as the whole text up to its end. One that fails costs
+  // a full parse on top, so prefixes stay short.
   const start = markdown.slice(0, maxThoughtPrefix);
   for (const boundary of [/\n[ \t]*\n/g, /\n/g]) {
     while (boundary.exec(start) && boundary.lastIndex * 2 < markdown.length) {
@@ -1453,10 +1453,12 @@ export function liveThoughtLine(
       if (prefix.length < enough && !/[.?!][^\s\p{L}\p{N}.?!]*\s|[。！？]/u.test(prefix)) continue;
       const unlinked = unlinkedText(prefix);
       if (unlinked.includes("[")) continue;
-      if (unlinked.includes("**")) {
+      if (unlinked.includes("**") || /\*(?!\s)/.test(unlinked)) {
         if (!/\n[ \t]*\n$/.test(prefix)) break;
         // Code spans only decide which `**` are kept, so they matter only when the prefix has some.
-        if (unlinked.replace(codeSpanPattern, "").includes("`")) continue;
+        if (unlinked.includes("**") && unlinked.replace(codeSpanPattern, "").includes("`")) {
+          continue;
+        }
       }
       const text = plainText(unlinked).trimStart();
       const sentence = firstSentence(text);
