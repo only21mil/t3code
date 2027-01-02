@@ -300,7 +300,10 @@ export const checkCursorProviderStatus = Effect.fn("checkCursorProviderStatus")(
   }
 
   const sdkCatalog = yield* CursorSdkCatalog.CursorSdkCatalog;
-  const backendUrl = environment?.CURSOR_BACKEND_URL?.trim() || undefined;
+  const backendUrl =
+    typeof environment?.CURSOR_BACKEND_URL === "string"
+      ? environment.CURSOR_BACKEND_URL
+      : undefined;
   const timeoutMs = resolveProviderProbeTimeoutMs(
     "cursor",
     CURSOR_SDK_CATALOG_TIMEOUT_MS,

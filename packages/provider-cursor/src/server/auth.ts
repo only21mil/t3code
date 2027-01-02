@@ -3,6 +3,7 @@ import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { ProviderSetupError, type ProviderAuthState } from "@t3tools/contracts/providerSetup";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
+import * as Config from "effect/Config";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -15,6 +16,7 @@ import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 
+import { isSameCursorBackendUrl, parseCursorBackendUrl } from "./apiKey.ts";
 import { isCursorSdkError, loadCursorSdk } from "./sdk.ts";
 import type { ProviderAuthController } from "@t3tools/provider-core/server/auth";
 
@@ -54,6 +56,7 @@ export interface CursorAuthOptions {
   readonly displayName: string;
   readonly enabled: boolean;
   readonly apiKey?: string;
+  readonly backendUrl?: string;
   readonly store: SdkCredentialStore;
   readonly credentialBinding?: NonNullable<ProviderAuthController["credentialBinding"]>;
   readonly onChanged: (signedIn: boolean) => Effect.Effect<void, ProviderSetupError>;
@@ -65,6 +68,14 @@ export const makeCursorAuth = Effect.fn("makeCursorAuth")(function* (options: Cu
   const random = yield* SecureRandom.SecureRandom;
   const lock = yield* Semaphore.make(1);
   const configuredKey = options.apiKey?.trim() || undefined;
+  const rawBackendUrl =
+    options.backendUrl !== undefined
+      ? options.backendUrl
+      : yield* Config.option(Config.String("CURSOR_BACKEND_URL")).pipe(
+          Effect.map(Option.getOrUndefined),
+          Effect.orDie,
+        );
+  const parsedBackend = parseCursorBackendUrl(rawBackendUrl);
   const emptyState: ProviderAuthState = {
     instanceId: options.instanceId,
     phase: "idle",
@@ -97,10 +108,16 @@ export const makeCursorAuth = Effect.fn("makeCursorAuth")(function* (options: Cu
         }),
     });
     const now = yield* Clock.currentTimeMillis;
-    return credentials &&
-      (credentials.apiKeyExpiresAtMs === undefined || credentials.apiKeyExpiresAtMs > now)
-      ? credentials.apiKey
-      : undefined;
+    if (
+      !credentials ||
+      (credentials.apiKeyExpiresAtMs !== undefined && credentials.apiKeyExpiresAtMs <= now)
+    ) {
+      return undefined;
+    }
+    if (!parsedBackend.ok || !isSameCursorBackendUrl(credentials.backendUrl, parsedBackend.url)) {
+      return undefined;
+    }
+    return credentials.apiKey;
   });
 
   const requireApiKey = Effect.gen(function* () {
@@ -204,6 +221,7 @@ export const makeCursorAuth = Effect.fn("makeCursorAuth")(function* (options: Cu
             openBrowser: false,
             store: pendingStore,
             signal,
+            ...(parsedBackend.ok ? { backendUrl: parsedBackend.url } : {}),
             apiKeyName: `T3 Code - ${options.displayName}`,
             onLoginUrl: (authorizationUrl) => {
               if (active === flow) Queue.offerUnsafe(urls, authorizationUrl);
@@ -341,6 +359,12 @@ export const makeCursorAuth = Effect.fn("makeCursorAuth")(function* (options: Cu
                 operation: "start",
                 detail:
                   "Remove CURSOR_API_KEY from this provider's environment before using browser sign-in.",
+              });
+            if (!parsedBackend.ok)
+              return yield* new ProviderSetupError({
+                instanceId: options.instanceId,
+                operation: "start",
+                detail: "CURSOR_BACKEND_URL must be an absolute HTTP(S) URL.",
               });
             if (active?.owner === owner && operation === "login") return snapshot.value.state;
             if (operation !== "idle")

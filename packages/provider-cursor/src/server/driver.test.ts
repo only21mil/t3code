@@ -12,6 +12,7 @@ import {
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import * as ConfigProvider from "effect/ConfigProvider";
 import * as DateTime from "effect/DateTime";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
@@ -501,7 +502,7 @@ it.layer(layerTest)("CursorDriver", (it) => {
   );
 
   it.effect(
-    "uses each provider entry's CURSOR_BACKEND_URL for catalog checks without falling back to api.cursor.com",
+    "uses each provider entry's CURSOR_BACKEND_URL for catalog checks without leaking keys to Cursor",
     () =>
       Effect.gen(function* () {
         const requests: Array<{ url: string; authorization: string | undefined }> = [];
@@ -531,12 +532,7 @@ it.layer(layerTest)("CursorDriver", (it) => {
               ),
             );
           }
-          return Effect.succeed(
-            HttpClientResponse.fromWeb(
-              request,
-              Response.json({ error: { message: "Not found" } }, { status: 404 }),
-            ),
-          );
+          return Effect.die(`Unexpected request to ${request.url}`);
         });
 
         const gatewayInstance = yield* CursorDriver.create({
@@ -564,7 +560,12 @@ it.layer(layerTest)("CursorDriver", (it) => {
             email: "gateway@example.com",
           },
           models: [{ slug: "private/model-1", isCustom: false }],
+          usageLimits: { unavailable: { reason: "unsupported" } },
         });
+        const fs = yield* FileSystem.FileSystem;
+        const cwd = yield* fs.makeTempDirectoryScoped();
+        if (!gatewayInstance.snapshotForCwd) return yield* Effect.die("Expected snapshotForCwd");
+        yield* gatewayInstance.snapshotForCwd(cwd);
         expect(requests).toContainEqual({
           url: "https://private-gateway.example.com/v1/me",
           authorization: "Bearer private-gateway-key",
@@ -573,9 +574,105 @@ it.layer(layerTest)("CursorDriver", (it) => {
           url: "https://private-gateway.example.com/v1/models",
           authorization: "Bearer private-gateway-key",
         });
-        expect(requests.some((request) => request.url.startsWith("https://api.cursor.com/"))).toBe(
-          false,
+        expect(
+          requests.some(
+            (request) =>
+              request.url.startsWith("https://api.cursor.com/") ||
+              request.url.startsWith("https://api2.cursor.sh/"),
+          ),
+        ).toBe(false);
+
+        requests.length = 0;
+        const api2Client = HttpClient.make((request) => {
+          requests.push({ url: request.url, authorization: request.headers.authorization });
+          if (request.url.startsWith("https://api.cursor.com/")) {
+            return Effect.succeed(
+              HttpClientResponse.fromWeb(
+                request,
+                Response.json(
+                  request.url.endsWith("/v1/me")
+                    ? {
+                        apiKeyName: "Default Key",
+                        createdAt: "2026-01-01T00:00:00.000Z",
+                        userEmail: "default@example.com",
+                      }
+                    : { items: [{ id: "auto", displayName: "Auto" }] },
+                ),
+              ),
+            );
+          }
+          return Effect.succeed(
+            HttpClientResponse.fromWeb(
+              request,
+              Response.json({ error: { message: "Not found" } }, { status: 404 }),
+            ),
+          );
+        });
+        const api2Instance = yield* CursorDriver.create({
+          instanceId: ProviderInstanceId.make("cursor-api2-backend"),
+          displayName: "Cursor API2",
+          enabled: true,
+          environment: [
+            { name: "CURSOR_API_KEY", value: "default-key", sensitive: true },
+            { name: "CURSOR_BACKEND_URL", value: "https://api2.cursor.sh/", sensitive: false },
+          ],
+          config: CursorDriver.defaultConfig(),
+        }).pipe(Effect.provideService(HttpClient.HttpClient, api2Client));
+        const api2Snapshot = yield* api2Instance.snapshot.refresh;
+        expect(api2Snapshot).toMatchObject({
+          status: "ready",
+          auth: {
+            status: "authenticated",
+            type: "api-key",
+            email: "default@example.com",
+          },
+          models: [{ slug: "auto", isCustom: false }],
+        });
+        expect(api2Snapshot.auth.endpoint).toBeUndefined();
+        expect(requests).toContainEqual({
+          url: "https://api.cursor.com/v1/me",
+          authorization: "Bearer default-key",
+        });
+        expect(requests).toContainEqual({
+          url: "https://api.cursor.com/v1/models",
+          authorization: "Bearer default-key",
+        });
+        expect(
+          requests.some((request) => request.url.startsWith("https://api2.cursor.sh/v1/")),
+        ).toBe(false);
+
+        requests.length = 0;
+        const clearedConfig = ConfigProvider.layer(
+          ConfigProvider.fromUnknown({
+            CURSOR_BACKEND_URL: "https://corp-gateway.example.com/",
+          }),
         );
+        const clearedInstance = yield* CursorDriver.create({
+          instanceId: ProviderInstanceId.make("cursor-cleared-backend"),
+          displayName: "Cleared Cursor",
+          enabled: true,
+          environment: [
+            { name: "CURSOR_API_KEY", value: "cleared-key", sensitive: true },
+            { name: "CURSOR_BACKEND_URL", value: "", sensitive: false },
+          ],
+          config: CursorDriver.defaultConfig(),
+        }).pipe(
+          Effect.provideService(HttpClient.HttpClient, client),
+          Effect.provide(clearedConfig),
+        );
+        const clearedSnapshot = yield* clearedInstance.snapshot.refresh;
+        expect(clearedSnapshot.auth.status).toBe("unauthenticated");
+        expect(requests).toContainEqual({
+          url: "https://api.cursor.com/v1/me",
+          authorization: "Bearer cleared-key",
+        });
+        expect(requests).toContainEqual({
+          url: "https://api.cursor.com/v1/models",
+          authorization: "Bearer cleared-key",
+        });
+        expect(
+          requests.some((request) => request.url.startsWith("https://corp-gateway.example.com/")),
+        ).toBe(false);
 
         requests.length = 0;
         const defaultInstance = yield* CursorDriver.create({
@@ -596,6 +693,83 @@ it.layer(layerTest)("CursorDriver", (it) => {
           url: "https://api.cursor.com/v1/models",
           authorization: "Bearer default-key",
         });
+        expect(
+          requests.some((request) => request.url.startsWith("https://api2.cursor.sh/v1/")),
+        ).toBe(false);
+      }),
+  );
+
+  it.effect(
+    "does not reuse a default-backend browser credential after switching CURSOR_BACKEND_URL to a gateway",
+    () =>
+      Effect.gen(function* () {
+        const login = vi.spyOn(Cursor.auth, "login").mockImplementation(async (options) => {
+          options?.onLoginUrl?.("https://cursor.com/loginDeepControl?challenge=test-only");
+          await options?.store?.save({
+            version: 1,
+            backendUrl: "https://api2.cursor.sh",
+            apiKey: "default-browser-key",
+            createdAtMs: 0,
+            apiKeyExpiresAtMs: 4_000_000_000_000,
+            email: "cursor@example.com",
+          });
+          return { apiKey: "default-browser-key", apiKeyExpiresAtMs: 4_000_000_000_000 };
+        });
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => {
+            login.mockRestore();
+          }),
+        );
+        const requests: Array<{ url: string; authorization: string | undefined }> = [];
+        const client = HttpClient.make((request) => {
+          requests.push({ url: request.url, authorization: request.headers.authorization });
+          return Effect.succeed(
+            HttpClientResponse.fromWeb(
+              request,
+              Response.json(
+                request.url.endsWith("/v1/me")
+                  ? {
+                      apiKeyName: "T3 Code",
+                      createdAt: "2026-01-01T00:00:00.000Z",
+                      userEmail: "cursor@example.com",
+                    }
+                  : { items: [{ id: "auto", displayName: "Auto" }] },
+              ),
+            ),
+          );
+        });
+        const instanceId = ProviderInstanceId.make("cursor-browser-switch-backend");
+        const initial = yield* CursorDriver.create({
+          instanceId,
+          displayName: "Cursor Switch",
+          enabled: true,
+          environment: [],
+          config: CursorDriver.defaultConfig(),
+        }).pipe(Effect.provideService(HttpClient.HttpClient, client));
+        if (!initial.auth) return yield* Effect.die("Expected Cursor auth controller");
+        yield* initial.auth.start("owner");
+        yield* initial.auth.subscribe("owner").pipe(
+          Stream.filter((state) => state.phase === "succeeded"),
+          Stream.runHead,
+        );
+
+        requests.length = 0;
+        const switched = yield* CursorDriver.create({
+          instanceId,
+          displayName: "Cursor Switch",
+          enabled: true,
+          environment: [
+            {
+              name: "CURSOR_BACKEND_URL",
+              value: "https://private-gateway.example.com/",
+              sensitive: false,
+            },
+          ],
+          config: CursorDriver.defaultConfig(),
+        }).pipe(Effect.provideService(HttpClient.HttpClient, client));
+        const snapshot = yield* switched.snapshot.refresh;
+        expect(snapshot.auth.status).toBe("unauthenticated");
+        expect(requests).toEqual([]);
       }),
   );
 });

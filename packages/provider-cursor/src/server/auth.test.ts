@@ -276,4 +276,35 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("CursorAuth", (it
       expect(Exit.isFailure(yield* Effect.exit(harness.auth.controller.start(owner)))).toBe(true);
     }),
   );
+
+  it.effect("binds browser credentials and sign-in to the effective backend URL", () =>
+    Effect.gen(function* () {
+      const equivalent = yield* makeHarness({ backendUrl: "https://api.cursor.com/" });
+      yield* Effect.promise(() => equivalent.store.save(equivalent.credentials));
+      expect(yield* equivalent.auth.readApiKey).toBe("browser-key");
+
+      const cleared = yield* makeHarness({ backendUrl: "" });
+      yield* Effect.promise(() => cleared.store.save(cleared.credentials));
+      expect(yield* cleared.auth.readApiKey).toBe("browser-key");
+      yield* cleared.auth.controller.start(owner);
+      yield* phase(cleared.auth, "waiting");
+      expect(cleared.loginOptions()?.backendUrl).toBe("https://api2.cursor.sh");
+      yield* Effect.sync(() => cleared.complete.resolve());
+      yield* phase(cleared.auth, "succeeded");
+
+      const gateway = yield* makeHarness({ backendUrl: "https://other-gateway.example.com/" });
+      yield* Effect.promise(() => gateway.store.save(gateway.credentials));
+      expect(yield* gateway.auth.readApiKey).toBeUndefined();
+      yield* gateway.auth.controller.start(owner);
+      yield* phase(gateway.auth, "waiting");
+      expect(gateway.loginOptions()?.backendUrl).toBe("https://other-gateway.example.com");
+      yield* Effect.sync(() => gateway.complete.resolve());
+      yield* phase(gateway.auth, "succeeded");
+
+      const malformed = yield* makeHarness({ backendUrl: "///" });
+      yield* Effect.promise(() => malformed.store.save(malformed.credentials));
+      expect(yield* malformed.auth.readApiKey).toBeUndefined();
+      expect(Exit.isFailure(yield* Effect.exit(malformed.auth.controller.start(owner)))).toBe(true);
+    }),
+  );
 });

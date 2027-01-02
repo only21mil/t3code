@@ -38,7 +38,8 @@ import {
   makeProviderSnapshotSettingsSource,
   type ProviderSnapshotSettings,
 } from "@t3tools/provider-core/server/snapshotSettings";
-import { DEFAULT_CURSOR_API_ENDPOINT } from "./apiKey.ts";
+import { DEFAULT_CURSOR_API_ENDPOINT, isDefaultCursorBackendUrl } from "./apiKey.ts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import { readCursorEnabledPlugins } from "./enabledPlugins.ts";
 import { probeCursorSkills } from "./skills.ts";
 import { makeCursorAuth } from "./auth.ts";
@@ -110,7 +111,17 @@ export const CursorDriver: ProviderDriver<
       yield* CursorAgentSdk.CursorAgentSdkRunner,
       environment,
     );
+    const windows = (yield* HostProcess.Platform) === "win32";
     const processEnv = yield* mergeProviderInstanceEnvironment(environment);
+    const entryDefinesBackendUrl =
+      environment?.some(
+        (variable) =>
+          (windows ? variable.name.toUpperCase() : variable.name) === "CURSOR_BACKEND_URL",
+      ) ?? false;
+    const instanceEnv: NodeJS.ProcessEnv =
+      entryDefinesBackendUrl && processEnv.CURSOR_BACKEND_URL === undefined
+        ? { ...processEnv, CURSOR_BACKEND_URL: "" }
+        : processEnv;
     const continuationIdentity = defaultProviderContinuationIdentity({
       driverKind: DRIVER_KIND,
       instanceId,
@@ -146,7 +157,10 @@ export const CursorDriver: ProviderDriver<
       instanceId,
       displayName: displayName ?? "Grok Build",
       enabled,
-      ...(processEnv.CURSOR_API_KEY ? { apiKey: processEnv.CURSOR_API_KEY } : {}),
+      ...(instanceEnv.CURSOR_API_KEY ? { apiKey: instanceEnv.CURSOR_API_KEY } : {}),
+      ...(instanceEnv.CURSOR_BACKEND_URL === undefined
+        ? {}
+        : { backendUrl: instanceEnv.CURSOR_BACKEND_URL }),
       store: credentials.store,
       credentialBinding: credentials.binding,
       onChanged: (signedIn): Effect.Effect<void, ProviderSetupError> =>
@@ -166,9 +180,14 @@ export const CursorDriver: ProviderDriver<
           ),
         ),
     });
-    const endpoint = config.apiEndpoint?.trim() || processEnv.CURSOR_API_ENDPOINT?.trim();
+    const endpoint = config.apiEndpoint?.trim() || instanceEnv.CURSOR_API_ENDPOINT?.trim();
+    const hasCustomEndpoint =
+      (endpoint !== undefined &&
+        endpoint !== "" &&
+        endpoint.replace(/\/$/, "") !== DEFAULT_CURSOR_API_ENDPOINT) ||
+      !isDefaultCursorBackendUrl(instanceEnv.CURSOR_BACKEND_URL);
     const [enabledPlugins, invalidatePlugins] = yield* Effect.cachedInvalidateWithTTL(
-      endpoint && endpoint.replace(/\/$/, "") !== DEFAULT_CURSOR_API_ENDPOINT
+      hasCustomEndpoint
         ? Effect.succeed([])
         : auth.requireApiKey.pipe(
             Effect.flatMap(readCursorEnabledPlugins),
@@ -198,7 +217,7 @@ export const CursorDriver: ProviderDriver<
       Effect.orElseSucceed(() => undefined),
       Effect.flatMap((apiKey) =>
         readCursorUsageLimits(effectiveConfig, {
-          ...processEnv,
+          ...instanceEnv,
           CURSOR_API_KEY: apiKey,
         }),
       ),
@@ -281,7 +300,7 @@ export const CursorDriver: ProviderDriver<
         checkCursorProviderStatus(
           effectiveConfig,
           {
-            ...processEnv,
+            ...instanceEnv,
             CURSOR_API_KEY: apiKey,
           },
           auth.usesApiKey ? "api-key" : "browser",
@@ -295,7 +314,7 @@ export const CursorDriver: ProviderDriver<
               ),
             (snapshot) =>
               readCursorUsageLimits(effectiveConfig, {
-                ...processEnv,
+                ...instanceEnv,
                 CURSOR_API_KEY: apiKey,
               }).pipe(Effect.map((usageLimits) => ({ ...snapshot, usageLimits }))),
           ),

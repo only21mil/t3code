@@ -178,10 +178,16 @@ describe("CursorSdkCatalog", () => {
         );
         const serverSnapshot = yield* catalog.read("entry-key");
         const defaultOverrideSnapshot = yield* catalog.read("entry-key", "https://api.cursor.com/");
+        const api2OverrideSnapshot = yield* catalog.read("entry-key", "https://api2.cursor.sh/");
+        const clearedOverrideSnapshot = yield* catalog.read("entry-key", "");
+        const blankOverrideSnapshot = yield* catalog.read("entry-key", "   ");
 
         expect(entrySnapshot.endpoint).toBe("https://entry-gateway.example.com");
         expect(serverSnapshot.endpoint).toBe("https://server-gateway.example.com");
         expect(defaultOverrideSnapshot.endpoint).toBeUndefined();
+        expect(api2OverrideSnapshot.endpoint).toBeUndefined();
+        expect(clearedOverrideSnapshot.endpoint).toBeUndefined();
+        expect(blankOverrideSnapshot.endpoint).toBeUndefined();
         expect(requests).toEqual(
           expect.arrayContaining([
             "https://entry-gateway.example.com/custom/v1/me",
@@ -192,7 +198,60 @@ describe("CursorSdkCatalog", () => {
             "https://api.cursor.com/v1/models",
           ]),
         );
+        expect(requests.some((url) => url.startsWith("https://api2.cursor.sh/"))).toBe(false);
+        expect(requests.filter((url) => url === "https://api.cursor.com/v1/models")).toHaveLength(
+          1,
+        );
+        expect(requests.filter((url) => url === "https://api.cursor.com/v1/me")).toHaveLength(4);
       }),
+  );
+
+  it.effect("rejects malformed nonblank backend URL overrides before making requests", () =>
+    Effect.gen(function* () {
+      const requests: Array<string> = [];
+      const client = HttpClient.make((request) => {
+        requests.push(request.url);
+        return Effect.succeed(HttpClientResponse.fromWeb(request, Response.json(user)));
+      });
+      const catalog = yield* CursorSdkCatalog.CursorSdkCatalog.pipe(
+        Effect.provide(
+          CursorSdkCatalog.layer.pipe(
+            Layer.provide(Layer.succeed(HttpClient.HttpClient, client)),
+            Layer.provide(
+              ConfigProvider.layer(
+                ConfigProvider.fromUnknown({
+                  CURSOR_BACKEND_URL: "https://server-gateway.example.com/",
+                }),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      for (const invalidUrl of ["/", "///", "not-a-url", "ftp://gateway.example.com"]) {
+        const result = yield* catalog.read("entry-key", invalidUrl).pipe(Effect.exit);
+        expect(Exit.isFailure(result)).toBe(true);
+        if (Exit.isFailure(result)) {
+          expect(Cause.squash(result.cause)).toMatchObject({ authenticationFailure: false });
+        }
+      }
+      expect(requests).toEqual([]);
+
+      const badServerCatalog = yield* CursorSdkCatalog.CursorSdkCatalog.pipe(
+        Effect.provide(
+          CursorSdkCatalog.layer.pipe(
+            Layer.provide(Layer.succeed(HttpClient.HttpClient, client)),
+            Layer.provide(
+              ConfigProvider.layer(ConfigProvider.fromUnknown({ CURSOR_BACKEND_URL: "///" })),
+            ),
+          ),
+        ),
+      );
+      expect(Exit.isFailure(yield* badServerCatalog.read("entry-key").pipe(Effect.exit))).toBe(
+        true,
+      );
+      expect(requests).toEqual([]);
+    }),
   );
 
   it.effect("does not share cached models across different backend URLs for the same key", () =>
@@ -222,9 +281,12 @@ describe("CursorSdkCatalog", () => {
       expect(second.models.map((item) => item.id)).toEqual(["model-b"]);
       expect(first.endpoint).toBe("https://gateway-a.example.com");
       expect(second.endpoint).toBe("https://gateway-b.example.com");
+      const api2 = yield* catalog.read("shared-key", "https://api2.cursor.sh/");
+      expect(api2.endpoint).toBeUndefined();
       expect(modelCalls).toEqual([
         "https://gateway-a.example.com",
         "https://gateway-b.example.com",
+        "https://api.cursor.com",
       ]);
     }),
   );

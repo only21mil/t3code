@@ -84,6 +84,14 @@ describe("Cursor usage limits", () => {
         ["", { CURSOR_API_ENDPOINT: "http://localhost:3000", CURSOR_API_KEY: "api-key" }],
         ["", { CURSOR_API_ENDPOINT: "https://cursor-proxy.example", CURSOR_API_KEY: "api-key" }],
         ["https://cursor-proxy.example", { CURSOR_API_KEY: "api-key" }],
+        [
+          "",
+          {
+            CURSOR_BACKEND_URL: "https://private-gateway.example.com/",
+            CURSOR_API_KEY: "api-key",
+          },
+        ],
+        ["", { CURSOR_BACKEND_URL: "///", CURSOR_API_KEY: "api-key" }],
       ] as const) {
         const limits = yield* readCursorUsageLimits({ apiEndpoint }, environment).pipe(
           Effect.provideService(
