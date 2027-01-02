@@ -416,6 +416,69 @@ describe("partitioning with the hosts' own priority reads", () => {
       ["others", ["https://dev.azure.com/org-b/project/_git/web/pullrequest/42"]],
     ]);
   });
+
+  it("matches legacy Azure DevOps host aliases with the same dev.azure.com URL while keeping other org hosts separate", () => {
+    const mainAzure = entry({
+      number: 42,
+      provider: SourceControlProviderKind.make("azure-devops"),
+      host: "dev.azure.com",
+      repository: "web",
+      url: "https://dev.azure.com/acme/platform/_git/web/pullrequest/42",
+      updatedAt: "2026-07-03T00:00:00Z",
+    });
+    const authoredLegacy = entry({
+      number: 42,
+      provider: SourceControlProviderKind.make("azure-devops"),
+      host: "acme.visualstudio.com",
+      repository: "web",
+      url: "https://dev.azure.com/acme/platform/_git/web/pullrequest/42",
+      updatedAt: "2026-07-01T00:00:00Z",
+    });
+    const otherOrgLegacy = entry({
+      number: 42,
+      provider: SourceControlProviderKind.make("azure-devops"),
+      host: "other.visualstudio.com",
+      repository: "web",
+      url: "https://dev.azure.com/acme/platform/_git/web/pullrequest/42",
+      updatedAt: "2026-07-02T00:00:00Z",
+    });
+    const mainShorthand = entry({
+      number: 43,
+      provider: SourceControlProviderKind.make("azure-devops"),
+      host: "dev.azure.com",
+      repository: "api",
+      url: "https://dev.azure.com/acme/_git/api/pullrequest/43",
+      updatedAt: "2026-07-03T00:00:00Z",
+    });
+    const authoredShorthandLegacy = entry({
+      number: 43,
+      provider: SourceControlProviderKind.make("azure-devops"),
+      host: "acme.visualstudio.com",
+      repository: "api",
+      url: "https://dev.azure.com/acme/_git/api/pullrequest/43",
+      updatedAt: "2026-07-01T00:00:00Z",
+    });
+    const groups = partitionPullRequestsWithPriority(
+      [mainAzure, otherOrgLegacy, mainShorthand],
+      [authoredLegacy, authoredShorthandLegacy],
+      [],
+    );
+    expect(
+      groups.map((group) => [group.key, group.entries.map((item) => [item.host, item.url])]),
+    ).toEqual([
+      [
+        "authored",
+        [
+          ["dev.azure.com", "https://dev.azure.com/acme/platform/_git/web/pullrequest/42"],
+          ["dev.azure.com", "https://dev.azure.com/acme/_git/api/pullrequest/43"],
+        ],
+      ],
+      [
+        "others",
+        [["other.visualstudio.com", "https://dev.azure.com/acme/platform/_git/web/pullrequest/42"]],
+      ],
+    ]);
+  });
 });
 
 const ENV_1 = "env-1" as EnvironmentId;

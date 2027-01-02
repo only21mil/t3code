@@ -284,6 +284,15 @@ function pullRequestListEntryRepositoryKey(
     if (parsedHost === entryHost || canonicalParsed.startsWith(`${entryHost}/`)) {
       return canonicalParsed;
     }
+    const slash = canonicalParsed.indexOf("/");
+    if (
+      slash >= 0 &&
+      sourceControlClients.canonicalRepositoryKey(
+        `${entryHost}/${canonicalParsed.slice(slash + 1)}`,
+      ) === canonicalParsed
+    ) {
+      return canonicalParsed;
+    }
   }
   return sourceControlClients.canonicalRepositoryKey(
     `${entry.host}/${entry.repository}`.toLowerCase(),

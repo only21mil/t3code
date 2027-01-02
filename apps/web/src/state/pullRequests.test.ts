@@ -614,6 +614,55 @@ describe("pull request list answers across a reload", () => {
     ]);
   });
 
+  it("deduplicates legacy Azure DevOps host aliases across environments while keeping other org hosts separate", () => {
+    const storage = makeStorage();
+    rememberPullRequestListAnswer(
+      storage,
+      { environmentId: local, input },
+      answer([
+        {
+          ...listEntry(42, "2026-07-03T00:00:00Z"),
+          provider: SourceControlProviderKind.make("azure-devops"),
+          host: "dev.azure.com",
+          repository: "web",
+          url: "https://dev.azure.com/acme/platform/_git/web/pullrequest/42",
+        },
+      ]),
+    );
+    rememberPullRequestListAnswer(
+      storage,
+      { environmentId: remote, input },
+      answer([
+        {
+          ...listEntry(42, "2026-07-01T00:00:00Z"),
+          provider: SourceControlProviderKind.make("azure-devops"),
+          host: "acme.visualstudio.com",
+          repository: "web",
+          url: "https://acme.visualstudio.com/platform/_git/web/pullrequest/42",
+        },
+        {
+          ...listEntry(42, "2026-07-02T00:00:00Z"),
+          provider: SourceControlProviderKind.make("azure-devops"),
+          host: "other.visualstudio.com",
+          repository: "web",
+          url: "https://other.visualstudio.com/platform/_git/web/pullrequest/42",
+        },
+      ]),
+    );
+    const restored = restorePullRequestList(storage, [
+      { environmentId: local, input },
+      { environmentId: remote, input },
+    ]);
+    expect(restored?.entries.map((row) => [row.environmentId, row.host, row.url])).toEqual([
+      [local, "dev.azure.com", "https://dev.azure.com/acme/platform/_git/web/pullrequest/42"],
+      [
+        remote,
+        "other.visualstudio.com",
+        "https://other.visualstudio.com/platform/_git/web/pullrequest/42",
+      ],
+    ]);
+  });
+
   it("names the environment whose list failed while the others' rows still show", () => {
     const failure = new Error(
       "Relay could not reach the environment endpoint (endpoint_request_failed).",
