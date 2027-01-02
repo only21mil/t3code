@@ -41,13 +41,13 @@ import { useTheme } from "../../ui/theme.ts";
 import { requestConnectOnboarding } from "./connectOnboarding.ts";
 import { chooseOption, confirmAlert, showAlert } from "../../ui/uikit.ts";
 
-const linkedAtFormatter = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
-
 function linkedAtLabel(value: string, resolve: MessageResolver): string {
   const linkedAt = new Date(value);
   return Number.isNaN(linkedAt.getTime())
     ? resolve(msg("Link date unavailable"))
-    : resolve(msg`Linked ${{ date: linkedAtFormatter.format(linkedAt) }}`);
+    : resolve(
+        msg`Linked ${{ date: new Intl.DateTimeFormat(undefined, { dateStyle: "medium" }).format(linkedAt) }}`,
+      );
 }
 
 function endpointLabel(
