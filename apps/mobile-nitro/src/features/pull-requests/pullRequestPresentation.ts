@@ -1,3 +1,4 @@
+import { pullRequestChangedFilesCount } from "@t3tools/client-runtime/pull-request-file-count";
 import { pullRequestReviewerEntries } from "@t3tools/client-runtime/pull-request-reviewers";
 import {
   allowedPullRequestMergeMethods,
@@ -367,18 +368,20 @@ export function pullRequestChangedFilesLabel(
   hasMore: boolean,
   resolve: MessageResolver,
 ): ReadonlyArray<string> {
-  if (hasMore && (reported === undefined || reported < loaded)) {
+  const count = pullRequestChangedFilesCount(loaded, reported, hasMore);
+  if (count.kind === "at-least") {
     return [
       resolve(
-        msg`${plural({ count: loaded }, { one: part`${{ count: loaded }}+ files`, other: part`${{ count: loaded }}+ files` })}`,
+        msg`${plural({ count: count.loaded }, { one: part`${{ count: count.loaded }}+ files`, other: part`${{ count: count.loaded }}+ files` })}`,
       ),
     ];
   }
-  const total = Math.max(reported ?? 0, loaded);
   return [
     resolve(
-      msg`${plural({ count: total }, { one: part`${{ count: total }} changed file`, other: part`${{ count: total }} changed files` })}`,
+      msg`${plural({ count: count.total }, { one: part`${{ count: count.total }} changed file`, other: part`${{ count: count.total }} changed files` })}`,
     ),
-    ...(loaded < total ? [resolve(msg`${{ shown: loaded }} of ${{ total }} shown`)] : []),
+    ...(count.loaded < count.total
+      ? [resolve(msg`${{ shown: count.loaded }} of ${{ total: count.total }} shown`)]
+      : []),
   ];
 }

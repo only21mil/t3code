@@ -1,4 +1,5 @@
 import { NativeScrollView } from "../../native/NativeScrollViewMarker";
+import { pullRequestChangedFilesCount } from "@t3tools/client-runtime/pull-request-file-count";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
 import { AnimatedLegendList } from "@legendapp/list/reanimated";
 import { StackActions, useNavigation, type StaticScreenProps } from "@react-navigation/native";
@@ -78,32 +79,64 @@ function loadingRowCount(files: ChangedFiles) {
   return Math.min(files.pr?.changedFiles ?? 4, 6);
 }
 
+function changedFilesCountParts(
+  loaded: number,
+  reported: number | undefined,
+  hasMore: boolean,
+  resolve: MessageResolver,
+): ReadonlyArray<string> {
+  const count = pullRequestChangedFilesCount(loaded, reported, hasMore);
+  if (count.kind === "at-least") {
+    return [
+      resolve(
+        msg`${plural(
+          { count: count.loaded },
+          {
+            one: part`${{ count: count.loaded }}+ files`,
+            other: part`${{ count: count.loaded }}+ files`,
+          },
+        )}`,
+      ),
+    ];
+  }
+  return [
+    resolve(
+      msg`${plural(
+        { count: count.total },
+        {
+          one: part`${{ count: count.total }} changed file`,
+          other: part`${{ count: count.total }} changed files`,
+        },
+      )}`,
+    ),
+    ...(count.loaded < count.total
+      ? [resolve(msg`${{ shown: count.loaded }} of ${{ total: count.total }} shown`)]
+      : []),
+  ];
+}
+
 function describeFiles(
   parsed: Extract<ReviewParsedDiff, { readonly kind: "files" }>,
-  { filter, viewed }: ChangedFiles,
+  { diff, filter, pr, viewed }: ChangedFiles,
   resolve: MessageResolver,
 ) {
   const count = parsed.fileCount;
-  return [
+  const countParts =
     filter.hiddenCount || filter.hiddenViewedCount
-      ? resolve(
-          msg`${plural(
-            { count },
-            {
-              one: part`${{ count }} visible file`,
-              other: part`${{ count }} visible files`,
-            },
-          )}`,
-        )
-      : resolve(
-          msg`${plural(
-            { count },
-            {
-              one: part`${{ count }} changed file`,
-              other: part`${{ count }} changed files`,
-            },
-          )}`,
-        ),
+      ? [
+          resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`${{ count }} visible file`,
+                other: part`${{ count }} visible files`,
+              },
+            )}`,
+          ),
+        ]
+      : changedFilesCountParts(count, pr?.changedFiles, diff.nextCursor !== null, resolve);
+  return [
+    ...countParts,
     !viewed.supported
       ? null
       : filter.hideViewedFiles

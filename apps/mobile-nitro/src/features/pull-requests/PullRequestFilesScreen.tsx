@@ -29,6 +29,7 @@ import {
   usePullRequestFilesViewed,
   withoutTestFiles,
 } from "./pullRequestDiff.ts";
+import { pullRequestChangedFilesLabel } from "./pullRequestPresentation.ts";
 import { useSafeArea } from "../../ui/safeArea.ts";
 
 type Rows = {
@@ -201,6 +202,11 @@ export function PullRequestFilesScreen(props?: { readonly inspector?: PullReques
     useAtomValue(pullRequests.detail(pullRequestTarget(params))),
     () => null,
   );
+  const reportedChangedFiles =
+    detail?.changedFiles ??
+    (params.initialSummary && "changedFiles" in params.initialSummary
+      ? params.initialSummary.changedFiles
+      : undefined);
   const ownDiff = usePullRequestDiff(params);
   const diff = inspector?.diff ?? ownDiff;
   const pull = usePullRefresh(diff.refresh);
@@ -269,9 +275,18 @@ export function PullRequestFilesScreen(props?: { readonly inspector?: PullReques
     }
     const viewedCount = parsed.files.filter((file) => viewed.isViewed(file.path)).length;
     const summary = [
-      m(
-        msg`${plural({ count: parsed.fileCount }, { one: part`${{ count: parsed.fileCount }} file`, other: part`${{ count: parsed.fileCount }} files` })}`,
-      ),
+      ...(hideTests
+        ? [
+            m(
+              msg`${plural({ count: parsed.fileCount }, { one: part`${{ count: parsed.fileCount }} file`, other: part`${{ count: parsed.fileCount }} files` })}`,
+            ),
+          ]
+        : pullRequestChangedFilesLabel(
+            parsed.fileCount,
+            reportedChangedFiles,
+            diff.nextCursor !== null,
+            m,
+          )),
       `+${parsed.additions} −${parsed.deletions}`,
       viewed.supported
         ? m(
@@ -315,6 +330,7 @@ export function PullRequestFilesScreen(props?: { readonly inspector?: PullReques
     diff.nextCursor,
     collapsed,
     hideTests,
+    reportedChangedFiles,
     selectedPath,
     rows,
     viewed,
