@@ -550,6 +550,54 @@ describe("pull request list answers across a reload", () => {
     expect(restored?.nextCursors).toEqual({});
   });
 
+  it("deduplicates overlapping cached entries regardless of host or repository casing", () => {
+    const storage = makeStorage();
+    rememberPullRequestListAnswer(
+      storage,
+      { environmentId: local, input },
+      answer([
+        {
+          ...listEntry(42, "2026-07-03T00:00:00Z"),
+          host: "github.com",
+          repository: "org/repo",
+          url: "https://github.com/org/repo/pull/42",
+        },
+        {
+          ...listEntry(43, "2026-07-02T00:00:00Z"),
+          host: "GitHub.com",
+          repository: "org/repo",
+          url: "https://GitHub.com/org/repo/pull/43",
+        },
+      ]),
+    );
+    rememberPullRequestListAnswer(
+      storage,
+      { environmentId: remote, input },
+      answer([
+        {
+          ...listEntry(42, "2026-07-01T00:00:00Z"),
+          host: "github.com",
+          repository: "Org/Repo",
+          url: "https://github.com/Org/Repo/pull/42",
+        },
+        {
+          ...listEntry(43, "2026-07-01T00:00:00Z"),
+          host: "github.com",
+          repository: "org/repo",
+          url: "https://github.com/org/repo/pull/43",
+        },
+      ]),
+    );
+    const restored = restorePullRequestList(storage, [
+      { environmentId: local, input },
+      { environmentId: remote, input },
+    ]);
+    expect(restored?.entries.map((row) => [row.environmentId, row.number])).toEqual([
+      [local, 42],
+      [local, 43],
+    ]);
+  });
+
   it("names the environment whose list failed while the others' rows still show", () => {
     const failure = new Error(
       "Relay could not reach the environment endpoint (endpoint_request_failed).",

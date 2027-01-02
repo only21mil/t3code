@@ -504,7 +504,7 @@ export function restorePullRequestList(
   // Answers kept before the projects were reassigned between environments can overlap.
   const seen = new Set<string>();
   const entries = merged.entries.filter((entry) => {
-    const key = `${entry.host}:${entry.repository}#${entry.number}`;
+    const key = `${entry.host.toLowerCase()}:${entry.repository.toLowerCase()}#${entry.number}`;
     if (seen.has(key)) return false;
     seen.add(key);
     return true;
