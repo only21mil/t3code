@@ -584,6 +584,10 @@ function splitBodyAt(
     }
     const fenceMatch = FENCE_PATTERN.exec(line);
     if (openFence === null && fenceMatch !== null) {
+      if (afterCommentOpener && isInComment(index)) {
+        markdown.push(line);
+        continue;
+      }
       const ordered = LIST_ITEM_PATTERN.exec(line)?.[1];
       const canBeProse = ordered !== undefined && ordered !== "1";
       const canBeIndentedCode = INDENTED_CODE_PATTERN.test(

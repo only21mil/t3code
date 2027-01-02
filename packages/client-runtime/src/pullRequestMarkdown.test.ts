@@ -375,8 +375,16 @@ describe("pull request body segmentation", () => {
       `  <table><tr><td>${old}</td></tr></table>`,
       "  -->",
     ].join("\n");
+    const withPreFence = [
+      "- <!--",
+      `  <table><tr><td>${old}</td><td><pre>`,
+      "  ```js",
+      "  example()",
+      "  ```</pre></td></tr></table>",
+      "  -->",
+    ].join("\n");
 
-    for (const hiddenComment of [comment, blankInsideTable, blankBeforeTable]) {
+    for (const hiddenComment of [comment, blankInsideTable, blankBeforeTable, withPreFence]) {
       expect(split(`${hiddenComment}\n\n${fresh}`)).toEqual([
         { id: "markdown:0", kind: "markdown", text: hiddenComment, sourceOffset: 0 },
         { id: "attachment:1", kind: "attachment", url: fresh, media: "video" },
