@@ -758,23 +758,25 @@ private constructor(
         "|(?<!(?<!\\\\)`)(`+)(?!`)[\\s\\S]+?(?<!`)\\2(?!`)" +
         // 3: image alt, 4/5: its destination
         "|!\\[([^\\]]*)\\]\\((?:<([^>\\n]+)>|([^)\\s]+))(?:\\s+\"[^\"]*\")?\\)" +
-        // 6: link label, 7/8: its destination
+        // 6: linked image alt, 7/8: its image destination, 9/10: its link destination
+        "|\\[!\\[([^\\]]*)\\]\\((?:<([^>\\n]+)>|([^)\\s]+))(?:\\s+\"[^\"]*\")?\\)\\]\\((?:<([^>\\n]+)>|([^)\\s]+))(?:\\s+\"[^\"]*\")?\\)" +
+        // 11: link label, 12/13: its destination
         "|\\[((?:\\\\.|[^\\]\\\\])+)\\]\\((?:<([^>\\n]+)>|([^)\\s]+))(?:\\s+\"[^\"]*\")?\\)" +
-        // 9/10: strong
+        // 14/15: strong
         "|\\*\\*([^*]+)\\*\\*" +
         "|(?<![A-Za-z0-9_])__([^_]+)__(?![A-Za-z0-9_])" +
-        // 11: strikethrough
+        // 16: strikethrough
         "|~~([^~]+)~~" +
-        // 12/13: emphasis; an underscore inside a word (snake_case) is text
+        // 17/18: emphasis; an underscore inside a word (snake_case) is text
         "|(?<!\\*)\\*([^*\\n]+)\\*(?!\\*)" +
         "|(?<![A-Za-z0-9_])_([^_\\n]+)_(?![A-Za-z0-9_])" +
-        // 14: <scheme:autolink>, 15: <mail@autolink>
+        // 19: <scheme:autolink>, 20: <mail@autolink>
         "|<([A-Za-z][A-Za-z0-9+.-]{1,31}:[^\\s<>]*)>" +
         "|<([^\\s<>@]+@[^\\s<>@]+\\.[^\\s<>@]+)>" +
-        // 16: bare URL
+        // 21: bare URL
         "|(https?://[^\\s<>()]+)" +
         "|<(?i:br)\\s*/?>" +
-        // 17: a character reference
+        // 22: a character reference
         "|&(#[0-9]{1,7}|#[xX][0-9a-fA-F]{1,6}|[A-Za-z][A-Za-z0-9]{1,31});"
 
     private val INLINE_RE = Regex(INLINE_PATTERN)
@@ -782,11 +784,11 @@ private constructor(
     // Used only by a document that defines link references, so no other pays for these.
     private val INLINE_REF_RE = Regex(
       INLINE_PATTERN +
-        // 18: image alt, 19: its reference (absent or empty: the alt)
+        // 23: image alt, 24: its reference (absent or empty: the alt)
         "|!\\[([^\\]]*)\\](?:\\[([^\\]]*)\\])?" +
-        // 20: link label, 21: its reference (empty: the label)
+        // 25: link label, 26: its reference (empty: the label)
         "|\\[((?:\\\\.|[^\\]\\\\])+)\\]\\[([^\\]]*)\\]" +
-        // 22: a label that is its own reference
+        // 27: a label that is its own reference
         "|\\[((?:\\\\.|[^\\]\\\\])+)\\]",
     )
 
@@ -1745,28 +1747,34 @@ private constructor(
         if (match.range.first > cursor) appendText(sb, input, cursor, match.range.first, context, inLinkLabel)
         val escaped = match.groups[1]?.value
         val codeText = match.groups[2]?.let { codeSpanText(match.value, it.value.length) }
-        var imgAlt = match.groups[3]?.value
-        var imgUrl = match.groups[4]?.value ?: match.groups[5]?.value
-        var linkLabel = match.groups[6]?.value
-        var linkUrl = match.groups[7]?.value ?: match.groups[8]?.value
-        val bold = match.groups[9]?.value ?: match.groups[10]?.value
-        val strike = match.groups[11]?.value
-        val italic = match.groups[12]?.value ?: match.groups[13]?.value
-        val autolink = match.groups[14]?.value
-        val mailAutolink = match.groups[15]?.value
-        val bareUrl = match.groups[16]?.value
-        val entity = match.groups[17]?.value
+        var imgAlt = match.groups[3]?.value ?: match.groups[6]?.value
+        var imgUrl = match.groups[4]?.value
+          ?: match.groups[5]?.value
+          ?: match.groups[7]?.value
+          ?: match.groups[8]?.value
+        var linkLabel = match.groups[11]?.value
+        var linkUrl = match.groups[9]?.value
+          ?: match.groups[10]?.value
+          ?: match.groups[12]?.value
+          ?: match.groups[13]?.value
+        val bold = match.groups[14]?.value ?: match.groups[15]?.value
+        val strike = match.groups[16]?.value
+        val italic = match.groups[17]?.value ?: match.groups[18]?.value
+        val autolink = match.groups[19]?.value
+        val mailAutolink = match.groups[20]?.value
+        val bareUrl = match.groups[21]?.value
+        val entity = match.groups[22]?.value
         var unresolved = false
         if (withReferences) {
-          val refImageAlt = match.groups[18]?.value
-          val refLabel = match.groups[20]?.value ?: match.groups[22]?.value
+          val refImageAlt = match.groups[23]?.value
+          val refLabel = match.groups[25]?.value ?: match.groups[27]?.value
           if (refImageAlt != null) {
-            val reference = match.groups[19]?.value.orEmpty().ifEmpty { refImageAlt }
+            val reference = match.groups[24]?.value.orEmpty().ifEmpty { refImageAlt }
             imgUrl = context.reference(reference)
             imgAlt = refImageAlt
             unresolved = imgUrl == null
           } else if (refLabel != null) {
-            val reference = match.groups[21]?.value.orEmpty().ifEmpty { refLabel }
+            val reference = match.groups[26]?.value.orEmpty().ifEmpty { refLabel }
             linkUrl = context.reference(reference)
             linkLabel = refLabel
             unresolved = linkUrl == null
@@ -1822,6 +1830,15 @@ private constructor(
               sb.length,
               EXCLUSIVE,
             )
+            // Wrap linked images directly so file-link pills do not replace the thumbnail.
+            if (linkUrl != null) {
+              sb.setSpan(
+                MarkdownLinkSpan(linkUrl, style.linkColor, underline = false),
+                start,
+                sb.length,
+                EXCLUSIVE,
+              )
+            }
           }
           linkLabel != null && linkUrl != null -> {
             val variant = context.variantFor(linkUrl)
@@ -2787,6 +2804,13 @@ internal class MarkdownTextView(context: Context) : ViewGroup(context) {
     val img = spanned.getSpans(offset, offset, MarkdownImageSpan::class.java).firstOrNull()
       ?: if (offset > 0) spanned.getSpans(offset - 1, offset, MarkdownImageSpan::class.java).firstOrNull() else null
     if (img != null) {
+      val link = spanned
+        .getSpans(spanned.getSpanStart(img), spanned.getSpanEnd(img), MarkdownLinkSpan::class.java)
+        .firstOrNull()
+      if (link != null) {
+        activeLinkUrl = link.url
+        return
+      }
       activeImageUrl = img.url
       return
     }

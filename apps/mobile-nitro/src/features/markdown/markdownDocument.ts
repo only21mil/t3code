@@ -1177,6 +1177,7 @@ export function rewriteInlineMarkdownImageUrls(
   markdown: string,
   replacements: ReadonlyMap<string, string>,
   videos?: ReadonlyMap<string, { readonly name: string; readonly destination: string }>,
+  options?: { readonly inlineOnly?: boolean },
 ): string {
   const hasHtmlImage = /<img\b/i.test(markdown);
   if (!hasHtmlImage && ((!videos?.size && replacements.size === 0) || !markdown.includes("!["))) {
@@ -1206,10 +1207,14 @@ export function rewriteInlineMarkdownImageUrls(
       return startOfText > 0 ? linked + source.slice(startOfText) : source;
     }
 
+    const limit =
+      options?.inlineOnly && !(inContainer && line !== source)
+        ? (splitParagraphLineImages(line, definitions)?.prefix.length ?? line.length)
+        : line.length;
     let out = "";
     let cursor = 0;
     let pos = 0;
-    while (pos < line.length) {
+    while (pos < limit) {
       const ch = line[pos]!;
       if (ch === "`" && !isEscapedAt(line, pos)) {
         let ticks = 1;
@@ -1224,7 +1229,7 @@ export function rewriteInlineMarkdownImageUrls(
       }
       if (ch === "!" && line[pos + 1] === "[") {
         const parsed = parseMarkdownImageAt(line, pos, definitions);
-        if (parsed !== null) {
+        if (parsed !== null && parsed.end <= limit) {
           const replacement = replacements.get(parsed.image.url);
           if (replacement !== undefined) {
             if (parsed.destStart >= 0 && parsed.destEnd >= parsed.destStart) {
@@ -1244,12 +1249,14 @@ export function rewriteInlineMarkdownImageUrls(
       }
       const tag = ch === "<" ? htmlImgTagAt(line, pos) : null;
       if (tag !== null) {
-        const parsed = parseHtmlImgTag(tag);
-        if (parsed !== null) {
-          out += source.slice(cursor, pos);
-          const destination = mediaDestination(replacements.get(parsed.url) ?? parsed.url);
-          out += mediaMarkdown(parsed.alt, destination, "image");
-          cursor = pos + tag.length;
+        if (pos + tag.length <= limit) {
+          const parsed = parseHtmlImgTag(tag);
+          if (parsed !== null) {
+            out += source.slice(cursor, pos);
+            const destination = mediaDestination(replacements.get(parsed.url) ?? parsed.url);
+            out += mediaMarkdown(parsed.alt, destination, "image");
+            cursor = pos + tag.length;
+          }
         }
         pos += tag.length;
         continue;
@@ -1271,7 +1278,7 @@ export function rewriteInlineMarkdownImageUrls(
   });
   const result = cursor === 0 ? markdown : out + markdown.slice(cursor);
   return videos?.size && (hasHtmlImage || replacements.size)
-    ? rewriteInlineMarkdownImageUrls(result, replacements)
+    ? rewriteInlineMarkdownImageUrls(result, replacements, undefined, options)
     : result;
 }
 

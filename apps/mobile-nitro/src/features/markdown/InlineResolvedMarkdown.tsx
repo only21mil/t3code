@@ -53,8 +53,11 @@ export function InlineResolvedMarkdown({
   }, []);
 
   const rewrittenText = useMemo(
-    () => rewriteInlineMarkdownImageUrls(props.text, signedByHref),
-    [props.text, signedByHref],
+    () =>
+      rewriteInlineMarkdownImageUrls(props.text, signedByHref, undefined, {
+        inlineOnly: props.renderImage !== undefined,
+      }),
+    [props.text, signedByHref, props.renderImage],
   );
 
   return (

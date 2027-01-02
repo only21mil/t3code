@@ -456,6 +456,55 @@ describe("inline markdown image extraction and rewriting", () => {
         new Map([["./thumb.png", "https://env/signed-thumb"]]),
       ),
     ).toBe("[![Preview](<https://env/signed-thumb>)](./thumb.png)");
+
+    const mixed = [
+      "[![Preview](./a.png)](./full.png)",
+      "",
+      "![A](./a.png)",
+      "",
+      "![B](./b.png)",
+      "",
+      "[![Thumb](./a.png)](./full.png) ![Trailing](./a.png)",
+      "![Inline](./a.png) and ![Trailing](./a.png)",
+      "- ![List](./a.png)",
+    ].join("\n");
+    const rewrittenMixed = rewriteInlineMarkdownImageUrls(
+      mixed,
+      new Map([["./a.png", "https://env/signed-a"]]),
+      undefined,
+      { inlineOnly: true },
+    );
+    expect(rewrittenMixed).toBe(
+      [
+        "[![Preview](<https://env/signed-a>)](./full.png)",
+        "",
+        "![A](./a.png)",
+        "",
+        "![B](./b.png)",
+        "",
+        "[![Thumb](<https://env/signed-a>)](./full.png) ![Trailing](./a.png)",
+        "![Inline](<https://env/signed-a>) and ![Trailing](./a.png)",
+        "- ![List](<https://env/signed-a>)",
+      ].join("\n"),
+    );
+    expect(markdownParts(rewrittenMixed)).toEqual([
+      {
+        kind: "markdown",
+        line: 0,
+        text: "[![Preview](<https://env/signed-a>)](./full.png)\n",
+      },
+      { kind: "image", line: 2, image: { alt: "A", url: "./a.png" } },
+      { kind: "image", line: 4, image: { alt: "B", url: "./b.png" } },
+      {
+        kind: "markdown",
+        line: 5,
+        text: "\n[![Thumb](<https://env/signed-a>)](./full.png)",
+      },
+      { kind: "image", line: 6, image: { alt: "Trailing", url: "./a.png" } },
+      { kind: "markdown", line: 7, text: "![Inline](<https://env/signed-a>) and" },
+      { kind: "image", line: 7, image: { alt: "Trailing", url: "./a.png" } },
+      { kind: "markdown", line: 8, text: "- ![List](<https://env/signed-a>)" },
+    ]);
   });
 
   it("extracts and rewrites nested images in lists and tables without touching code", () => {
