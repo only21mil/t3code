@@ -192,6 +192,51 @@ describe("pull request body segmentation", () => {
     ]);
   });
 
+  it("keeps captions and trailing videos when tags share a line without lifting examples", () => {
+    const first = '<video src="https://example.com/a.mp4"></video>';
+    const second = '<video src="https://example.com/b.mp4"></video>';
+    const example = '<video src="https://example.com/example.mp4"></video>';
+
+    expect(split(`${first} middle caption ${second}`)).toEqual([
+      { id: "attachment:0", kind: "attachment", url: "https://example.com/a.mp4", media: "video" },
+      { id: "markdown:1", kind: "markdown", text: " middle caption", sourceOffset: first.length },
+      { id: "attachment:2", kind: "attachment", url: "https://example.com/b.mp4", media: "video" },
+    ]);
+
+    expect(split(`${first} \\${example}`)).toEqual([
+      { id: "attachment:0", kind: "attachment", url: "https://example.com/a.mp4", media: "video" },
+      { id: "markdown:1", kind: "markdown", text: ` \\${example}`, sourceOffset: first.length },
+    ]);
+
+    expect(split(`${first} \\\\${second}`)).toEqual([
+      { id: "attachment:0", kind: "attachment", url: "https://example.com/a.mp4", media: "video" },
+      { id: "markdown:1", kind: "markdown", text: " \\\\", sourceOffset: first.length },
+      { id: "attachment:2", kind: "attachment", url: "https://example.com/b.mp4", media: "video" },
+    ]);
+
+    expect(split(`${first} \`${example}\ncontinued\``)).toEqual([
+      { id: "attachment:0", kind: "attachment", url: "https://example.com/a.mp4", media: "video" },
+      {
+        id: "markdown:1",
+        kind: "markdown",
+        text: ` \`${example}\ncontinued\``,
+        sourceOffset: first.length,
+      },
+    ]);
+
+    expect(split(`${first} \`${example}\` ${second}`)).toEqual([
+      { id: "attachment:0", kind: "attachment", url: "https://example.com/a.mp4", media: "video" },
+      { id: "markdown:1", kind: "markdown", text: ` \`${example}\``, sourceOffset: first.length },
+      { id: "attachment:2", kind: "attachment", url: "https://example.com/b.mp4", media: "video" },
+    ]);
+
+    expect(split(`${first} \\${example} ${second}`)).toEqual([
+      { id: "attachment:0", kind: "attachment", url: "https://example.com/a.mp4", media: "video" },
+      { id: "markdown:1", kind: "markdown", text: ` \\${example}`, sourceOffset: first.length },
+      { id: "attachment:2", kind: "attachment", url: "https://example.com/b.mp4", media: "video" },
+    ]);
+  });
+
   it("skips commented-out sources inside a video tag", () => {
     const hidden = '<source src="https://example.org/before.mp4">';
     const url = "https://example.org/after.mp4";
