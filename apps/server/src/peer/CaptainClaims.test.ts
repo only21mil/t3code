@@ -77,17 +77,37 @@ const makeMachine = Effect.fn(function* (
   kept?: {
     readonly database: Context.Context<SqlClient.SqlClient>;
     readonly linking: Context.Context<Layer.Success<ReturnType<typeof layerLinkingEnvironment>>>;
+    readonly wrapProjections?: (
+      store: ProjectionStore.ProjectionStoreV2["Service"],
+    ) => ProjectionStore.ProjectionStoreV2["Service"];
   },
 ) {
   const database = kept?.database ?? (yield* SqlitePersistence.layerMemory.pipe(Layer.build));
   const linking = kept?.linking ?? (yield* layerLinkingEnvironment(descriptor).pipe(Layer.build));
   const layerDatabase = Layer.succeedContext(database);
+  const rawProjections = ProjectionStore.layer.pipe(
+    Layer.provide(NodeCrypto.layer),
+    Layer.provide(layerDatabase),
+  );
+  const layerProjections =
+    kept?.wrapProjections === undefined
+      ? rawProjections
+      : Layer.effectContext(
+          Layer.build(rawProjections).pipe(
+            Effect.map((context) =>
+              Context.add(
+                context,
+                ProjectionStore.ProjectionStoreV2,
+                kept.wrapProjections!(Context.get(context, ProjectionStore.ProjectionStoreV2)),
+              ),
+            ),
+          ),
+        );
   const layerThreads = ThreadManagement.layer.pipe(
     Layer.provideMerge(CommandReceiptStore.layer.pipe(Layer.provide(layerDatabase))),
     Layer.provideMerge(
       Layer.mergeAll(
         layerDatabase,
-        ProjectionStore.layer.pipe(Layer.provide(NodeCrypto.layer), Layer.provide(layerDatabase)),
         ProviderReplayHarness.layerWithRegistry(
           { name: `captain-claims-${descriptor.label}` },
           ProviderAdapterRegistry.layerFromAdapters([adapter]),
@@ -101,6 +121,7 @@ const makeMachine = Effect.fn(function* (
             ),
           },
         ),
+        layerProjections,
         ServerSettings.layerTest({ captainsEnabled: true }),
       ),
     ),
@@ -605,14 +626,348 @@ live(
   Effect.gen(function* () {
     const { here, there } = yield* setup();
     const childId = ThreadId.make("thread:remote-helper");
+    const createRemoteHelper = Effect.fn(function* (
+      parentThreadId: ThreadId,
+      childId: ThreadId,
+      commandSuffix: string,
+    ) {
+      yield* there.threads.dispatch({
+        type: "thread.create",
+        createdBy: "agent",
+        creationSource: "mcp",
+        commandId: CommandId.make(`command:create:${commandSuffix}`),
+        threadId: childId,
+        projectId: ProjectId.make(`project:${box.label}`),
+        title: "remote-helper",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        linkOrigin: {
+          sessionId: "peer-session",
+          label: laptop.label,
+          access: "full-access",
+        },
+        delegatedFrom: {
+          environmentId: laptop.environmentId,
+          threadId: parentThreadId,
+          title: parentThreadId.replace("thread:", ""),
+        },
+      });
+    });
+    const delegateRemoteHelper = Effect.fn(function* (
+      parentThreadId: ThreadId,
+      parentRunId: RunId,
+      childId: ThreadId,
+      commandSuffix: string,
+    ) {
+      yield* here.threads.dispatch({
+        type: "delegated_task.remote.request",
+        commandId: CommandId.make(`command:delegate:${commandSuffix}`),
+        parentThreadId,
+        parentRunId,
+        parentNodeId: NodeId.make(`node:${parentThreadId}`),
+        task: "Help out remotely",
+        title: "remote-helper",
+        driver,
+        modelSelection,
+        remoteChild: {
+          environmentId: box.environmentId,
+          threadId: childId,
+          label: box.label,
+          title: "remote-helper",
+        },
+      });
+    });
+    yield* createRemoteHelper(captainId, childId, "remote-helper");
+    const captainRun = yield* here.setRun(captainId, "running");
+    yield* delegateRemoteHelper(captainId, captainRun, childId, "remote-helper");
+    const [createdTask] = yield* tasks(here);
+    const oldUpdatedAt = "2025-01-01T00:00:00.000Z";
+    const sql = Context.get(here.kept.database, SqlClient.SqlClient);
+    yield* sql`
+      UPDATE orchestration_v2_projection_subagents
+      SET updated_at = ${oldUpdatedAt},
+          payload_json = json_set(payload_json, '$.updatedAt', ${oldUpdatedAt})
+      WHERE subagent_id = ${createdTask!.id}
+    `;
+    const [initialTask] = yield* tasks(here);
+    const initialCaptain = yield* here.read(captainId);
+    yield* here.claims.start();
+    const initialPinEvent = yield* here.orchestrator
+      .streamStoredEventsFrom({
+        threadId: captainId,
+        afterSequence: 0,
+        lifecycleOnly: true,
+      })
+      .pipe(
+        Stream.filter(
+          (
+            stored,
+          ): stored is typeof stored & {
+            readonly event: Extract<typeof stored.event, { readonly type: "subagent.updated" }>;
+          } =>
+            stored.event.type === "subagent.updated" &&
+            stored.event.payload.id === initialTask!.id &&
+            stored.event.payload.remoteChild?.pinned === false,
+        ),
+        Stream.runHead,
+        Effect.map(Option.getOrThrow),
+      );
+    assert.strictEqual(initialPinEvent.event.cleanup, true);
+    assert.strictEqual(
+      DateTime.toEpochMillis(initialPinEvent.event.payload.updatedAt),
+      DateTime.toEpochMillis(initialTask!.updatedAt),
+    );
+    assert.isAbove(
+      DateTime.toEpochMillis(initialPinEvent.event.occurredAt),
+      DateTime.toEpochMillis(initialTask!.updatedAt),
+    );
+    const [initialSyncedTask] = yield* tasks(here);
+    assert.strictEqual(initialSyncedTask?.remoteChild?.pinned, false);
+    assert.strictEqual(
+      DateTime.toEpochMillis(initialSyncedTask!.updatedAt),
+      DateTime.toEpochMillis(initialTask!.updatedAt),
+    );
+    assert.strictEqual(
+      DateTime.toEpochMillis((yield* here.read(captainId)).updatedAt),
+      DateTime.toEpochMillis(initialCaptain.updatedAt),
+    );
+    yield* there.threads.dispatch({
+      type: "thread.pin",
+      commandId: CommandId.make("command:pin:remote-helper"),
+      threadId: childId,
+      orderKey: "gm",
+    });
+    const [pinnedTask] = yield* until(
+      here,
+      captainId,
+      tasks(here),
+      ([task]) => task?.remoteChild?.pinned === true,
+    );
+    assert.strictEqual(pinnedTask?.remoteChild?.threadId, childId);
+    assert.strictEqual(
+      DateTime.toEpochMillis(pinnedTask!.updatedAt),
+      DateTime.toEpochMillis(initialTask!.updatedAt),
+    );
+    assert.strictEqual(
+      DateTime.toEpochMillis((yield* here.read(captainId)).updatedAt),
+      DateTime.toEpochMillis(initialCaptain.updatedAt),
+    );
+    yield* there.threads.dispatch({
+      type: "thread.unpin",
+      commandId: CommandId.make("command:unpin:remote-helper"),
+      threadId: childId,
+    });
+    const [unpinnedTask] = yield* until(
+      here,
+      captainId,
+      tasks(here),
+      ([task]) => task?.remoteChild?.pinned === false,
+    );
+    assert.strictEqual(unpinnedTask?.remoteChild?.threadId, childId);
+    assert.strictEqual(
+      DateTime.toEpochMillis(unpinnedTask!.updatedAt),
+      DateTime.toEpochMillis(initialTask!.updatedAt),
+    );
+    assert.strictEqual(
+      DateTime.toEpochMillis((yield* here.read(captainId)).updatedAt),
+      DateTime.toEpochMillis(initialCaptain.updatedAt),
+    );
+
+    // Late pin commands after demotion or deletion must be ignored.
+    yield* here.setRun(captainId, "completed");
+    yield* here.threads.dispatch({
+      type: "thread.captain.set",
+      commandId: CommandId.make("command:demote-captain-remote-pin"),
+      threadId: captainId,
+      captain: false,
+    });
+    yield* here.threads.dispatch({
+      type: "delegated_task.remote.pin",
+      commandId: CommandId.make("command:late-pin-after-demote"),
+      parentThreadId: captainId,
+      taskId: initialTask!.id,
+      pinned: true,
+    });
+    assert.strictEqual((yield* tasks(here))[0]?.remoteChild?.pinned, false);
+    yield* here.threads.dispatch({
+      type: "thread.delete",
+      commandId: CommandId.make("command:delete-captain-remote-pin"),
+      threadId: captainId,
+    });
+    yield* here.threads.dispatch({
+      type: "delegated_task.remote.pin",
+      commandId: CommandId.make("command:late-pin-after-delete"),
+      parentThreadId: captainId,
+      taskId: initialTask!.id,
+      pinned: true,
+    });
+    assert.strictEqual((yield* tasks(here))[0]?.remoteChild?.pinned, false);
+  }),
+);
+
+live(
+  "promoting an ordinary thread with an existing remote child hydrates and syncs its pin state",
+  Effect.gen(function* () {
+    const { here, there } = yield* setup();
+    const promotedId = ThreadId.make("thread:promoted");
+    const childId = ThreadId.make("thread:promoted-remote-helper");
+    yield* here.addThread(promotedId);
     yield* there.threads.dispatch({
       type: "thread.create",
       createdBy: "agent",
       creationSource: "mcp",
-      commandId: CommandId.make("command:create:remote-helper"),
+      commandId: CommandId.make("command:create:promoted-remote-helper"),
       threadId: childId,
       projectId: ProjectId.make(`project:${box.label}`),
-      title: "remote-helper",
+      title: "promoted-remote-helper",
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+      linkOrigin: {
+        sessionId: "peer-session",
+        label: laptop.label,
+        access: "full-access",
+      },
+      delegatedFrom: {
+        environmentId: laptop.environmentId,
+        threadId: promotedId,
+        title: "promoted",
+      },
+    });
+    const runId = yield* here.setRun(promotedId, "running");
+    yield* here.threads.dispatch({
+      type: "delegated_task.remote.request",
+      commandId: CommandId.make("command:delegate:promoted-remote-helper"),
+      parentThreadId: promotedId,
+      parentRunId: runId,
+      parentNodeId: NodeId.make(`node:${promotedId}`),
+      task: "Help before promotion",
+      title: "promoted-remote-helper",
+      driver,
+      modelSelection,
+      remoteChild: {
+        environmentId: box.environmentId,
+        threadId: childId,
+        label: box.label,
+        title: "promoted-remote-helper",
+      },
+    });
+    yield* here.setRun(promotedId, "completed");
+    yield* here.claims.start();
+    yield* there.threads.dispatch({
+      type: "thread.pin",
+      commandId: CommandId.make("command:pin:promoted-remote-helper"),
+      threadId: childId,
+      orderKey: "gm",
+    });
+    yield* here.threads.dispatch({
+      type: "thread.captain.set",
+      commandId: CommandId.make("command:promote-thread"),
+      threadId: promotedId,
+      captain: true,
+    });
+    const readPromotedTasks = () =>
+      here.threads
+        .getThreadRecords(promotedId, ["subagents"])
+        .pipe(Effect.map(({ subagents }) => subagents));
+    const [pinned] = yield* until(
+      here,
+      promotedId,
+      readPromotedTasks(),
+      ([task]) => task?.remoteChild?.pinned === true,
+    );
+    assert.strictEqual(pinned?.remoteChild?.threadId, childId);
+
+    // Demoting and re-promoting reloads remote children and resumes pin sync.
+    yield* here.threads.dispatch({
+      type: "thread.captain.set",
+      commandId: CommandId.make("command:demote-promoted"),
+      threadId: promotedId,
+      captain: false,
+    });
+    yield* there.threads.dispatch({
+      type: "thread.unpin",
+      commandId: CommandId.make("command:unpin:promoted-remote-helper"),
+      threadId: childId,
+    });
+    yield* here.threads.dispatch({
+      type: "thread.captain.set",
+      commandId: CommandId.make("command:repromote-promoted"),
+      threadId: promotedId,
+      captain: true,
+    });
+    const [unpinned] = yield* until(
+      here,
+      promotedId,
+      readPromotedTasks(),
+      ([task]) => task?.remoteChild?.pinned === false,
+    );
+    assert.strictEqual(unpinned?.remoteChild?.threadId, childId);
+  }),
+);
+
+live(
+  "releasing a captain's last linked thread during startup hydration does not reinstall it",
+  Effect.gen(function* () {
+    const { here } = yield* setup();
+    assert.deepEqual(yield* move(here, "take"), { settled: true });
+    const remoteScanStarted = yield* Deferred.make<void>();
+    const releaseRemoteScan = yield* Deferred.make<void>();
+    const remoteScanFinished = yield* Deferred.make<void>();
+    const realResolve = here.links.resolve;
+    let resolveCalls = 0;
+    const countingLinks: PeerLinks.PeerLinks["Service"] = {
+      ...here.links,
+      resolve: (environmentId) => {
+        resolveCalls += 1;
+        return realResolve(environmentId);
+      },
+    };
+    const restarted = yield* makeMachine(laptop, {
+      database: here.kept.database,
+      linking: Context.add(here.kept.linking, PeerLinks.PeerLinks, countingLinks),
+      wrapProjections: (store) => ({
+        ...store,
+        listCaptainsWithRemoteChildren: (captainThreadId) =>
+          captainThreadId === undefined
+            ? Deferred.succeed(remoteScanStarted, undefined).pipe(
+                Effect.andThen(Deferred.await(releaseRemoteScan)),
+                Effect.andThen(store.listCaptainsWithRemoteChildren()),
+                Effect.tap(() => Deferred.succeed(remoteScanFinished, undefined)),
+              )
+            : store.listCaptainsWithRemoteChildren(captainThreadId),
+      }),
+    });
+    yield* restarted.claims.start();
+    yield* Deferred.await(remoteScanStarted);
+    assert.deepEqual(yield* move(restarted, "give_back"), { settled: true });
+    assert.deepEqual((yield* restarted.read(captainId)).linkedThreads, []);
+    yield* Deferred.succeed(releaseRemoteScan, undefined);
+    yield* Deferred.await(remoteScanFinished);
+    // Let any post-hydration watcher fork settle without a real-clock wait.
+    for (let i = 0; i < 5; i += 1) yield* Effect.yieldNow;
+    assert.strictEqual(resolveCalls, 0);
+  }),
+);
+
+live(
+  "remote delegated tasks sharing a child sync when an older task is pinned and a newer task is unknown",
+  Effect.gen(function* () {
+    const { here, there } = yield* setup();
+    const childId = ThreadId.make("thread:shared-remote-helper");
+    yield* there.threads.dispatch({
+      type: "thread.create",
+      createdBy: "agent",
+      creationSource: "mcp",
+      commandId: CommandId.make("command:create:shared-remote-helper"),
+      threadId: childId,
+      projectId: ProjectId.make(`project:${box.label}`),
+      title: "shared-remote-helper",
       modelSelection,
       runtimeMode: "full-access",
       interactionMode: "default",
@@ -630,49 +985,83 @@ live(
       },
     });
     const captainRun = yield* here.setRun(captainId, "running");
-    yield* here.threads.dispatch({
-      type: "delegated_task.remote.request",
-      commandId: CommandId.make("command:delegate:remote-helper"),
-      parentThreadId: captainId,
-      parentRunId: captainRun,
-      parentNodeId: NodeId.make(`node:${captainId}`),
-      task: "Help out remotely",
-      title: "remote-helper",
-      driver,
-      modelSelection,
-      remoteChild: {
-        environmentId: box.environmentId,
-        threadId: childId,
-        label: box.label,
-        title: "remote-helper",
-      },
-    });
-    yield* here.claims.start();
+    for (const suffix of ["first", "second"]) {
+      yield* here.threads.dispatch({
+        type: "delegated_task.remote.request",
+        commandId: CommandId.make(`command:delegate:shared-${suffix}`),
+        parentThreadId: captainId,
+        parentRunId: captainRun,
+        parentNodeId: NodeId.make(`node:${captainId}`),
+        task: `Task ${suffix}`,
+        title: "shared-remote-helper",
+        driver,
+        modelSelection,
+        remoteChild: {
+          environmentId: box.environmentId,
+          threadId: childId,
+          label: box.label,
+          title: "shared-remote-helper",
+        },
+      });
+    }
+    const [firstTask, secondTask] = yield* tasks(here);
+    assert.isDefined(firstTask);
+    assert.isDefined(secondTask);
     yield* there.threads.dispatch({
       type: "thread.pin",
-      commandId: CommandId.make("command:pin:remote-helper"),
+      commandId: CommandId.make("command:pin:shared-remote-helper"),
       threadId: childId,
       orderKey: "gm",
     });
-    const [pinnedTask] = yield* until(
-      here,
-      captainId,
-      tasks(here),
-      ([task]) => task?.remoteChild?.pinned === true,
-    );
-    assert.strictEqual(pinnedTask?.remoteChild?.threadId, childId);
-    yield* there.threads.dispatch({
-      type: "thread.unpin",
-      commandId: CommandId.make("command:unpin:remote-helper"),
-      threadId: childId,
+    yield* here.threads.dispatch({
+      type: "delegated_task.remote.pin",
+      commandId: CommandId.make("command:pin-first-shared"),
+      parentThreadId: captainId,
+      taskId: firstTask!.id,
+      pinned: true,
     });
-    const [unpinnedTask] = yield* until(
-      here,
+
+    // Return the unknown task before the pinned task and pad past the watch batch cap.
+    let reordered = false;
+    const restarted = yield* makeMachine(laptop, {
+      database: here.kept.database,
+      linking: here.kept.linking,
+      wrapProjections: (store) => ({
+        ...store,
+        listCaptainsWithRemoteChildren: (captainThreadId) =>
+          store.listCaptainsWithRemoteChildren(captainThreadId).pipe(
+            Effect.map((rows) => {
+              const unknown = rows.find((row) => row.taskId === secondTask!.id);
+              const pinned = rows.find((row) => row.taskId === firstTask!.id);
+              if (unknown === undefined || pinned === undefined) return rows;
+              reordered = true;
+              const padding = Array.from({ length: 205 }, (_, index) => ({
+                captainThreadId: ThreadId.make("thread:pad-captain"),
+                taskId: NodeId.make(`node:pad:${index}`),
+                remoteChild: {
+                  environmentId: box.environmentId,
+                  threadId: ThreadId.make(`thread:pad:${index}`),
+                  label: box.label,
+                  title: `pad-${index}`,
+                },
+              }));
+              return [unknown, ...padding, pinned];
+            }),
+          ),
+      }),
+    });
+    yield* restarted.claims.start();
+    const updated = yield* until(
+      restarted,
       captainId,
-      tasks(here),
-      ([task]) => task?.remoteChild?.pinned === false,
+      tasks(restarted),
+      (all) => all.length === 2 && all.every((task) => task.remoteChild?.pinned === true),
     );
-    assert.strictEqual(unpinnedTask?.remoteChild?.threadId, childId);
+    assert.isTrue(reordered);
+    assert.deepEqual(
+      updated.map((task) => task.remoteChild?.pinned),
+      [true, true],
+    );
   }),
 );
 

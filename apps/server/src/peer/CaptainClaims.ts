@@ -128,6 +128,20 @@ type TrackedWatchEntry =
   | { readonly kind: "claim"; readonly entry: TrackedClaimEntry }
   | { readonly kind: "delegated"; readonly entry: TrackedDelegatedEntry };
 
+type TrackedWatchGroup =
+  | { readonly kind: "claim"; readonly key: string; readonly entries: TrackedClaimEntry[] }
+  | {
+      readonly kind: "delegated";
+      readonly key: string;
+      readonly entries: TrackedDelegatedEntry[];
+    };
+
+const mergePinned = (values: ReadonlyArray<boolean | undefined>): boolean | undefined => {
+  const first = values[0];
+  if (first === undefined) return undefined;
+  return values.every((value) => value === first) ? first : undefined;
+};
+
 const delegatedPinKey = (captainThreadId: ThreadId, threadId: ThreadId): string =>
   `${captainThreadId}:${threadId}`;
 
@@ -635,9 +649,11 @@ const make = Effect.gen(function* () {
           const watchBatch = Effect.fn("CaptainClaims.watchBatch")(function* (
             environmentId: EnvironmentId,
             allEntries: ReadonlyArray<TrackedWatchEntry>,
-            batch: ReadonlyArray<TrackedWatchEntry>,
+            batch: ReadonlyArray<TrackedWatchGroup>,
             currentClaimPins: Map<string, boolean | undefined>,
             currentDelegatedPins: Map<string, boolean | undefined>,
+            appliedClaimPins: Map<string, boolean | undefined>,
+            appliedDelegatedPins: Map<string, boolean | undefined>,
           ) {
             let backoffMs = PIN_WATCH_RETRY_INITIAL_MS;
             const sleepBackoff = Effect.gen(function* () {
@@ -646,19 +662,11 @@ const make = Effect.gen(function* () {
             });
             const byClaim = new Map<string, TrackedClaimEntry[]>();
             const byDelegated = new Map<string, TrackedDelegatedEntry[]>();
-            for (const item of batch) {
-              if (item.kind === "claim") {
-                const list = byClaim.get(item.entry.claim.claimId) ?? [];
-                list.push(item.entry);
-                byClaim.set(item.entry.claim.claimId, list);
+            for (const group of batch) {
+              if (group.kind === "claim") {
+                byClaim.set(group.key, group.entries);
               } else {
-                const key = delegatedPinKey(
-                  item.entry.captainThreadId,
-                  item.entry.remoteChild.threadId,
-                );
-                const list = byDelegated.get(key) ?? [];
-                list.push(item.entry);
-                byDelegated.set(key, list);
+                byDelegated.set(group.key, group.entries);
               }
             }
             while (true) {
@@ -718,8 +726,8 @@ const make = Effect.gen(function* () {
                 Effect.gen(function* () {
                   const beforeKey = claimWatchKey(
                     allEntries,
-                    currentClaimPins,
-                    currentDelegatedPins,
+                    appliedClaimPins,
+                    appliedDelegatedPins,
                   );
                   let anyApplied = false;
                   for (const update of answer.success.updates) {
@@ -737,12 +745,12 @@ const make = Effect.gen(function* () {
                       if (Result.isFailure(saved)) {
                         appliedAll = false;
                         anyFailed = true;
-                      } else {
-                        anyApplied = true;
                       }
                     }
                     if (appliedAll) {
                       currentClaimPins.set(update.claimId, update.pinned);
+                      appliedClaimPins.set(update.claimId, update.pinned);
+                      anyApplied = true;
                     }
                   }
                   for (const update of delegatedUpdates) {
@@ -756,18 +764,18 @@ const make = Effect.gen(function* () {
                       if (Result.isFailure(saved)) {
                         appliedAll = false;
                         anyFailed = true;
-                      } else {
-                        anyApplied = true;
                       }
                     }
                     if (appliedAll) {
                       currentDelegatedPins.set(key, update.pinned);
+                      appliedDelegatedPins.set(key, update.pinned);
+                      anyApplied = true;
                     }
                   }
                   if (anyApplied && watchKeys.get(environmentId) === beforeKey) {
                     watchKeys.set(
                       environmentId,
-                      claimWatchKey(allEntries, currentClaimPins, currentDelegatedPins),
+                      claimWatchKey(allEntries, appliedClaimPins, appliedDelegatedPins),
                     );
                   }
                 }),
@@ -790,26 +798,57 @@ const make = Effect.gen(function* () {
             const nextKey = claimWatchKey(entries);
             if (watchKeys.get(environmentId) === nextKey) return;
             watchKeys.set(environmentId, nextKey);
-            const currentClaimPins = new Map<string, boolean | undefined>();
-            const currentDelegatedPins = new Map<string, boolean | undefined>();
+            const claimGroups = new Map<string, TrackedClaimEntry[]>();
+            const delegatedGroups = new Map<string, TrackedDelegatedEntry[]>();
             for (const item of entries) {
               if (item.kind === "claim") {
-                currentClaimPins.set(item.entry.claim.claimId, item.entry.claim.pinned);
+                const key = item.entry.claim.claimId;
+                const list = claimGroups.get(key) ?? [];
+                list.push(item.entry);
+                claimGroups.set(key, list);
               } else {
-                currentDelegatedPins.set(
-                  delegatedPinKey(item.entry.captainThreadId, item.entry.remoteChild.threadId),
-                  item.entry.remoteChild.pinned,
+                const key = delegatedPinKey(
+                  item.entry.captainThreadId,
+                  item.entry.remoteChild.threadId,
                 );
+                const list = delegatedGroups.get(key) ?? [];
+                list.push(item.entry);
+                delegatedGroups.set(key, list);
               }
             }
-            const batches = Arr.chunksOf(entries, MAX_CAPTAIN_CLAIM_PIN_WATCH_CLAIMS);
+            const currentClaimPins = new Map<string, boolean | undefined>();
+            const currentDelegatedPins = new Map<string, boolean | undefined>();
+            const appliedClaimPins = new Map<string, boolean | undefined>();
+            const appliedDelegatedPins = new Map<string, boolean | undefined>();
+            const groups: TrackedWatchGroup[] = [];
+            for (const [key, list] of claimGroups) {
+              currentClaimPins.set(key, mergePinned(list.map((entry) => entry.claim.pinned)));
+              groups.push({ kind: "claim", key, entries: list });
+            }
+            for (const [key, list] of delegatedGroups) {
+              currentDelegatedPins.set(
+                key,
+                mergePinned(list.map((entry) => entry.remoteChild.pinned)),
+              );
+              groups.push({ kind: "delegated", key, entries: list });
+            }
+            // Chunk by unique watch key so tasks sharing a key stay in one batch and pin map slot.
+            const batches = Arr.chunksOf(groups, MAX_CAPTAIN_CLAIM_PIN_WATCH_CLAIMS);
             yield* FiberMap.run(
               watchers,
               environmentId,
               Effect.forEach(
                 batches,
                 (batch) =>
-                  watchBatch(environmentId, entries, batch, currentClaimPins, currentDelegatedPins),
+                  watchBatch(
+                    environmentId,
+                    entries,
+                    batch,
+                    currentClaimPins,
+                    currentDelegatedPins,
+                    appliedClaimPins,
+                    appliedDelegatedPins,
+                  ),
                 { concurrency: "unbounded", discard: true },
               ).pipe(Effect.ignoreCause({ log: true })),
             );
@@ -861,6 +900,27 @@ const make = Effect.gen(function* () {
             }
           });
 
+          const hydrateCaptainDelegated = Effect.fnUntraced(function* (threadId: ThreadId) {
+            const children = yield* projections
+              .listCaptainsWithRemoteChildren(threadId)
+              .pipe(Effect.orElseSucceed(() => []));
+            if (children.length === 0) return;
+            const affected = new Set<EnvironmentId>();
+            let tasks = trackedDelegated.get(threadId);
+            if (tasks === undefined) {
+              tasks = new Map();
+              trackedDelegated.set(threadId, tasks);
+            }
+            for (const child of children) {
+              if (tasks.has(child.taskId)) continue;
+              tasks.set(child.taskId, child.remoteChild);
+              affected.add(child.remoteChild.environmentId);
+            }
+            for (const environmentId of affected) {
+              yield* syncEnvironment(environmentId);
+            }
+          });
+
           const handleThread = Effect.fnUntraced(function* (
             threadId: ThreadId,
             payload: OrchestrationV2AppThread,
@@ -889,10 +949,17 @@ const make = Effect.gen(function* () {
               }
               return;
             }
+            const enteredCaptain = !knownCaptains.has(threadId);
             knownCaptains.add(threadId);
             const nextClaims = payload.linkedThreads ?? [];
-            if (nextClaims.length === 0 && !trackedClaims.has(threadId)) return;
-            yield* setTrackedClaims(threadId, nextClaims);
+            if (nextClaims.length === 0 && !trackedClaims.has(threadId)) {
+              if (!hydrated) trackedClaims.set(threadId, []);
+            } else {
+              yield* setTrackedClaims(threadId, nextClaims);
+            }
+            if (enteredCaptain) {
+              yield* hydrateCaptainDelegated(threadId);
+            }
           });
 
           const handleSubagent = Effect.fnUntraced(function* (
@@ -913,6 +980,7 @@ const make = Effect.gen(function* () {
                 .pipe(Effect.orElseSucceed(() => null));
               if (shell === null || shell.deletedAt !== null || !isCaptainHere(shell)) return;
               knownCaptains.add(threadId);
+              yield* hydrateCaptainDelegated(threadId);
             }
             yield* setTrackedDelegated(threadId, payload.id, payload.remoteChild);
           });
@@ -946,7 +1014,7 @@ const make = Effect.gen(function* () {
           const [initialClaims, initialDelegated] = yield* Effect.all(
             [
               projections.listCaptainsWithLinkedThreads.pipe(Effect.orElseSucceed(() => [])),
-              projections.listCaptainsWithRemoteChildren.pipe(Effect.orElseSucceed(() => [])),
+              projections.listCaptainsWithRemoteChildren().pipe(Effect.orElseSucceed(() => [])),
             ],
             { concurrency: "unbounded" },
           );

@@ -15150,18 +15150,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     >,
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
   ) {
-    const { subagents } = yield* projectionStore
+    const { thread, subagents } = yield* projectionStore
       .getThreadRecords(command.parentThreadId, ["subagents"], { subagentIds: [command.taskId] })
       .pipe(
         Effect.mapError(
           (cause) => new OrchestratorProjectionError({ threadId: command.parentThreadId, cause }),
         ),
       );
+    if (thread.deletedAt !== null || !isCaptainHere(thread)) return;
     const task = subagents.find(
       (candidate) =>
         candidate.id === command.taskId &&
         candidate.origin === "app_owned" &&
-        candidate.remoteChild !== undefined,
+        candidate.remoteChild !== undefined &&
+        candidate.remoteChild.claimId === undefined,
     );
     if (task?.remoteChild === undefined || task.remoteChild.pinned === command.pinned) return;
     const now = yield* DateTime.now;
@@ -15174,11 +15176,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ...(task.runId === null ? {} : { runId: task.runId }),
       nodeId: task.id,
       driver: task.driver,
+      cleanup: true,
       occurredAt: now,
       payload: {
         ...task,
         remoteChild: { ...task.remoteChild, pinned: command.pinned },
-        updatedAt: now,
       },
     });
   });
