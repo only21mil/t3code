@@ -658,6 +658,100 @@ describe("CopilotAdapter", () => {
         ),
     );
 
+    it.effect("preserves leading and trailing whitespace in tool paths", () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const padded = " trailing.ts ";
+          const { thread, harness } = yield* open({
+            onSend: (session, message) => {
+              session.readPrompt(message);
+              session.emit("tool.execution_start", {
+                toolCallId: "view-1",
+                toolName: "view",
+                arguments: { path: padded },
+              });
+              session.emit("tool.execution_complete", {
+                toolCallId: "view-1",
+                success: true,
+                result: { content: "export const ok = true;\n" },
+              });
+              session.emit("tool.execution_start", {
+                toolCallId: "grep-1",
+                toolName: "grep",
+                arguments: { pattern: "needle", path: padded },
+              });
+              session.emit("tool.execution_complete", {
+                toolCallId: "grep-1",
+                success: true,
+                result: { content: "1:needle" },
+              });
+              session.emit("tool.execution_start", {
+                toolCallId: "edit-1",
+                toolName: "edit",
+                arguments: { path: padded, old_str: "a", new_str: "b" },
+              });
+              session.emit("tool.execution_complete", {
+                toolCallId: "edit-1",
+                success: true,
+                fileEdits: [{ kind: "edit", path: padded }],
+                result: { content: "updated" },
+              });
+              session.emit("tool.execution_start", {
+                toolCallId: "plan-padded-1",
+                toolName: "edit",
+                arguments: { path: `${CWD}/session-state/s1/plan.md ` },
+              });
+              session.emit("tool.execution_complete", {
+                toolCallId: "plan-padded-1",
+                success: true,
+                result: { content: "updated" },
+              });
+              session.emit("tool.execution_start", {
+                toolCallId: "image-1",
+                toolName: "generate_image",
+                arguments: {},
+              });
+              session.emit("tool.execution_complete", {
+                toolCallId: "image-1",
+                success: true,
+                result: {
+                  content: "ok",
+                  structuredContent: { imageGeneration: { images: [{ savedPath: " shot.png " }] } },
+                },
+              });
+              session.say("Done");
+              session.idle();
+            },
+          });
+          const { turn } = yield* thread.turn("Inspect padded paths");
+          const items = harness.turnItems(turn);
+          const read = items.find(
+            (item) => item.type === "dynamic_tool" && item.toolName === "Read",
+          );
+          const search = items.find((item) => item.type === "file_search");
+          const edits = items.filter((item) => item.type === "file_change");
+          assert.deepEqual(
+            read?.type === "dynamic_tool" ? { title: read.title, input: read.input } : null,
+            { title: "Read trailing.ts", input: { path: padded } },
+          );
+          assert.deepEqual(
+            search?.type === "file_search"
+              ? { title: search.title, results: search.results }
+              : null,
+            {
+              title: "Searched needle in trailing.ts",
+              results: [{ fileName: padded, preview: "1:needle" }],
+            },
+          );
+          assert.deepEqual(
+            edits.map((item) => item.fileName),
+            [padded, `${CWD}/session-state/s1/plan.md `],
+          );
+          assert.include(harness.assistantText(turn), "![](< shot.png >)");
+        }),
+      ),
+    );
+
     it.effect("asks for the consent an MCP server wants and passes the answer on", () =>
       Effect.scoped(
         Effect.gen(function* () {
