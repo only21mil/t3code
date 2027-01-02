@@ -66,7 +66,22 @@ export type OrderRow = Pick<
   // A group member's move is dated, so it does not drag members created before it.
   Partial<Pick<EnvironmentThreadShell, "activeOrderAt">> &
   Partial<Pick<EnvironmentThreadShell, "group">> &
-  Partial<Pick<EnvironmentThreadShell, "captain">>;
+  Partial<Pick<EnvironmentThreadShell, "captain">> &
+  Partial<
+    Pick<
+      EnvironmentThreadShell,
+      | "archivedAt"
+      | "settledOverride"
+      | "snoozedAt"
+      | "snoozedUntil"
+      | "hasPendingApprovals"
+      | "hasPendingUserInput"
+      | "pendingUserInputAt"
+      | "pendingSubagentRequest"
+      | "pendingGuestMessageCount"
+      | "source"
+    >
+  >;
 
 /**
  * The list keeps a group's members together at its first member's place, so
@@ -132,93 +147,124 @@ function storedKey(row: OrderRow, section: PendingThreadOrder["section"]) {
   return (section === "pinned" ? row.pinOrderKey : row.activeOrderKey) ?? null;
 }
 
-interface ActiveCaptainTier {
+interface ActiveTiers {
   readonly ordered: readonly OrderRow[];
-  readonly leads: readonly OrderRow[];
-  readonly others: readonly OrderRow[];
-  readonly leadCount: number;
-  readonly isLead: (row: OrderRow) => boolean;
+  readonly tiers: readonly [
+    readonly OrderRow[], // captain groups
+    readonly OrderRow[], // loose captains
+    readonly OrderRow[], // ordinary groups
+    readonly OrderRow[], // loose ordinary
+  ];
+  readonly rankOf: (row: OrderRow) => 0 | 1 | 2 | 3;
+}
+
+function activeTierRank(isLead: boolean, isGrouped: boolean): 0 | 1 | 2 | 3 {
+  return ((isLead ? 0 : 2) + (isGrouped ? 0 : 1)) as 0 | 1 | 2 | 3;
+}
+
+function isReturnedActiveCaptain(
+  row: OrderRow,
+  orderedIds: ReadonlySet<string>,
+  now: string | undefined,
+): boolean {
+  if (!row.captain) return false;
+  if (orderedIds.has(rowId(row))) return true;
+  if (row.archivedAt != null || row.settledOverride === "settled") return false;
+  if (now !== undefined && row.snoozedUntil != null) {
+    return !effectiveSnoozed(
+      {
+        ...row,
+        hasPendingApprovals: row.hasPendingApprovals ?? false,
+        hasPendingUserInput: row.hasPendingUserInput ?? false,
+      },
+      { now },
+    );
+  }
+  return true;
 }
 
 /**
- * Active lists captains (and their groups) ahead of ordinary rows regardless of order keys.
- * Splitting into those two tiers keeps moves visible and avoids rewriting rows across tiers.
+ * Active lists captain groups, loose captains, ordinary groups, and loose ordinary rows in that
+ * order regardless of order keys. Keeping moves within one tier preserves visible order and
+ * avoids rewriting rows across tier boundaries.
  */
-function activeCaptainTier(rows: readonly OrderRow[]): ActiveCaptainTier | null {
+function activeTiers(
+  rows: readonly OrderRow[],
+  options?: {
+    readonly movedRow?: OrderRow | undefined;
+    readonly allRows?: readonly OrderRow[] | undefined;
+    readonly now?: string | undefined;
+  },
+): ActiveTiers | null {
   const captainGroupIds = new Set<string>();
   let anyCaptain = false;
+  let anyGroup = false;
   for (const row of rows) {
+    if (row.group) anyGroup = true;
     if (!row.captain) continue;
     anyCaptain = true;
     if (row.group) captainGroupIds.add(row.group.id);
   }
-  if (!anyCaptain) return null;
-  const isLead = (row: OrderRow) =>
-    Boolean(row.captain) || (row.group != null && captainGroupIds.has(row.group.id));
-  const ordered = captainsFirst(rows, true);
-  const leads = ordered.filter(isLead);
-  const others = ordered.filter((row) => !isLead(row));
-  return { ordered, leads, others, leadCount: leads.length, isLead };
-}
-
-function activeCaptainTierForMove(
-  rows: readonly OrderRow[],
-  section: PendingThreadOrder["section"],
-  movedRow: OrderRow | undefined,
-): ActiveCaptainTier | null {
-  if (section !== "active") return null;
-  const tier = activeCaptainTier(rows);
-  if (tier !== null) return tier;
-  if (!movedRow?.captain) return null;
-  return {
-    ordered: rows,
-    leads: [],
-    others: [...rows],
-    leadCount: 0,
-    isLead: (row: OrderRow) => Boolean(row.captain),
-  };
+  const movedRow = options?.movedRow;
+  if (movedRow) {
+    if (movedRow.captain) anyCaptain = true;
+    if (movedRow.group) anyGroup = true;
+    // A cross-section group move can bring unpinned captain followers back to Active.
+    if (movedRow.group && options?.allRows && !captainGroupIds.has(movedRow.group.id)) {
+      const orderedIds = new Set(rows.map(rowId));
+      if (!orderedIds.has(rowId(movedRow))) {
+        const movedGroupId = movedRow.group.id;
+        if (
+          options.allRows.some(
+            (row) =>
+              row.group?.id === movedGroupId &&
+              isReturnedActiveCaptain(row, orderedIds, options.now),
+          )
+        ) {
+          anyCaptain = true;
+          captainGroupIds.add(movedGroupId);
+        }
+      }
+    }
+  }
+  if (!anyCaptain && !anyGroup) return null;
+  const rankOf = (row: OrderRow): 0 | 1 | 2 | 3 =>
+    activeTierRank(
+      Boolean(row.captain) || (row.group != null && captainGroupIds.has(row.group.id)),
+      row.group != null,
+    );
+  const ordered = captainsFirst(adjacentGroupMembers(rows, true), true);
+  const tiers: [OrderRow[], OrderRow[], OrderRow[], OrderRow[]] = [[], [], [], []];
+  for (const row of ordered) tiers[rankOf(row)].push(row);
+  return { ordered, tiers, rankOf };
 }
 
 function resolveActiveMoveInTier(
-  tier: ActiveCaptainTier,
+  tier: ActiveTiers,
   movedRow: OrderRow,
   direction: ThreadMoveDestination,
 ) {
-  const movedIsLead = tier.isLead(movedRow);
-  const peers = movedIsLead ? tier.leads : tier.others;
+  const movedRank = tier.rankOf(movedRow);
+  const peers = tier.tiers[movedRank];
   const movedId = rowId(movedRow);
   if (typeof direction === "string") {
     const step = resolveStep(peers, movedId, direction);
-    return step === null ? null : { movedIsLead, peers, step };
+    return step === null ? null : { movedRank, peers, step };
   }
   let destination: ThreadMoveDestination = direction;
   if (direction.targetId !== null) {
     const targetIndex = tier.ordered.findIndex((row) => rowId(row) === direction.targetId);
     if (targetIndex < 0) return null;
-    const targetIsLead = targetIndex < tier.leadCount;
-    if (targetIsLead !== movedIsLead) {
-      if (!movedIsLead && targetIndex === tier.leadCount - 1 && direction.placement === "after") {
-        destination = {
-          targetId: null,
-          section: direction.section ?? "active",
-          placement: "before",
-        };
-      } else if (
-        movedIsLead &&
-        targetIndex === tier.leadCount &&
-        direction.placement === "before"
-      ) {
-        destination = {
-          targetId: null,
-          section: direction.section ?? "active",
-          placement: "after",
-        };
-      } else {
-        return null;
-      }
+    const targetRank = tier.rankOf(tier.ordered[targetIndex]!);
+    if (targetRank !== movedRank) {
+      destination = {
+        targetId: null,
+        section: direction.section ?? "active",
+        placement: targetRank < movedRank ? "before" : "after",
+      };
     }
   }
-  return { movedIsLead, peers, step: { movedId, destination } };
+  return { movedRank, peers, step: { movedId, destination } };
 }
 
 /** What a row saves: our own writes change only `key`, so any other difference is external. */
@@ -242,22 +288,30 @@ function sortKeys(
     : new Map(rows.map((row) => [row, storedKey(row, section)]));
 }
 
+function buildKeysById(input: {
+  readonly ordered: readonly OrderRow[];
+  readonly allThreads?: readonly OrderRow[] | undefined;
+  readonly section: PendingThreadOrder["section"];
+}): Map<string, string | null> {
+  const allRows = input.allThreads ?? input.ordered;
+  // Hidden rows keep their stored key: only stored keys can collide with a write.
+  const keysById = new Map<string, string | null>();
+  for (const row of allRows) keysById.set(rowId(row), storedKey(row, input.section));
+  for (const [row, key] of sortKeys(input.ordered, input.section, input.allThreads)) {
+    keysById.set(rowId(row), key);
+  }
+  return keysById;
+}
+
 export function createThreadMovePlanner(input: {
   readonly ordered: readonly OrderRow[];
   readonly allThreads?: readonly OrderRow[];
   readonly section: PendingThreadOrder["section"];
   readonly reorderableEnvironmentIds: ReadonlySet<EnvironmentId>;
+  readonly now?: string;
 }) {
   const orderedIds = input.ordered.map(rowId);
-  // Hidden rows keep their stored key: only stored keys can collide with a write.
-  const keysById = new Map([
-    ...(input.allThreads ?? input.ordered).map(
-      (row) => [rowId(row), storedKey(row, input.section)] as const,
-    ),
-    ...[...sortKeys(input.ordered, input.section, input.allThreads)].map(
-      ([row, key]) => [rowId(row), key] as const,
-    ),
-  ]);
+  const keysById = buildKeysById(input);
   const allRows = input.allThreads ?? input.ordered;
   const rowById = new Map<string, OrderRow>();
   for (const row of allRows) rowById.set(rowId(row), row);
@@ -268,7 +322,10 @@ export function createThreadMovePlanner(input: {
   return (movedId: string, direction: ThreadMoveDestination) => {
     if (!writableIds.has(movedId)) return null;
     const movedRow = rowById.get(movedId);
-    const tier = activeCaptainTierForMove(input.ordered, input.section, movedRow);
+    const tier =
+      input.section === "active"
+        ? activeTiers(input.ordered, { movedRow, allRows, now: input.now })
+        : null;
     const tierMove = tier && movedRow ? resolveActiveMoveInTier(tier, movedRow, direction) : null;
     if (tier !== null && tierMove === null) return null;
     const planIds = tierMove ? tierMove.peers.map(rowId) : orderedIds;
@@ -306,14 +363,19 @@ export function computeThreadMoveAvailability(input: {
 }): Map<string, ThreadMoveAvailability> {
   const result = new Map<string, ThreadMoveAvailability>();
   if (input.pendingOrder != null) return result;
-  const tier = input.section === "active" ? activeCaptainTier(input.ordered) : null;
-  const tiers = tier ? [tier.leads, tier.others] : [input.ordered];
+  const tier = input.section === "active" ? activeTiers(input.ordered) : null;
+  const tiers = tier ? tier.tiers : [input.ordered];
+  const keysById = buildKeysById(input);
+  const writableIds = new Set<string>();
+  for (const row of input.allThreads ?? input.ordered) {
+    if (input.reorderableEnvironmentIds.has(row.environmentId)) writableIds.add(rowId(row));
+  }
   for (const rows of tiers) {
     if (rows.length < 2) {
       for (const row of rows) result.set(rowId(row), { canMoveUp: false, canMoveDown: false });
       continue;
     }
-    computeTierMoveAvailability(result, rows, input);
+    computeTierMoveAvailability(result, rows, keysById, writableIds);
   }
   return result;
 }
@@ -321,12 +383,8 @@ export function computeThreadMoveAvailability(input: {
 function computeTierMoveAvailability(
   result: Map<string, ThreadMoveAvailability>,
   rows: readonly OrderRow[],
-  input: {
-    readonly ordered: readonly OrderRow[];
-    readonly allThreads?: readonly OrderRow[];
-    readonly section: PendingThreadOrder["section"];
-    readonly reorderableEnvironmentIds: ReadonlySet<EnvironmentId>;
-  },
+  keysById: ReadonlyMap<string, string | null>,
+  writableIds: ReadonlySet<string>,
 ): void {
   const orderedIds: string[] = [];
   const indexById = new Map<string, number>();
@@ -334,16 +392,6 @@ function computeTierMoveAvailability(
     const id = rowId(row);
     indexById.set(id, orderedIds.length);
     orderedIds.push(id);
-  }
-  const keysById = new Map<string, string | null>();
-  const writableIds = new Set<string>();
-  for (const row of input.allThreads ?? input.ordered) {
-    const id = rowId(row);
-    keysById.set(id, storedKey(row, input.section));
-    if (input.reorderableEnvironmentIds.has(row.environmentId)) writableIds.add(id);
-  }
-  for (const [row, key] of sortKeys(rows, input.section, input.allThreads)) {
-    keysById.set(rowId(row), key);
   }
   const reservedKeys = new Set<string>();
   keysById.forEach((key, id) => {
@@ -458,16 +506,7 @@ export function threadArrangementPreviewTops(input: {
   readonly rowHeight: number;
 }) {
   const { sections, source, section, keys, headerHeight, rowHeight } = input;
-  const groupId = source.group?.id;
-  if (
-    section !== "pinned" &&
-    !sections.arrangeablePinned.some(
-      (pin) =>
-        pin === source ||
-        (section === "active" && groupId !== undefined && pin.group?.id === groupId),
-    )
-  )
-    return undefined;
+  if (section === "settled" && !sections.arrangeablePinned.includes(source)) return undefined;
 
   const pins = sections.arrangeablePinned.filter((thread) => thread !== source);
   const reorderingPins = section === "pinned" && pins.length !== sections.arrangeablePinned.length;
@@ -525,7 +564,7 @@ export function createPendingThreadOrder(input: {
   readonly assignments: readonly { readonly id: string; readonly orderKey: string }[];
 }): PendingThreadOrder {
   const movedRow = input.ordered.find((row) => rowId(row) === input.movedId);
-  const tier = input.section === "active" && movedRow ? activeCaptainTier(input.ordered) : null;
+  const tier = input.section === "active" && movedRow ? activeTiers(input.ordered) : null;
   let orderedIds: string[] | null;
   if (tier !== null && movedRow !== undefined) {
     const tierMove = resolveActiveMoveInTier(tier, movedRow, input.direction);
@@ -537,9 +576,9 @@ export function createPendingThreadOrder(input: {
         tierMove.step.destination,
       );
     orderedIds = nextPeerIds
-      ? tierMove.movedIsLead
-        ? [...nextPeerIds, ...tier.others.map(rowId)]
-        : [...tier.leads.map(rowId), ...nextPeerIds]
+      ? tier.tiers.flatMap((rows, rank) =>
+          rank === tierMove.movedRank ? nextPeerIds : rows.map(rowId),
+        )
       : null;
   } else {
     const step = resolveStep(input.ordered, input.movedId, input.direction);

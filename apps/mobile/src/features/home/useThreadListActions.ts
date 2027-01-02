@@ -901,22 +901,24 @@ export function useThreadListActions(): {
       );
       return false;
     }
+    const now = new Date().toISOString();
     const ordered = getThreadListOrderedSection({
       threads: shells,
       section,
-      now: new Date().toISOString(),
+      now,
       queuedThreadKeys: appAtomRegistry.get(queuedThreadKeysAtom),
     });
     const assignments = createThreadMovePlanner({
       allThreads: shells,
       ordered,
       section,
+      now,
       reorderableEnvironmentIds: new Set(
         [...configs.keys()].filter((environmentId) => connectedEnvironmentIds.has(environmentId)),
       ),
     })(scopedThreadKey(thread.environmentId, thread.id), direction);
     if (assignments === null) return false;
-    const lifecycle = threadDropLifecycle(thread, section, new Date().toISOString());
+    const lifecycle = threadDropLifecycle(thread, section, now);
     const crossSection = !ordered.some(
       (row) => row.id === thread.id && row.environmentId === thread.environmentId,
     );

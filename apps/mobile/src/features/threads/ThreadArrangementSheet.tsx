@@ -257,6 +257,7 @@ function ThreadArrangementSheet(props: { onClose: () => void }) {
         ordered: section === "pinned" ? sections.arrangeablePinned : sections.active,
         allThreads: threads,
         section,
+        now,
         reorderableEnvironmentIds:
           section === "pinned"
             ? listEnvironments.pinReorderEnvironmentIds
@@ -265,7 +266,7 @@ function ThreadArrangementSheet(props: { onClose: () => void }) {
               : listEnvironments.activeReorderEnvironmentIds,
       });
     return { pinned: planner("pinned"), active: planner("active") };
-  }, [sections, threads, listEnvironments, activeAutoSorted]);
+  }, [sections, threads, now, listEnvironments, activeAutoSorted]);
   const rows = useMemo(() => {
     const result: Row[] = [];
     let offset = 0;

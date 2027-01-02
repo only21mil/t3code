@@ -193,4 +193,91 @@ describe("computeThreadMoveAvailability matches the reference planner", () => {
     expect(batch.get("env-w:b")?.canMoveUp).toBe(false);
     expect(batch.get("env-w:a")).toEqual({ canMoveUp: true, canMoveDown: false });
   });
+
+  it("matches the planner on reserved implied keys across active captain tiers", () => {
+    for (const offlineKey of ["tn", "pq"] as const) {
+      const rows: OrderRow[] = [
+        {
+          ...makeRow("c1", "env-w", null, false),
+          captain: { promotedAt: "2026-01-01T00:00:00.000Z" },
+        },
+        makeRow("x", "env-w", "tn", false),
+        makeRow("y", "env-x", offlineKey, false),
+        makeRow("z", "env-w", "zz", false),
+      ];
+      const batch = computeThreadMoveAvailability({
+        ordered: rows,
+        allThreads: rows,
+        section: "active",
+        reorderableEnvironmentIds: WRITABLE,
+      });
+      const planner = createThreadMovePlanner({
+        ordered: rows,
+        allThreads: rows,
+        section: "active",
+        reorderableEnvironmentIds: WRITABLE,
+      });
+      for (const row of rows) {
+        const movedId = `${row.environmentId}:${row.id}`;
+        expect(batch.get(movedId), `offlineKey=${offlineKey} row=${movedId}`).toEqual({
+          canMoveUp: planner(movedId, "up") !== null,
+          canMoveDown: planner(movedId, "down") !== null,
+        });
+      }
+    }
+  });
+
+  it("agrees across randomized active sections with captains, groups, null keys, and hidden rows", () => {
+    const activeKeyPool = ["ff", "gn", "kk", "nb", "pq", "tn", "uv", "zz", "a", "m", null];
+    for (let seed = 1; seed <= 2_000; seed += 1) {
+      const rng = makeRng(seed + 10_000);
+      const rowCount = 1 + Math.floor(rng() * 9);
+      const rows: OrderRow[] = [];
+      let group: OrderRow["group"];
+      for (let index = 0; index < rowCount; index += 1) {
+        const environment = rng() < 0.7 ? "env-w" : "env-x";
+        const key = activeKeyPool[Math.floor(rng() * activeKeyPool.length)] ?? null;
+        const roll = rng();
+        if (roll < 0.25) group = { id: `g${index}`, name: `Group ${index}` };
+        else if (roll < 0.55) group = undefined;
+        const captain = rng() < 0.35 ? { promotedAt: "2026-01-01T00:00:00.000Z" } : null;
+        const row = makeRow(`t${index}`, environment, key, false);
+        rows.push({ ...row, ...(group ? { group } : {}), captain });
+      }
+      const hidden: OrderRow[] = [];
+      const hiddenCount = Math.floor(rng() * 3);
+      for (let index = 0; index < hiddenCount; index += 1) {
+        const key = activeKeyPool[Math.floor(rng() * activeKeyPool.length)] ?? null;
+        hidden.push(makeRow(`h${index}`, rng() < 0.7 ? "env-w" : "env-x", key, false));
+      }
+      const allThreads = [...rows, ...hidden];
+      const batch = computeThreadMoveAvailability({
+        ordered: rows,
+        allThreads,
+        section: "active",
+        reorderableEnvironmentIds: WRITABLE,
+      });
+      const planner = createThreadMovePlanner({
+        ordered: rows,
+        allThreads,
+        section: "active",
+        reorderableEnvironmentIds: WRITABLE,
+      });
+      for (const row of rows) {
+        const movedId = `${row.environmentId}:${row.id}`;
+        expect(
+          batch.get(movedId) ?? { canMoveUp: false, canMoveDown: false },
+          `seed ${seed} row ${movedId} ordered=${rows
+            .map(
+              (r) =>
+                `${r.id}:${r.activeOrderKey ?? "-"}:${r.captain ? "C" : "O"}:${r.group?.id ?? "-"}:${r.environmentId}`,
+            )
+            .join(",")}`,
+        ).toEqual({
+          canMoveUp: planner(movedId, "up") !== null,
+          canMoveDown: planner(movedId, "down") !== null,
+        });
+      }
+    }
+  });
 });
