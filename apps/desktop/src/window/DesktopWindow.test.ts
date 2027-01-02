@@ -54,6 +54,7 @@ import * as ElectronTheme from "../electron/ElectronTheme.ts";
 import * as ElectronWindow from "../electron/ElectronWindow.ts";
 import { QUIT_SHORTCUT_CHANNEL, SNAP_SHOT_EVENT_CHANNEL } from "../ipc/channels.ts";
 import * as DesktopServerExposure from "../backend/DesktopServerExposure.ts";
+import { holdBackgroundThrottlingOff } from "./backgroundThrottling.ts";
 import * as DesktopWindow from "./DesktopWindow.ts";
 import { QUIT_HOLD_DURATION_MS } from "./QuitHold.ts";
 import {
@@ -538,6 +539,59 @@ describe("DesktopWindow", () => {
                 reveal();
                 painted.resolve();
               },
+            }),
+          ),
+        );
+      }),
+  );
+
+  it.effect.each([
+    { releaseCaptureBeforeReveal: false },
+    { releaseCaptureBeforeReveal: true },
+  ] as const)(
+    "coordinates initial reveal with frame-capture background-throttling holds (releaseCaptureBeforeReveal=$releaseCaptureBeforeReveal)",
+    ({ releaseCaptureBeforeReveal }) =>
+      Effect.gen(function* () {
+        const fake = makeFakeBrowserWindow();
+        const createCount = yield* Ref.make(0);
+        const mainWindow = yield* Ref.make<Option.Option<Electron.BrowserWindow>>(Option.none());
+        const revealed = Promise.withResolvers<void>();
+        let throttlingEnabled = false;
+        fake.setBackgroundThrottling.mockImplementation((enabled: boolean) => {
+          throttlingEnabled = enabled;
+        });
+
+        yield* Effect.gen(function* () {
+          const windows = yield* DesktopWindow.DesktopWindow;
+          yield* windows.ensureMain;
+          assert.isFalse(throttlingEnabled);
+
+          if (releaseCaptureBeforeReveal) {
+            holdBackgroundThrottlingOff(fake.window.webContents, "frame-capture", false);
+            assert.isFalse(throttlingEnabled);
+          }
+
+          fake.windowListeners.get("ready-to-show")?.();
+          yield* Effect.promise(() => revealed.promise);
+
+          if (releaseCaptureBeforeReveal) {
+            assert.isTrue(throttlingEnabled);
+          } else {
+            assert.isFalse(throttlingEnabled);
+            holdBackgroundThrottlingOff(fake.window.webContents, "frame-capture", false);
+            assert.isTrue(throttlingEnabled);
+          }
+        }).pipe(
+          Effect.provide(
+            layerTest({
+              window: fake.window,
+              createCount,
+              mainWindow,
+              onReveal: () => revealed.resolve(),
+              setPreviewMainWindow: (window) =>
+                Effect.sync(() => {
+                  holdBackgroundThrottlingOff(window.webContents, "frame-capture", true);
+                }),
             }),
           ),
         );
