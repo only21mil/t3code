@@ -178,6 +178,214 @@ describe("DesktopHomeOwner.reclaimHomeFromSshServer", () => {
       }).pipe(Effect.scoped),
     ),
   );
+
+  it.live("reclaims the home when .launch.lock belongs to a dead PID", () =>
+    withTempHome((userdata) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const home = userdata.slice(0, -"/userdata".length);
+        const owner = yield* spawnSshLaunchedOwner(userdata);
+        yield* fs.writeFileString(
+          `${userdata}/server-runtime.json`,
+          JSON.stringify({ version: 1, pid: owner.pid, port: 3999, serverVersion: "0.0.0" }),
+        );
+        yield* fs.makeDirectory(`${home}/ssh-launch/key`, { recursive: true });
+        yield* fs.writeFileString(`${home}/ssh-launch/key/managed`, "managed\n");
+        yield* fs.writeFileString(`${home}/ssh-launch/key/pid`, `${owner.pid}\n`);
+        const launchLock = `${home}/ssh-launch/.launch.lock`;
+        const breakLock = `${home}/ssh-launch/.launch.lock.break`;
+        yield* fs.writeFileString(launchLock, "99999999\n");
+
+        const reclaimed = yield* DesktopHomeOwner.reclaimHomeFromSshServer();
+
+        assert.isTrue(reclaimed);
+        if (owner.signalCode === null) {
+          yield* Effect.promise(() => new Promise((resolve) => owner.once("exit", resolve)));
+        }
+        assert.strictEqual(owner.signalCode, "SIGTERM");
+        assert.strictEqual(yield* fs.readFileString(launchLock), `${process.pid}\n`);
+        assert.isFalse(yield* fs.exists(breakLock));
+      }).pipe(Effect.scoped),
+    ),
+  );
+
+  it.live("reclaims a stale .launch.lock without deleting an abandoned .launch.lock.break", () =>
+    withTempHome((userdata) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const home = userdata.slice(0, -"/userdata".length);
+        const owner = yield* spawnSshLaunchedOwner(userdata);
+        yield* fs.writeFileString(
+          `${userdata}/server-runtime.json`,
+          JSON.stringify({ version: 1, pid: owner.pid, port: 3999, serverVersion: "0.0.0" }),
+        );
+        yield* fs.makeDirectory(`${home}/ssh-launch/key`, { recursive: true });
+        yield* fs.writeFileString(`${home}/ssh-launch/key/managed`, "managed\n");
+        yield* fs.writeFileString(`${home}/ssh-launch/key/pid`, `${owner.pid}\n`);
+        const launchLock = `${home}/ssh-launch/.launch.lock`;
+        const breakLock = `${home}/ssh-launch/.launch.lock.break`;
+        yield* fs.writeFileString(launchLock, "99999999\n");
+        yield* fs.writeFileString(breakLock, "99999998\n");
+
+        assert.isTrue(yield* DesktopHomeOwner.reclaimHomeFromSshServer());
+        if (owner.signalCode === null) {
+          yield* Effect.promise(() => new Promise((resolve) => owner.once("exit", resolve)));
+        }
+        assert.strictEqual(owner.signalCode, "SIGTERM");
+        assert.strictEqual(yield* fs.readFileString(launchLock), `${process.pid}\n`);
+        assert.strictEqual(yield* fs.readFileString(breakLock), "99999998\n");
+      }).pipe(Effect.scoped),
+    ),
+  );
+
+  it.live("waits for a live .launch.lock owner instead of removing its lock", () =>
+    withTempHome((userdata) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const home = userdata.slice(0, -"/userdata".length);
+        const owner = yield* spawnSshLaunchedOwner(userdata);
+        yield* fs.writeFileString(
+          `${userdata}/server-runtime.json`,
+          JSON.stringify({ version: 1, pid: owner.pid, port: 3999, serverVersion: "0.0.0" }),
+        );
+        yield* fs.makeDirectory(`${home}/ssh-launch/key`, { recursive: true });
+        yield* fs.writeFileString(`${home}/ssh-launch/key/managed`, "managed\n");
+        yield* fs.writeFileString(`${home}/ssh-launch/key/pid`, `${owner.pid}\n`);
+        const launchLock = `${home}/ssh-launch/.launch.lock`;
+        const holder = yield* Effect.acquireRelease(
+          Effect.sync(() =>
+            NodeChildProcess.spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+              stdio: "ignore",
+            }),
+          ),
+          (child) => Effect.sync(() => child.kill("SIGKILL")),
+        );
+        yield* fs.writeFileString(launchLock, `${holder.pid}\n`);
+
+        let liveReads = 0;
+        let removedWhileLive = false;
+        const reclaimed = yield* DesktopHomeOwner.reclaimHomeFromSshServer().pipe(
+          Effect.provideService(FileSystem.FileSystem, {
+            ...fs,
+            readFileString: (target, encoding) =>
+              fs.readFileString(target, encoding).pipe(
+                Effect.tap((contents) => {
+                  if (target === launchLock && contents === `${holder.pid}\n`) {
+                    liveReads += 1;
+                    if (liveReads === 3) {
+                      return fs.remove(launchLock);
+                    }
+                  }
+                  return Effect.void;
+                }),
+              ),
+            remove: (target, options) => {
+              if (target === launchLock && liveReads < 3) {
+                removedWhileLive = true;
+              }
+              return fs.remove(target, options);
+            },
+          }),
+        );
+        assert.isTrue(reclaimed);
+        assert.isFalse(removedWhileLive);
+        assert.strictEqual(liveReads, 3);
+        if (owner.signalCode === null) {
+          yield* Effect.promise(() => new Promise((resolve) => owner.once("exit", resolve)));
+        }
+        assert.strictEqual(owner.signalCode, "SIGTERM");
+      }).pipe(Effect.scoped),
+    ),
+  );
+
+  it.live("waits out an empty .launch.lock grace period and a .releasing marker", () =>
+    withTempHome((userdata) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const home = userdata.slice(0, -"/userdata".length);
+        const owner = yield* spawnSshLaunchedOwner(userdata);
+        yield* fs.writeFileString(
+          `${userdata}/server-runtime.json`,
+          JSON.stringify({ version: 1, pid: owner.pid, port: 3999, serverVersion: "0.0.0" }),
+        );
+        yield* fs.makeDirectory(`${home}/ssh-launch/key`, { recursive: true });
+        yield* fs.writeFileString(`${home}/ssh-launch/key/managed`, "managed\n");
+        yield* fs.writeFileString(`${home}/ssh-launch/key/pid`, `${owner.pid}\n`);
+        const launchLock = `${home}/ssh-launch/.launch.lock`;
+        const releasingMarker = `${launchLock}.releasing.99999999`;
+        yield* fs.writeFileString(launchLock, "99999999\n");
+        yield* fs.writeFileString(releasingMarker, "");
+
+        let releasingChecks = 0;
+        let removedWhileReleasing = false;
+        const reclaimedAfterRelease = yield* DesktopHomeOwner.reclaimHomeFromSshServer().pipe(
+          Effect.provideService(FileSystem.FileSystem, {
+            ...fs,
+            exists: (target) =>
+              target === releasingMarker
+                ? Effect.gen(function* () {
+                    releasingChecks += 1;
+                    if (releasingChecks === 3) {
+                      yield* fs.remove(releasingMarker);
+                    }
+                    return yield* fs.exists(target);
+                  })
+                : fs.exists(target),
+            remove: (target, options) => {
+              if (target === launchLock && releasingChecks < 3) {
+                removedWhileReleasing = true;
+              }
+              return fs.remove(target, options);
+            },
+          }),
+        );
+        assert.isTrue(reclaimedAfterRelease);
+        assert.isFalse(removedWhileReleasing);
+        assert.isAtLeast(releasingChecks, 3);
+        if (owner.signalCode === null) {
+          yield* Effect.promise(() => new Promise((resolve) => owner.once("exit", resolve)));
+        }
+        assert.strictEqual(owner.signalCode, "SIGTERM");
+
+        const owner2 = yield* spawnSshLaunchedOwner(userdata);
+        yield* fs.writeFileString(
+          `${userdata}/server-runtime.json`,
+          JSON.stringify({ version: 1, pid: owner2.pid, port: 3999, serverVersion: "0.0.0" }),
+        );
+        yield* fs.writeFileString(`${home}/ssh-launch/key/pid`, `${owner2.pid}\n`);
+        yield* fs.writeFileString(launchLock, "");
+
+        let emptyReads = 0;
+        let emptyReadsBeforeRemove = 0;
+        const reclaimedEmpty = yield* DesktopHomeOwner.reclaimHomeFromSshServer().pipe(
+          Effect.provideService(FileSystem.FileSystem, {
+            ...fs,
+            remove: (target, options) => {
+              if (target === launchLock && emptyReadsBeforeRemove === 0) {
+                emptyReadsBeforeRemove = emptyReads;
+              }
+              return fs.remove(target, options);
+            },
+            readFileString: (target, encoding) =>
+              fs.readFileString(target, encoding).pipe(
+                Effect.tap((contents) => {
+                  if (target === launchLock && contents === "") {
+                    emptyReads += 1;
+                  }
+                  return Effect.void;
+                }),
+              ),
+          }),
+        );
+        assert.isTrue(reclaimedEmpty);
+        assert.isAtLeast(emptyReadsBeforeRemove, 5);
+        if (owner2.signalCode === null) {
+          yield* Effect.promise(() => new Promise((resolve) => owner2.once("exit", resolve)));
+        }
+        assert.strictEqual(owner2.signalCode, "SIGTERM");
+      }).pipe(Effect.scoped),
+    ),
+  );
 });
 
 describe("DesktopHomeOwner.awaitHomeAvailable", () => {

@@ -10,7 +10,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
-import * as Schedule from "effect/Schedule";
+import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import type * as Electron from "electron";
 import { msg } from "gt-i18n";
@@ -126,6 +126,257 @@ export const awaitLiveHomeOwner = Effect.fn("DesktopHomeOwner.awaitLiveHomeOwner
 
 const SSH_LAUNCH_LOCK_WAIT = Duration.seconds(10);
 const SSH_LAUNCH_LOCK_HOLD = Duration.minutes(2);
+const SSH_LAUNCH_LOCK_EMPTY_POLLS = 5;
+const SSH_LAUNCH_LOCK_MAX_IMMEDIATE_RETRIES = 3;
+
+// Mirrors t3_claim_guard in packages/ssh/src/tunnel.ts: keep the guard inode
+// in place and hold fd 9 open until Node closes stdin (or exits).
+const LAUNCH_LOCK_GUARD_SCRIPT = `
+exec 9>>"$1" || exit 12
+if command -v flock >/dev/null 2>&1; then
+  flock -n 9 || exit 10
+elif command -v perl >/dev/null 2>&1; then
+  perl -MFcntl=:flock -e 'flock(STDOUT, LOCK_EX | LOCK_NB) or do {
+    exit 10 if $!{EWOULDBLOCK};
+    die "$!\\n";
+  }' >&9 || exit $?
+else
+  exit 11
+fi
+printf 'locked\\n'
+IFS= read -r _ || true
+`;
+
+type LaunchLockGuard = {
+  readonly status: "guarded" | "unguarded" | "busy";
+  readonly release: Effect.Effect<void>;
+};
+
+const acquireLaunchLockGuard = (guardPath: string): Effect.Effect<LaunchLockGuard> =>
+  Effect.callback<LaunchLockGuard>((resume) => {
+    const child = NodeChildProcess.spawn("sh", ["-c", LAUNCH_LOCK_GUARD_SCRIPT, "_", guardPath], {
+      stdio: ["pipe", "pipe", "ignore"],
+    });
+    child.stdin.on("error", () => {});
+    let settled = false;
+    let output = "";
+    const finish = (guard: LaunchLockGuard) => {
+      if (settled) return;
+      settled = true;
+      resume(Effect.succeed(guard));
+    };
+    const release = Effect.callback<void>((resume) => {
+      if (child.exitCode !== null || child.signalCode !== null) {
+        resume(Effect.void);
+        return;
+      }
+      child.once("close", () => resume(Effect.void));
+      child.stdin.end();
+    }).pipe(
+      Effect.timeoutOrElse({
+        duration: Duration.seconds(1),
+        orElse: () =>
+          Effect.sync(() => {
+            child.kill("SIGKILL");
+          }),
+      }),
+    );
+    child.stdout.setEncoding("utf8");
+    child.stdout.on("data", (chunk: string) => {
+      output += chunk;
+      if (output.includes("locked\n")) {
+        finish({ status: "guarded", release });
+      }
+    });
+    child.once("error", () => {
+      finish({ status: "unguarded", release: Effect.void });
+    });
+    child.once("exit", (code) => {
+      if (code === 11) {
+        finish({ status: "unguarded", release: Effect.void });
+        return;
+      }
+      finish({ status: "busy", release: Effect.void });
+    });
+    return Effect.sync(() => {
+      if (!settled) {
+        settled = true;
+        child.stdin.end();
+        child.kill("SIGKILL");
+      }
+    });
+  });
+
+const parseLockPid = (contents: string): number | undefined => {
+  const trimmed = contents.trim();
+  // Match t3_pid_alive in packages/ssh/src/tunnel.ts: reject empty, leading zeros, and non-digits.
+  if (!/^[1-9]\d*$/u.test(trimmed)) return undefined;
+  const pid = Number(trimmed);
+  return Number.isSafeInteger(pid) ? pid : undefined;
+};
+
+const isStaleLockContents = (contents: string, emptyPolls: number): boolean => {
+  const trimmed = contents.trim();
+  if (trimmed === "") return emptyPolls >= SSH_LAUNCH_LOCK_EMPTY_POLLS;
+  const pid = parseLockPid(trimmed);
+  return pid === undefined || !isProcessAlive(pid);
+};
+
+const createExclusive = (fs: FileSystem.FileSystem, filePath: string, contents: string) =>
+  fs.writeFileString(filePath, contents, { flag: "wx", mode: 0o600 }).pipe(
+    Effect.as("created" as const),
+    Effect.catchTags({
+      PlatformError: (error) =>
+        Effect.succeed(
+          error.reason._tag === "AlreadyExists" ? ("exists" as const) : ("error" as const),
+        ),
+    }),
+  );
+
+const removeIfOwned = (fs: FileSystem.FileSystem, filePath: string, expected: string) =>
+  fs.readFileString(filePath).pipe(
+    Effect.flatMap((contents) => (contents === expected ? fs.remove(filePath) : Effect.void)),
+    Effect.ignore,
+  );
+
+const readLaunchLockFile = Effect.fn("DesktopHomeOwner.readLaunchLockFile")(function* (
+  fs: FileSystem.FileSystem,
+  filePath: string,
+) {
+  const link = yield* fs.readLink(filePath).pipe(Effect.result);
+  if (Result.isSuccess(link)) return { _tag: "symlink" as const };
+  const stat = yield* fs.stat(filePath).pipe(Effect.result);
+  if (Result.isFailure(stat)) {
+    return stat.failure.reason._tag === "NotFound"
+      ? { _tag: "missing" as const }
+      : { _tag: "error" as const };
+  }
+  if (stat.success.type !== "File") return { _tag: "error" as const };
+  const raw = yield* fs.readFileString(filePath).pipe(Effect.result);
+  if (Result.isFailure(raw)) {
+    return raw.failure.reason._tag === "NotFound"
+      ? { _tag: "missing" as const }
+      : { _tag: "error" as const };
+  }
+  return { _tag: "content" as const, value: raw.success };
+});
+
+const isReleasing = (fs: FileSystem.FileSystem, lockPath: string, owner: string) =>
+  /^\d+$/u.test(owner)
+    ? fs.exists(`${lockPath}.releasing.${owner}`).pipe(Effect.orElseSucceed(() => true))
+    : Effect.succeed(false);
+
+const acquireLaunchLock = Effect.fn("DesktopHomeOwner.acquireLaunchLock")(function* (
+  lockPath: string,
+  lockContents: string,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const guardPath = `${lockPath}.guard`;
+  const breakPath = `${lockPath}.break`;
+  const deadline = (yield* Clock.currentTimeMillis) + Duration.toMillis(SSH_LAUNCH_LOCK_WAIT);
+  let emptyLockPolls = 0;
+  let emptyBreakPolls = 0;
+  let immediateRetries = 0;
+
+  const tryRecoverUnderBreak = (guarded: boolean) =>
+    Effect.acquireUseRelease(
+      createExclusive(fs, breakPath, lockContents),
+      (breakState) =>
+        Effect.gen(function* () {
+          if (breakState === "error") return "wait" as const;
+          if (breakState === "exists") {
+            const existingBreak = yield* readLaunchLockFile(fs, breakPath);
+            if (existingBreak._tag === "missing") {
+              emptyBreakPolls = 0;
+              return "retry" as const;
+            }
+            if (existingBreak._tag !== "content") return "wait" as const;
+            emptyBreakPolls = existingBreak.value.trim() === "" ? emptyBreakPolls + 1 : 0;
+            if (!isStaleLockContents(existingBreak.value, emptyBreakPolls)) {
+              return "wait" as const;
+            }
+            // Older launchers serialize stale removal only on .break; leave an
+            // abandoned marker in place and require the flock guard to proceed.
+            if (!guarded) return "wait" as const;
+          } else {
+            emptyBreakPolls = 0;
+          }
+
+          const current = yield* readLaunchLockFile(fs, lockPath);
+          if (current._tag === "missing") {
+            emptyLockPolls = 0;
+            return "retry" as const;
+          }
+          if (current._tag !== "content") return "wait" as const;
+          const owner = current.value.trim();
+          if (owner !== "") emptyLockPolls = 0;
+          if (!isStaleLockContents(current.value, emptyLockPolls)) return "wait" as const;
+          if (yield* isReleasing(fs, lockPath, owner)) return "wait" as const;
+
+          const confirmed = yield* readLaunchLockFile(fs, lockPath);
+          if (confirmed._tag === "missing") {
+            emptyLockPolls = 0;
+            return "retry" as const;
+          }
+          if (confirmed._tag !== "content" || confirmed.value !== current.value) {
+            return "retry" as const;
+          }
+          const removed = yield* fs.remove(lockPath).pipe(Effect.result);
+          if (Result.isFailure(removed) && removed.failure.reason._tag !== "NotFound") {
+            return "wait" as const;
+          }
+          const reclaimed = yield* createExclusive(fs, lockPath, lockContents);
+          if (reclaimed === "created") return "acquired" as const;
+          return reclaimed === "exists" ? ("retry" as const) : ("wait" as const);
+        }),
+      (breakState) =>
+        breakState === "created" ? removeIfOwned(fs, breakPath, lockContents) : Effect.void,
+    );
+
+  while (true) {
+    const createResult = yield* createExclusive(fs, lockPath, lockContents);
+    if (createResult === "created") return true;
+
+    let outcome: "retry" | "wait" = "wait";
+    if (createResult === "exists") {
+      // Fast check without spawning the guard process while a live owner holds the lock.
+      const observed = yield* readLaunchLockFile(fs, lockPath);
+      if (observed._tag === "missing") {
+        emptyLockPolls = 0;
+        outcome = "retry";
+      } else if (observed._tag === "content") {
+        const owner = observed.value.trim();
+        emptyLockPolls = owner === "" ? emptyLockPolls + 1 : 0;
+        if (
+          isStaleLockContents(observed.value, emptyLockPolls) &&
+          !(yield* isReleasing(fs, lockPath, owner))
+        ) {
+          const recovered = yield* Effect.acquireUseRelease(
+            acquireLaunchLockGuard(guardPath),
+            (guard) =>
+              guard.status === "busy"
+                ? Effect.succeed<"acquired" | "retry" | "wait">("wait")
+                : tryRecoverUnderBreak(guard.status === "guarded"),
+            (guard) => guard.release,
+          );
+          if (recovered === "acquired") return true;
+          outcome = recovered;
+        }
+      }
+    }
+
+    const remaining = deadline - (yield* Clock.currentTimeMillis);
+    if (remaining <= 0) return false;
+    if (outcome === "retry" && immediateRetries < SSH_LAUNCH_LOCK_MAX_IMMEDIATE_RETRIES) {
+      immediateRetries += 1;
+      continue;
+    }
+    immediateRetries = 0;
+    yield* Effect.sleep(
+      Duration.millis(Math.min(Duration.toMillis(HOME_OWNERSHIP_RELEASE_POLL_INTERVAL), remaining)),
+    );
+  }
+});
 
 // The SSH launch script in packages/ssh starts exactly this command line.
 const isSshLaunchedServe = (pid: number) =>
@@ -189,18 +440,8 @@ export const reclaimHomeFromSshServer = Effect.fn("DesktopHomeOwner.reclaimHomeF
     const { baseDir } = yield* DesktopEnvironment.DesktopEnvironment;
     const lockPath = path.join(baseDir, "ssh-launch", ".launch.lock");
     const lockContents = `${process.pid}\n`;
-    const takeLock = fs.writeFileString(lockPath, lockContents, { flag: "wx" }).pipe(
-      // oxlint-disable-next-line t3code/no-unbounded-retry -- lock wait while another launch holds the lock; the SSH_LAUNCH_LOCK_WAIT timeout where takeLock runs ends it
-      Effect.retry(Schedule.spaced("250 millis")),
-    );
-    const releaseLock = fs.readFileString(lockPath).pipe(
-      Effect.flatMap((contents) => (contents === lockContents ? fs.remove(lockPath) : Effect.void)),
-      Effect.ignore,
-    );
-    const locked = yield* takeLock.pipe(
-      Effect.timeoutOption(SSH_LAUNCH_LOCK_WAIT),
-      Effect.map(Option.isSome),
-    );
+    const releaseLock = removeIfOwned(fs, lockPath, lockContents);
+    const locked = yield* acquireLaunchLock(lockPath, lockContents);
     if (!locked) return false;
     yield* Effect.addFinalizer(() => releaseLock);
     // A launch that held the lock may have replaced that server.
