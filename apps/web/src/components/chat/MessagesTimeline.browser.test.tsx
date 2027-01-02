@@ -3896,3 +3896,127 @@ it("fills a secret request field that holds only whitespace from a composer past
   expect(filled).toBe(true);
   expect(input.value).toBe("sk-test-dummy-value");
 });
+
+it("preserves whitespace and collapses line breaks on collapsed read and search rows", async () => {
+  setup();
+  const threadId = ThreadId.make("whitespace-work-rows-thread");
+  const runId = RunId.make("whitespace-work-rows-run");
+  const at = (second: number) => DateTime.makeUnsafe(`2026-09-20T12:00:0${second}.000Z`);
+  const makeItem = (id: string, ordinal: number, fields: Record<string, unknown>) =>
+    ({
+      position: ordinal,
+      visibility: "local",
+      sourceThreadId: threadId,
+      sourceItemId: TurnItemId.make(id),
+      item: {
+        id: TurnItemId.make(id),
+        threadId,
+        runId,
+        nodeId: null,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal,
+        status: "completed",
+        title: null,
+        startedAt: at(ordinal),
+        completedAt: at(ordinal),
+        updatedAt: at(ordinal),
+        ...fields,
+      },
+    }) as never;
+
+  const entries = deriveTimelineEntriesFromVisibleTurnItems({
+    visibleTurnItems: [
+      makeItem("prompt-whitespace", 0, {
+        type: "user_message",
+        messageId: MessageId.make("prompt-whitespace"),
+        createdBy: "user",
+        creationSource: "web",
+        inputIntent: "turn_start",
+        text: "Check whitespace",
+        attachments: [],
+      }),
+      makeItem("read-space-row", 1, {
+        type: "dynamic_tool",
+        toolName: "Read",
+        input: { path: "two  spaces.ts" },
+      }),
+      makeItem("search-space-row", 2, {
+        type: "file_search",
+        pattern: "foo",
+        title: "Searched foo in  trailing.ts ",
+      }),
+      makeItem("search-newline-row", 3, {
+        type: "file_search",
+        pattern: "foo\nbar",
+        title: "Searched foo\nbar in  trailing.ts ",
+      }),
+    ],
+    optimisticMessages: [],
+  });
+  await using screen = await renderElement(
+    <MessagesTimeline
+      {...baseProps()}
+      timelineEntries={entries}
+      latestRun={{
+        runId,
+        status: "completed",
+        startedAt: DateTime.formatIso(at(0)),
+        completedAt: DateTime.formatIso(at(3)),
+      }}
+      isWorking={false}
+    />,
+  );
+  await vi.waitFor(() => {
+    expect(
+      screen.container.querySelector('[data-timeline-row-kind="turn-fold"] button'),
+    ).not.toBeNull();
+  });
+  await click(screen.button(/^Worked/));
+  await vi.waitFor(() => {
+    expect(
+      screen.container.querySelector('[data-timeline-row-kind="work-toggle"] button') ??
+        screen.container.querySelector('[data-work-entry-id="read-space-row"]'),
+    ).not.toBeNull();
+  });
+  const workToggle = screen.container.querySelector<HTMLElement>(
+    '[data-timeline-row-kind="work-toggle"] button',
+  );
+  if (workToggle) {
+    await click(workToggle);
+  }
+  await vi.waitFor(() => {
+    expect(screen.container.querySelector('[data-work-entry-id="read-space-row"]')).not.toBeNull();
+  });
+
+  const labelSpanFor = (id: string) => {
+    const row = screen.container.querySelector<HTMLElement>(`[data-work-entry-id="${id}"]`);
+    if (!row) throw new Error(`expected work entry row ${id}`);
+    const span = row.querySelector<HTMLSpanElement>("p > span");
+    if (!span) throw new Error(`expected label span for ${id}`);
+    return span;
+  };
+
+  const singleLineRects = (span: HTMLSpanElement) => {
+    const range = document.createRange();
+    range.selectNodeContents(span);
+    return range.getClientRects().length;
+  };
+
+  const readSpan = labelSpanFor("read-space-row");
+  expect(getComputedStyle(readSpan).whiteSpace).toBe("pre");
+  expect(readSpan.innerText).toBe("Read two  spaces.ts");
+  expect(singleLineRects(readSpan)).toBe(1);
+
+  const searchSpan = labelSpanFor("search-space-row");
+  expect(getComputedStyle(searchSpan).whiteSpace).toBe("pre");
+  expect(searchSpan.innerText).toBe("Searched foo in  trailing.ts ");
+  expect(singleLineRects(searchSpan)).toBe(1);
+
+  const newlineSpan = labelSpanFor("search-newline-row");
+  expect(getComputedStyle(newlineSpan).whiteSpace).toBe("pre");
+  expect(newlineSpan.innerText).toBe("Searched foo bar in  trailing.ts ");
+  expect(singleLineRects(newlineSpan)).toBe(1);
+});

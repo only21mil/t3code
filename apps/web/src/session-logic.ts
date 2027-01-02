@@ -375,7 +375,12 @@ function projectedWorkEntry(
   locale?: string,
 ): WorkLogEntry {
   const { item } = row;
-  const title = item.title?.trim() || null;
+  const title =
+    item.type === "file_search"
+      ? item.title && item.title.trim().length > 0
+        ? item.title
+        : null
+      : item.title?.trim() || null;
   const common = {
     id: item.id,
     createdAt: projectedItemCreatedAt(row),
