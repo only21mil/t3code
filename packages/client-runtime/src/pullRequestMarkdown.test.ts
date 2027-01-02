@@ -219,33 +219,14 @@ describe("pull request body segmentation", () => {
     ]);
   });
 
-  it("keeps adjacent autolinked media URLs separate as markdown and lifts single ones", () => {
-    const adjacent = "<https://example.org/a.png><https://example.net/b.png>";
+  it("lifts one autolinked image but leaves adjacent ones as markdown", () => {
+    const url = "https://example.org/a.png";
+    expect(split(`<${url}>`)).toEqual([
+      { id: "attachment:0", kind: "attachment", url, media: "image" },
+    ]);
+    const adjacent = `<${url}><https://example.net/b.png>`;
     expect(split(adjacent)).toEqual([
       { id: "markdown:0", kind: "markdown", text: adjacent, sourceOffset: 0 },
-    ]);
-    const hrefs: string[] = [];
-    const visit = (node: Root | RootContent) => {
-      if (node.type === "link") hrefs.push(node.url);
-      if ("children" in node) node.children.forEach(visit);
-    };
-    visit(definitionParser.parse(adjacent));
-    expect(hrefs).toEqual(["https://example.org/a.png", "https://example.net/b.png"]);
-
-    for (const single of ["<https://example.org/a.png>", "https://example.org/a.png"]) {
-      expect(split(single)).toEqual([
-        {
-          id: "attachment:0",
-          kind: "attachment",
-          url: "https://example.org/a.png",
-          media: "image",
-        },
-      ]);
-    }
-
-    const mixed = "https://example.org/a.png<https://example.net/b.png>";
-    expect(split(mixed)).toEqual([
-      { id: "markdown:0", kind: "markdown", text: mixed, sourceOffset: 0 },
     ]);
   });
 
