@@ -12,15 +12,20 @@ import { act, render } from "../../test/render";
 import "../index.css";
 
 import { filesystemEnvironment } from "../state/filesystem";
-import { hostRightPanel, useRightPanelStore } from "../rightPanelStore";
+import {
+  hostRightPanel,
+  selectActiveRightPanelSurface,
+  useRightPanelStore,
+} from "../rightPanelStore";
 import { setMarkdownTaskChecked } from "@t3tools/shared/markdownTaskEdits";
 import { HostImageUrlContext } from "./chat/hostImageUrl";
 import { getSyntaxHighlighterPromise } from "../lib/syntaxHighlighting";
 import { markdownTree } from "../markdown/wordsHast";
 
-const { workspaceSearch, filesystemMetadata } = vi.hoisted(() => ({
+const { workspaceSearch, filesystemMetadata, previewOpen } = vi.hoisted(() => ({
   workspaceSearch: vi.fn(),
   filesystemMetadata: vi.fn(),
+  previewOpen: vi.fn(),
 }));
 const parsedSources = vi.hoisted(() => [] as string[]);
 const resolvedFaviconUrls = vi.hoisted(() => new Set<string>());
@@ -75,6 +80,17 @@ vi.mock(import("../state/use-atom-query-runner"), async (original) => ({
   useAtomQueryRunner: ((family: unknown) =>
     family === filesystemEnvironment.getMetadata ? filesystemMetadata : workspaceSearch) as never,
 }));
+vi.mock(import("../state/use-atom-command"), async (original) => {
+  const actual = await original();
+  const { previewEnvironment } = await import("../state/preview");
+  return {
+    ...actual,
+    useAtomCommand: ((command: unknown, options?: unknown) =>
+      command === previewEnvironment.open
+        ? previewOpen
+        : actual.useAtomCommand(command as never, options as never)) as never,
+  };
+});
 
 // Atoms derived from the server config run in the real registry over a missing config.
 vi.mock(import("../state/server"), async (original) => {
@@ -600,6 +616,7 @@ function setup() {
   contextMenuChoice.value = null;
   workspaceSearch.mockReset().mockResolvedValue(AsyncResult.success({ entries: [] }));
   filesystemMetadata.mockReset().mockResolvedValue(AsyncResult.success({ entries: [null] }));
+  previewOpen.mockReset();
 }
 
 function renderText(text: string, props: Partial<Parameters<typeof ChatMarkdown>[0]> = {}) {
@@ -1175,6 +1192,134 @@ describe("ChatMarkdown media previews", () => {
       await Promise.resolve();
     });
     expect(assetRequests).toHaveLength(2);
+  });
+
+  it("preserves an existing gitignored literal PDF over a tracked basename match", async () => {
+    setup();
+    const threadRef = {
+      environmentId: EnvironmentId.make("browser-preview"),
+      threadId: ThreadId.make("t-literal-pdf"),
+    };
+    const assetRequests: Array<{ _tag: string; path: string }> = [];
+    workspaceSearch.mockImplementation(
+      async ({ input }: { input: { resource?: { _tag: string; path: string } } }) => {
+        if (input.resource) {
+          assetRequests.push({ _tag: input.resource._tag, path: input.resource.path });
+          return AsyncResult.failure(Cause.fail(new Error("stop")));
+        }
+        return AsyncResult.success({ entries: [{ path: "docs/report.pdf", kind: "file" }] });
+      },
+    );
+    filesystemMetadata.mockImplementation(async ({ input }: { input: { paths: string[] } }) =>
+      AsyncResult.success({
+        entries: input.paths.map((path) => (path === "/repo/report.pdf" ? { kind: "file" } : null)),
+      }),
+    );
+    await using screen = await renderText("[Report](report.pdf)", {
+      cwd: "/repo",
+      threadRef,
+    });
+    contextMenuChoice.value = "open-in-browser";
+    await act(async () =>
+      screen.container
+        .querySelector("a")!
+        .dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true })),
+    );
+    await vi.waitFor(() => expect(assetRequests).toHaveLength(1));
+    expect(assetRequests).toEqual([{ _tag: "workspace-file", path: "/repo/report.pdf" }]);
+  });
+
+  it("does not let an earlier preview completion cancel a newer markdown browser open", async () => {
+    setup();
+    const threadRef = {
+      environmentId: EnvironmentId.make("browser-preview"),
+      threadId: ThreadId.make("t-preview-race"),
+    };
+    const firstPreview = Promise.withResolvers<AsyncResult.AsyncResult<Record<string, unknown>>>();
+    const secondSearch =
+      Promise.withResolvers<
+        AsyncResult.AsyncResult<{ entries: Array<{ path: string; kind: "file" }> }>
+      >();
+    const openedUrls: string[] = [];
+    workspaceSearch.mockImplementation(
+      async ({ input }: { input: { resource?: { _tag: string; path: string } } }) => {
+        if (input.resource) {
+          return AsyncResult.success({
+            relativeUrl: `/assets?path=${encodeURIComponent(input.resource.path)}`,
+          });
+        }
+        return secondSearch.promise;
+      },
+    );
+    filesystemMetadata.mockImplementation(async ({ input }: { input: { paths: string[] } }) =>
+      AsyncResult.success({
+        entries: input.paths.map((path) => (path === "/repo/a.html" ? { kind: "file" } : null)),
+      }),
+    );
+    previewOpen.mockImplementation(
+      async ({ input }: { input: { url: string; threadId: ThreadId } }) => {
+        openedUrls.push(input.url);
+        if (openedUrls.length === 1) return firstPreview.promise;
+        return AsyncResult.success({
+          threadId: input.threadId,
+          tabId: "tab-second",
+          navStatus: { _tag: "Loading", url: input.url, title: "" },
+          canGoBack: false,
+          canGoForward: false,
+          updatedAt: "2027-01-02T00:00:01.000Z",
+        });
+      },
+    );
+    await using screen = await renderText("[A](a.html) and [Report](report.pdf)", {
+      cwd: "/repo",
+      threadRef,
+    });
+    contextMenuChoice.value = "open-in-browser";
+    const links = [...screen.container.querySelectorAll("a")];
+    await act(async () =>
+      links[0]!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true })),
+    );
+    await vi.waitFor(() => expect(openedUrls).toHaveLength(1));
+
+    await act(async () =>
+      links[1]!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true })),
+    );
+    await vi.waitFor(() =>
+      expect(workspaceSearch).toHaveBeenCalledWith(
+        expect.objectContaining({ input: expect.objectContaining({ query: "report.pdf" }) }),
+      ),
+    );
+    const revisionBeforeFirstCompletes = useRightPanelStore
+      .getState()
+      .getUserActionRevision(threadRef);
+    firstPreview.resolve(
+      AsyncResult.success({
+        threadId: threadRef.threadId,
+        tabId: "tab-first",
+        navStatus: { _tag: "Loading", url: openedUrls[0]!, title: "" },
+        canGoBack: false,
+        canGoForward: false,
+        updatedAt: "2027-01-02T00:00:00.000Z",
+      }),
+    );
+    await act(async () => {
+      await firstPreview.promise;
+      await Promise.resolve();
+    });
+    expect(useRightPanelStore.getState().getUserActionRevision(threadRef)).toBe(
+      revisionBeforeFirstCompletes,
+    );
+
+    secondSearch.resolve(
+      AsyncResult.success({ entries: [{ path: "docs/report.pdf", kind: "file" }] }),
+    );
+    await vi.waitFor(() => expect(openedUrls).toHaveLength(2));
+    expect(openedUrls[1]).toContain(encodeURIComponent("/repo/docs/report.pdf"));
+    await vi.waitFor(() => {
+      expect(
+        selectActiveRightPanelSurface(useRightPanelStore.getState().byThreadKey, threadRef)?.id,
+      ).toBe("browser:tab-second");
+    });
   });
 
   it("names a linked audio file by its decoded filename and plays the escaped URL", async () => {

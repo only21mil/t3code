@@ -187,7 +187,6 @@ import { filesystemEnvironment } from "../state/filesystem";
 import {
   findAgentReplyFile,
   type AgentDirectoryGroup,
-  needsWorkspaceBasenameLookup,
   pickCaseInsensitiveLinkMatch,
   pickProjectLinkMatch,
   pickWorkspaceLinkMatch,
@@ -1152,6 +1151,7 @@ function useChatMarkdownState(
       openPreview,
       hostRef,
       openPanel,
+      userActionRevision,
     });
   };
   const findWorkspaceFileMatch = async (fileLinkMeta: MarkdownFileLinkMeta) => {
@@ -1167,16 +1167,13 @@ function useChatMarkdownState(
     // A `./` path names its file exactly: never searched for, but an agent's folder can have it.
     const exactPath = workspaceRelativePath.replace(/^(?:\.[\\/]+)+/, "");
     if (workspaceLinkLookupQuery(exactPath, cwd) === null) return null;
-    const basenameLookup = needsWorkspaceBasenameLookup(workspaceRelativePath);
-    // Search can be truncated or still scanning, so it cannot rule out the literal
-    // path. A path with a folder opens as written whenever it exists.
-    if (!basenameLookup) {
-      const metadata = await getFilesystemMetadata({
-        environmentId,
-        input: { paths: [resolveWorkspaceFilePath(exactPath, cwd)] },
-      });
-      if (metadata._tag !== "Success" || metadata.value.entries[0] !== null) return null;
-    }
+    // Search can be truncated, still scanning, or skip ignored files, so it cannot
+    // rule out the literal path. Open the path as written whenever it exists.
+    const metadata = await getFilesystemMetadata({
+      environmentId,
+      input: { paths: [resolveWorkspaceFilePath(exactPath, cwd)] },
+    });
+    if (metadata._tag !== "Success" || metadata.value.entries[0] !== null) return null;
     const searchRoot = async (root: string) => {
       const rootQuery = workspaceLinkLookupQuery(workspaceRelativePath, root);
       if (rootQuery === null) return { root, entries: [] };
@@ -1206,14 +1203,6 @@ function useChatMarkdownState(
     const caseInsensitiveMatch = () =>
       pickCaseInsensitiveLinkMatch(workspaceRelativePath, own, projectSearches);
     if (otherRoots.length === 0 && !agentDirectories) return caseInsensitiveMatch();
-    // Another project's file never replaces a thread-local file the search missed.
-    if (basenameLookup) {
-      const metadata = await getFilesystemMetadata({
-        environmentId,
-        input: { paths: [resolveWorkspaceFilePath(workspaceRelativePath, cwd)] },
-      });
-      if (metadata._tag !== "Success" || metadata.value.entries[0] !== null) return null;
-    }
     if (otherRoots.length > 0) {
       projectSearches = await Promise.all(otherRoots.map(searchRoot));
       const projectMatch = pickProjectLinkMatch(workspaceRelativePath, [own, ...projectSearches]);

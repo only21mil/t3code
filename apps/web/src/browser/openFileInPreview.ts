@@ -66,15 +66,27 @@ export async function openUrlInPreview<E>(input: {
   readonly background?: boolean;
   /** From `startPanelOpen`, when the open began before this call. */
   readonly openPanel?: ReturnType<typeof startPanelOpen>;
+  /** From `markUserAction`, when the open began before this call. */
+  readonly userActionRevision?: number;
 }): Promise<AtomCommandResult<void, E | BrowserSettingsReadError>> {
   // Read before any await: a side chat pane that unmounts meanwhile drops its host mapping.
   const threadRef = rightPanelHostRef(input.threadRef);
   const openPanel = input.openPanel ?? startPanelOpen();
+  const userActionRevision = input.background
+    ? undefined
+    : (input.userActionRevision ?? useRightPanelStore.getState().markUserAction(threadRef));
   const defaults = await resolveBrowserDefaults().catch(
     (cause: unknown) => new BrowserSettingsReadError({ cause }),
   );
   if (isBrowserSettingsReadError(defaults)) {
     return AsyncResult.failure(Cause.fail(defaults));
+  }
+  if (
+    input.userActionRevision !== undefined &&
+    userActionRevision !== undefined &&
+    useRightPanelStore.getState().getUserActionRevision(threadRef) !== userActionRevision
+  ) {
+    return AsyncResult.failure<void, never>(Cause.interrupt());
   }
   const runtime = previewRuntimeFor(threadRef.environmentId);
   const previousActiveTabId = readThreadPreviewState(threadRef).activeTabId;
@@ -109,6 +121,13 @@ export async function openUrlInPreview<E>(input: {
       }
       return;
     }
+    if (
+      userActionRevision !== undefined &&
+      useRightPanelStore.getState().getUserActionRevision(threadRef) !== userActionRevision
+    ) {
+      updatePreviewServerSnapshot(threadRef, snapshot);
+      return;
+    }
     applyPreviewServerSnapshot(threadRef, snapshot);
     openPanel(() => useRightPanelStore.getState().openBrowser(threadRef, snapshot.tabId));
   });
@@ -126,6 +145,7 @@ export async function openFileInPreview<AssetError, PreviewError>(input: {
   readonly openPreview: OpenPreviewMutation<PreviewError>;
   readonly hostRef?: ScopedThreadRef;
   readonly openPanel?: ReturnType<typeof startPanelOpen>;
+  readonly userActionRevision?: number;
 }): Promise<
   AtomCommandResult<
     void,
@@ -145,6 +165,8 @@ export async function openFileInPreview<AssetError, PreviewError>(input: {
   }
   const hostRef = input.hostRef ?? rightPanelHostRef(input.threadRef);
   const openPanel = input.openPanel ?? startPanelOpen();
+  const userActionRevision =
+    input.userActionRevision ?? useRightPanelStore.getState().markUserAction(hostRef);
   const insideWorkspace =
     mediaFileReference(input.filePath, input.workspaceRoot).relativePath !== undefined;
   const assetResult = await input.createAssetUrl({
@@ -166,10 +188,17 @@ export async function openFileInPreview<AssetError, PreviewError>(input: {
       Cause.die(new Error("The environment returned an invalid asset URL.")),
     );
   }
+  if (
+    input.userActionRevision !== undefined &&
+    useRightPanelStore.getState().getUserActionRevision(hostRef) !== userActionRevision
+  ) {
+    return AsyncResult.failure<void, never>(Cause.interrupt());
+  }
   return openUrlInPreview({
     threadRef: hostRef,
     url: assetUrl,
     openPreview: input.openPreview,
     openPanel,
+    userActionRevision,
   });
 }
