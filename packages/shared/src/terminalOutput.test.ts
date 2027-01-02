@@ -135,6 +135,81 @@ describe("appendTerminalOutput", () => {
     expect(feed(["ok\u001bP0;1$", "q~-\nREADY\n"]).text).toBe("ok\nREADY\n");
   });
 
+  it("folds CRLF and carriage-return redraws inside a Sixel recovery tail before discarding data", () => {
+    const crlfChunks = ["Plot:\n\u001bPq~-\nFAILED\n", "OK\r\n".repeat(16_384), "exit code: 1\n"];
+    const expectedCrlf = `Plot:\n\nFAILED\n${"OK\n".repeat(16_384)}exit code: 1\n`;
+    const splitCrlf = feed(crlfChunks);
+    const singleCrlf = feed([crlfChunks.join("")]);
+    expect(splitCrlf).toEqual({
+      text: expectedCrlf,
+      pending: "",
+      truncated: false,
+      linePen: {},
+    });
+    expect(singleCrlf).toEqual(splitCrlf);
+
+    const beforeSettle = feed(crlfChunks.slice(0, 2));
+    const expectedSettled = `Plot:\n\nFAILED\n${"OK\n".repeat(16_384)}`;
+    expect(beforeSettle.truncated).toBe(false);
+    expect(finishTerminalOutput(beforeSettle)).toEqual({
+      text: expectedSettled,
+      truncated: false,
+    });
+    expect(normalizeTerminalOutput(crlfChunks.slice(0, 2).join(""))).toEqual({
+      text: expectedSettled,
+      truncated: false,
+    });
+    const replacedCrlf = feed([terminalOutputReplaceText(beforeSettle)]);
+    expect(replacedCrlf).toEqual(beforeSettle);
+    expect(appendTerminalOutput(replacedCrlf, "exit code: 1\n")).toEqual(splitCrlf);
+
+    const crlfBuffer = new TerminalOutputBuffer();
+    crlfBuffer.append(crlfChunks[0]!);
+    crlfBuffer.append(crlfChunks[1]!);
+    expect(finishTerminalOutput(crlfBuffer.read())).toEqual({
+      text: expectedSettled,
+      truncated: false,
+    });
+    crlfBuffer.append(crlfChunks[2]!);
+    expect(crlfBuffer.read()).toEqual(splitCrlf);
+
+    // Carriage-return redraws fold in place instead of overflowing the recovery tail.
+    const redrawChunks = [
+      "Plot:\n\u001bPq~-\nFAILED\n",
+      "progress\r".repeat(10_000),
+      "exit code: 1\n",
+    ];
+    const beforeRedrawSettle = feed(redrawChunks.slice(0, 2));
+    expect(beforeRedrawSettle.sixelTruncated).toBeUndefined();
+    const replacedRedraw = feed([terminalOutputReplaceText(beforeRedrawSettle)]);
+    expect(replacedRedraw).toEqual(beforeRedrawSettle);
+    expect(appendTerminalOutput(replacedRedraw, "exit code: 1\n")).toEqual({
+      text: "Plot:\n\nFAILED\nexit code: 1\n",
+      pending: "",
+      truncated: false,
+      linePen: {},
+    });
+
+    // Mid-line cursor position and redrawn-end state survive running replace and recovery.
+    const midLine = feed(["Plot:\n\u001bPq~-\nabcdef\r12"]);
+    const midLineReplaced = feed([terminalOutputReplaceText(midLine)]);
+    expect(midLineReplaced).toEqual(midLine);
+    expect(appendTerminalOutput(midLineReplaced, " \n").text).toBe("Plot:\n\n12 def\n");
+
+    const redrawnEnd = feed(["Plot:\n\u001bPq~-\nabc\r123"]);
+    const redrawnEndReplaced = feed([terminalOutputReplaceText(redrawnEnd)]);
+    expect(redrawnEndReplaced).toEqual(redrawnEnd);
+    expect(appendTerminalOutput(redrawnEndReplaced, "\tX\n").text).toBe("Plot:\n\n123     X\n");
+
+    // When folded Sixel recovery data still exceeds the limit, truncation starts on a newline.
+    const overflow = feed(["Plot:\n\u001bPq~-\nFAILED\n", "OK\r\n".repeat(25_000)]);
+    expect(overflow.truncated).toBe(false);
+    expect(overflow.sixelTruncated).toBe(true);
+    expect(overflow.sixelTail?.startsWith("\nOK\n")).toBe(true);
+    expect(finishTerminalOutput(overflow).truncated).toBe(true);
+    expect(finishTerminalOutput(overflow).text.startsWith("\nOK\n")).toBe(true);
+  });
+
   it("keeps a bounded tail that starts on a fresh line and never inside an escape", () => {
     const lines = Array.from({ length: 2_000 }, (_, index) => `line ${index}\n`);
     const state = feed(lines, 1_000);
@@ -199,6 +274,19 @@ describe("TerminalOutputBuffer", () => {
           "a\u001bPq~-\n",
           "~".repeat(300),
           "\n!50~\u001b\\done\n",
+        ][i % 7]!,
+    ],
+    [
+      "Sixel recovery tails with CRLF and carriage-return redraws",
+      (i: number) =>
+        [
+          "Plot:\n\u001bPq~-\nFAILED\n",
+          "OK\r\n".repeat(30),
+          "abcdef\r12",
+          "34",
+          "\r\n",
+          "progress\r".repeat(40),
+          "exit code: 1\n",
         ][i % 7]!,
     ],
   ])("keeps what appending each chunk would: %s", (_name, chunk) => {

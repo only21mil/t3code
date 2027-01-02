@@ -12,8 +12,10 @@ export interface TerminalOutputState {
   readonly truncated: boolean;
   /** The style in effect where the last line starts. */
   readonly linePen: Pen;
-  /** Post-newline bytes held while a multiline Sixel image remains open. */
+  /** Post-newline text held while a multiline Sixel image remains open, already folded. */
   readonly sixelTail?: string;
+  /** Unfinished cursor redraw or trailing CR on the open line of `sixelTail`. */
+  readonly sixelPending?: string;
   /** Earlier buffered Sixel bytes were dropped before the image resolved. */
   readonly sixelTruncated?: boolean;
 }
@@ -64,25 +66,52 @@ const UNFINISHED_ESCAPE = new RegExp(
 /** How far past a line's end a cursor escape can move. */
 const MAX_COLUMN = 256;
 const TAB_WIDTH = 8;
+const CURSOR_LEFT = new RegExp(`^${ESC}\\[(\\d+)D$`, "u");
 /** Pending on a redrawn line whose cursor is at its end. Erasing there changes nothing, but keeps
  * later tabs moving the cursor. */
 const REDRAWN = `${ESC}[K`;
 
-function appendSixelTail(
-  existing: string,
+function foldSixelTail(
+  existingText: string,
+  existingPending: string,
   addition: string,
   existingTruncated: boolean,
   maxChars: number,
-): { readonly sixelTail: string; readonly sixelTruncated: boolean } {
-  const combined = existing + addition;
-  if (combined.length <= maxChars) {
-    return { sixelTail: combined, sixelTruncated: existingTruncated };
-  }
-  const keep = Math.max(0, maxChars - 1);
+): {
+  readonly sixelTail: string;
+  readonly sixelPending: string;
+  readonly sixelTruncated: boolean;
+} {
+  const bodyMaxChars = Math.max(0, maxChars - 1);
+  const existingBody = existingText === "" ? "" : existingText.slice(1);
+  const settled = existingBody.lastIndexOf("\n") + 1;
+  const folded = foldTerminalOutput(existingBody.slice(settled), existingPending, addition, {});
+  const full = existingBody.slice(0, settled) + folded.text;
+  const { text, truncated } = keepTail(full, bodyMaxChars);
+  const oversized = addition.length > 2 * maxChars;
   // Keep a leading newline so running replace frames preserve the recovery boundary.
-  const sliced = keep === 0 ? "\n" : `\n${combined.slice(combined.length - keep)}`;
-  const sixelTail = addition.length > 2 * maxChars ? copyTail(sliced) : sliced;
-  return { sixelTail, sixelTruncated: true };
+  return {
+    sixelTail: oversized ? copyTail(`\n${text}`) : `\n${text}`,
+    sixelPending: oversized ? copyTail(folded.pending) : folded.pending,
+    sixelTruncated: existingTruncated || truncated,
+  };
+}
+
+/** Keeps buffered Sixel tail bytes inside the Sixel grammar for running replace frames. */
+function encodeSixelTailForReplace(sixelTail: string, sixelPending: string): string {
+  if (sixelPending === "" || sixelPending === "\r") return sixelTail + sixelPending;
+  const lineStart = sixelTail.lastIndexOf("\n") + 1;
+  const openLine = sixelTail.slice(lineStart);
+  if (sixelPending === REDRAWN) {
+    return `${sixelTail.slice(0, lineStart)}\r${openLine}`;
+  }
+  const left = CURSOR_LEFT.exec(sixelPending);
+  if (left !== null) {
+    const column = Math.max(0, openLine.length - Number(left[1]));
+    const reencoded = `${sixelTail}\r${openLine.slice(0, column)}`;
+    if (reencoded.length <= 2 * TERMINAL_OUTPUT_TAIL_CHARS) return reencoded;
+  }
+  return sixelTail;
 }
 
 function stripPendingSixelOpener(pending: string): {
@@ -169,6 +198,7 @@ interface FoldedTerminalOutput {
   readonly pending: string;
   readonly linePen: Pen;
   readonly sixelTail: string;
+  readonly sixelPending: string;
   readonly sixelTruncated: boolean;
   readonly recoveredTruncated: boolean;
 }
@@ -179,6 +209,7 @@ function foldTerminalOutput(
   chunk: string,
   linePen: Pen,
   priorSixelTail = "",
+  priorSixelPending = "",
   priorSixelTruncated = false,
   maxChars = TERMINAL_OUTPUT_TAIL_CHARS,
 ): FoldedTerminalOutput {
@@ -187,12 +218,19 @@ function foldTerminalOutput(
     const body = (trailingEsc ? ESC : "") + chunk;
     const tailMatch = SIXEL_TAIL_END.exec(body);
     if (tailMatch !== null) {
-      const next = appendSixelTail(priorSixelTail, tailMatch[1]!, priorSixelTruncated, maxChars);
+      const next = foldSixelTail(
+        priorSixelTail,
+        priorSixelPending,
+        tailMatch[1]!,
+        priorSixelTruncated,
+        maxChars,
+      );
       return {
         text: line,
         pending: `${prefix}${ESC}Pq${tailMatch[2] ?? ""}`,
         linePen,
         sixelTail: next.sixelTail,
+        sixelPending: next.sixelPending,
         sixelTruncated: next.sixelTruncated,
         recoveredTruncated: false,
       };
@@ -205,6 +243,7 @@ function foldTerminalOutput(
         body.slice(termMatch[0].length),
         linePen,
         "",
+        "",
         false,
         maxChars,
       );
@@ -212,8 +251,9 @@ function foldTerminalOutput(
     const recovered = foldTerminalOutput(
       line,
       prefix,
-      priorSixelTail + body,
+      priorSixelTail + priorSixelPending + body,
       linePen,
+      "",
       "",
       false,
       maxChars,
@@ -227,6 +267,7 @@ function foldTerminalOutput(
   const redrawn = linePending.startsWith(REDRAWN) && !chunk.includes("\t");
   const raw = line + (redrawn ? linePending.slice(REDRAWN.length) : linePending) + chunk;
   let sixelTail = "";
+  let sixelPending = "";
   let sixelTruncated = false;
   const controlled = raw.replace(
     CONTROLS,
@@ -244,8 +285,9 @@ function foldTerminalOutput(
     ) => {
       if (sixelOpener !== undefined) {
         if (sixelPostNewline !== undefined) {
-          const next = appendSixelTail("", sixelPostNewline, false, maxChars);
+          const next = foldSixelTail("", "", sixelPostNewline.slice(1), false, maxChars);
           sixelTail = next.sixelTail;
+          sixelPending = next.sixelPending;
           sixelTruncated = next.sixelTruncated;
         }
         return `${sixelOpener}q${sixelEscape}`;
@@ -270,6 +312,7 @@ function foldTerminalOutput(
       pending: redrawn && settled === "" ? REDRAWN + pending : pending,
       linePen: pen,
       sixelTail,
+      sixelPending,
       sixelTruncated,
       recoveredTruncated: false,
     };
@@ -288,6 +331,7 @@ function foldTerminalOutput(
     pending: (last.endsWith("\r") ? "\r" : folded.cursor) + pending,
     linePen: pen,
     sixelTail,
+    sixelPending,
     sixelTruncated,
     recoveredTruncated: false,
   };
@@ -344,6 +388,7 @@ export function appendTerminalOutput(
     chunk,
     state.linePen,
     state.sixelTail ?? "",
+    state.sixelPending ?? "",
     state.sixelTruncated === true,
     maxChars,
   );
@@ -357,6 +402,7 @@ export function appendTerminalOutput(
     linePen: truncated && !text.includes("\n") ? {} : folded.linePen,
     truncated: state.truncated || truncated || folded.recoveredTruncated,
     ...(folded.sixelTail !== "" ? { sixelTail: folded.sixelTail } : {}),
+    ...(folded.sixelPending !== "" ? { sixelPending: folded.sixelPending } : {}),
     ...(folded.sixelTruncated ? { sixelTruncated: true } : {}),
   };
 }
@@ -367,7 +413,8 @@ export function terminalOutputReplaceText(state: TerminalOutputState): string {
   if (!sixelTail) return state.text + state.pending;
   const trailingEsc = state.pending.endsWith(ESC);
   const opener = trailingEsc ? state.pending.slice(0, -1) : state.pending;
-  return state.text + opener + sixelTail + (trailingEsc ? ESC : "");
+  const encodedTail = encodeSixelTailForReplace(sixelTail, state.sixelPending ?? "");
+  return state.text + opener + encodedTail + (trailingEsc ? ESC : "");
 }
 
 /** Restores any post-newline bytes held for an unterminated Sixel image once output settles. */
@@ -381,8 +428,9 @@ export function finishTerminalOutput(
   const folded = foldTerminalOutput(
     state.text.slice(settled),
     prefix,
-    state.sixelTail,
+    state.sixelTail + (state.sixelPending ?? ""),
     state.linePen,
+    "",
     "",
     false,
     maxChars,
@@ -405,8 +453,7 @@ export class TerminalOutputBuffer {
   private recent = "";
   private line = "";
   private pending = "";
-  private sixelTail = "";
-  private sixelTruncated = false;
+  private sixelBuffer: TerminalOutputBuffer | undefined;
   private linePen: Pen = {};
   private hasDropped = false;
   private readonly maxChars: number;
@@ -420,21 +467,61 @@ export class TerminalOutputBuffer {
   }
 
   append(chunk: string): void {
-    const folded = foldTerminalOutput(
-      this.line,
-      this.pending,
-      chunk,
-      this.linePen,
-      this.sixelTail,
-      this.sixelTruncated,
-      this.maxChars,
-    );
+    let folded: FoldedTerminalOutput;
+    if (this.sixelBuffer !== undefined) {
+      const { prefix, trailingEsc } = stripPendingSixelOpener(this.pending);
+      const body = (trailingEsc ? ESC : "") + chunk;
+      const tailMatch = SIXEL_TAIL_END.exec(body);
+      if (tailMatch !== null) {
+        this.sixelBuffer.append(tailMatch[1]!);
+        this.pending = `${prefix}${ESC}Pq${tailMatch[2] ?? ""}`;
+        return;
+      }
+      const termMatch = SIXEL_TERMINATED.exec(body);
+      if (termMatch !== null) {
+        this.sixelBuffer = undefined;
+        folded = foldTerminalOutput(
+          this.line,
+          prefix,
+          body.slice(termMatch[0].length),
+          this.linePen,
+          "",
+          "",
+          false,
+          this.maxChars,
+        );
+      } else {
+        const sixelState = this.sixelBuffer.read();
+        this.sixelBuffer = undefined;
+        this.hasDropped ||= sixelState.truncated;
+        folded = foldTerminalOutput(
+          this.line,
+          prefix,
+          `\n${sixelState.text}${sixelState.pending}${body}`,
+          this.linePen,
+          "",
+          "",
+          false,
+          this.maxChars,
+        );
+      }
+    } else {
+      folded = foldTerminalOutput(
+        this.line,
+        this.pending,
+        chunk,
+        this.linePen,
+        "",
+        "",
+        false,
+        this.maxChars,
+      );
+    }
     const lineStart = folded.text.lastIndexOf("\n") + 1;
     this.recent += folded.text.slice(0, lineStart);
     this.line = folded.text.slice(lineStart);
     this.linePen = folded.linePen;
-    this.sixelTail = folded.sixelTail;
-    this.sixelTruncated = folded.sixelTruncated;
+    this.setSixelTail(folded);
     this.hasDropped ||= folded.recoveredTruncated;
     const oversized = chunk.length > 2 * this.maxChars;
     this.pending = oversized ? copyTail(folded.pending) : folded.pending;
@@ -449,14 +536,28 @@ export class TerminalOutputBuffer {
 
   read(): TerminalOutputState {
     this.settle();
+    const sixel = this.sixelBuffer?.read();
     return {
       text: this.settled + this.line,
       pending: this.pending,
       truncated: this.hasDropped,
       linePen: this.linePen,
-      ...(this.sixelTail !== "" ? { sixelTail: this.sixelTail } : {}),
-      ...(this.sixelTruncated ? { sixelTruncated: true } : {}),
+      ...(sixel !== undefined ? { sixelTail: `\n${sixel.text}` } : {}),
+      ...(sixel !== undefined && sixel.pending !== "" ? { sixelPending: sixel.pending } : {}),
+      ...(sixel?.truncated ? { sixelTruncated: true } : {}),
     };
+  }
+
+  private setSixelTail(folded: FoldedTerminalOutput): void {
+    if (folded.sixelTail === "") {
+      this.sixelBuffer = undefined;
+      return;
+    }
+    const buffer = new TerminalOutputBuffer(Math.max(0, this.maxChars - 1));
+    buffer.replaceText(folded.sixelTail.slice(1));
+    buffer.pending = folded.sixelPending;
+    buffer.hasDropped = folded.sixelTruncated;
+    this.sixelBuffer = buffer;
   }
 
   /** Makes keepTail's cut by moving `start`. False when the cut is not at a line within `settled`. */

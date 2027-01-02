@@ -393,4 +393,59 @@ layer("CommandOutputHub", (it) => {
         });
       }),
   );
+
+  it.effect(
+    "retains folded Sixel recovery lines across oversized CRLF chunks and running replaces",
+    () =>
+      Effect.gen(function* () {
+        const hub = yield* CommandOutputHub.CommandOutputHub;
+        const threadId = yield* seedThread;
+        const running = yield* writeCommandItem(threadId, { status: "running" });
+        const okCrlf = "OK\r\n".repeat(16_384);
+        const okLf = "OK\n".repeat(16_384);
+        yield* hub.append({ threadId, itemId: ITEM_ID, chunk: "Plot:\n\u001bPq~-\nFAILED\n" });
+        yield* hub.append({ threadId, itemId: ITEM_ID, chunk: okCrlf });
+
+        const late = yield* subscribeFrames(threadId);
+        const first = yield* takeFrame(late);
+        assert.equal(first.kind, "replace");
+        assert.equal(first.truncated, false);
+        const clientAfterReplace = applyFrame(EMPTY_TERMINAL_OUTPUT, first);
+        assert.equal(clientAfterReplace.text, "Plot:\n");
+        assert.equal(clientAfterReplace.truncated, false);
+
+        yield* TestClock.adjust("1 second");
+        yield* hub.append({ threadId, itemId: ITEM_ID, chunk: "exit code: 1\n" });
+        const append = yield* takeFrame(late);
+        assert.deepEqual(applyFrame(clientAfterReplace, append), {
+          text: `Plot:\n\nFAILED\n${okLf}exit code: 1\n`,
+          pending: "",
+          truncated: false,
+          linePen: {},
+        });
+
+        // Settling without exit text preserves the same folded recovery tail.
+        const interruptedThread = yield* seedThread;
+        yield* writeCommandItem(interruptedThread, { status: "running" });
+        yield* hub.append({
+          threadId: interruptedThread,
+          itemId: ITEM_ID,
+          chunk: "Plot:\n\u001bPq~-\nFAILED\n",
+        });
+        yield* hub.append({ threadId: interruptedThread, itemId: ITEM_ID, chunk: okCrlf });
+        yield* hub.finish({ threadId: interruptedThread, itemId: ITEM_ID });
+        assert.deepInclude(yield* hub.withLiveOutput({ ...running, threadId: interruptedThread }), {
+          output: `Plot:\n\nFAILED\n${okLf}`,
+        });
+        const interruptedStream = yield* subscribeFrames(interruptedThread);
+        yield* writeCommandItem(interruptedThread, { status: "interrupted" });
+        const interruptedFinal = yield* takeFrame(interruptedStream);
+        assert.deepEqual(interruptedFinal, {
+          kind: "replace",
+          text: `Plot:\n\nFAILED\n${okLf}`,
+          truncated: false,
+          running: false,
+        });
+      }),
+  );
 });
