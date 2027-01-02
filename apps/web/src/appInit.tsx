@@ -18,6 +18,7 @@ import { startPreviewTitleRecording } from "./browserHistoryStore";
 import { setServerRelayTelemetry } from "./cloud/publicConfig";
 import { startClientErrorReporting } from "./lib/clientErrorReporting";
 import { startFollowingWorkspaceDefaults } from "./lib/followWorkspaceDefaults";
+import { startLegacyPullRequestReviewDraftMigration } from "./components/pullRequest/pullRequestReviewDraftMigration";
 import { startTelemetry } from "./lib/telemetryFleet";
 import {
   dismissChatOverlays,
@@ -351,6 +352,7 @@ export function startAppServices(): AppRouter {
   startBrowserChromeThemeSync(router);
   startDefaultThemeAdoption();
   startModelPreferencesMigration();
+  startLegacyPullRequestReviewDraftMigration();
   startFollowingWorkspaceDefaults();
   startGitHubStarPromptSync();
   startAgentOpenedPreviews((host) => {

@@ -41,6 +41,8 @@ import { PullRequestGlyph } from "./pullRequestIcons";
 import { ApprovalNote, type resolvePullRequestState } from "./pullRequestPresentation";
 import type { PickableEnvironment } from "./pullRequestProjectAssignment.logic";
 import {
+  hasPullRequestReviewInProgress,
+  legacyPullRequestReviewKey,
   pullRequestReviewKey,
   usePendingReviewComments,
   usePullRequestReviewStore,
@@ -523,8 +525,12 @@ export function PullRequestApproveAction({
   }
   const pendingComments = usePendingReviewComments(environmentId, reference);
   const reviewKey = pullRequestReviewKey(environmentId, reference);
+  const legacyKey = legacyPullRequestReviewKey(reference);
   const summaryStarted = usePullRequestReviewStore(
     (store) => (store.summaries[reviewKey] ?? "").trim().length > 0,
+  );
+  const legacyReviewStarted = usePullRequestReviewStore((store) =>
+    hasPullRequestReviewInProgress(store, legacyKey),
   );
   const submitReview = useAtomCommand(pullRequestEnvironment.submitReview, {
     reportFailure: false,
@@ -542,8 +548,8 @@ export function PullRequestApproveAction({
     );
   };
 
-  // A started draft is finished in the composer so one-click approve never leaves it behind.
-  if (pendingComments.length > 0 || summaryStarted) {
+  // A started or unmigrated legacy draft is finished in the composer so one-click approve never leaves it behind.
+  if (pendingComments.length > 0 || summaryStarted || legacyReviewStarted) {
     return (
       <SharedTooltipTrigger
         render={

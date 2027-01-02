@@ -12,6 +12,9 @@ import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { PullRequestCommentForm } from "./PullRequestCommentForm";
 import { PullRequestReviewForm } from "./PullRequestReviewForm";
 import {
+  hasPullRequestReviewDraft,
+  hasPullRequestReviewInProgress,
+  legacyPullRequestReviewKey,
   pullRequestReviewKey,
   usePendingReviewComments,
   usePullRequestReviewStore,
@@ -56,9 +59,20 @@ export function PullRequestComposer({
   const clearComments = usePullRequestReviewStore((store) => store.clear);
   // Unsent summaries outlive the popover; select a boolean to avoid per-keystroke renders.
   const reviewKey = pullRequestReviewKey(environmentId, reference);
+  const legacyKey = legacyPullRequestReviewKey(reference);
   const summaryStarted = usePullRequestReviewStore(
     (store) => (store.summaries[reviewKey] ?? "").trim().length > 0,
   );
+  const legacyDraftPresent = usePullRequestReviewStore((store) =>
+    hasPullRequestReviewDraft(store, legacyKey),
+  );
+  const legacyReviewStarted = usePullRequestReviewStore((store) =>
+    hasPullRequestReviewInProgress(store, legacyKey),
+  );
+  const legacyCommentStarted = usePullRequestReviewStore(
+    (store) => (store.commentBodies[legacyKey] ?? "").length > 0,
+  );
+  const adoptLegacyDraft = usePullRequestReviewStore((store) => store.adoptLegacyDraft);
   const reviewStarted = pendingComments.length > 0 || summaryStarted;
   const [answeredOpenRequest, setAnsweredOpenRequest] = useState(openReviewRequest);
   if (openReviewRequest !== answeredOpenRequest) {
@@ -79,7 +93,7 @@ export function PullRequestComposer({
     <Popover
       open={open}
       onOpenChange={(next) => {
-        if (next) setRequestedMode(reviewStarted ? "review" : "comment");
+        if (next) setRequestedMode(reviewStarted || legacyReviewStarted ? "review" : "comment");
         setOpen(next);
       }}
     >
@@ -216,6 +230,30 @@ export function PullRequestComposer({
             </PopoverClose>
           </div>
         </div>
+        {legacyDraftPresent ? (
+          <div className="mb-3 flex items-center justify-between gap-2 rounded-md border border-border/70 bg-muted/40 px-2.5 py-2 text-xs text-muted-foreground">
+            <span>
+              <T>Unassigned draft from an earlier version.</T>
+            </span>
+            <Button
+              size="xs"
+              variant="outline"
+              disabled={reviewPending || actionPending}
+              onClick={() => {
+                adoptLegacyDraft(environmentId, reference);
+                if (
+                  legacyReviewStarted &&
+                  !(mode === "comment" && legacyCommentStarted) &&
+                  verdicts.length > 0
+                ) {
+                  setRequestedMode("review");
+                }
+              }}
+            >
+              <T>Move here</T>
+            </Button>
+          </div>
+        ) : null}
         {/* Keep forms mounted to preserve drafts and submit guards across dismissal. */}
         {verdicts.length > 0 ? (
           <div hidden={mode !== "review"}>

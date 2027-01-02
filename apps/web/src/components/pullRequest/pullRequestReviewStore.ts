@@ -28,6 +28,59 @@ export function pullRequestReviewKey(
   ]);
 }
 
+export function resolveSoleEnvironmentId(
+  catalog: {
+    readonly isReady: boolean;
+    readonly entries: ReadonlyMap<EnvironmentId, { readonly target: { readonly _tag: string } }>;
+  },
+  requiresPrimaryEnvironment: boolean,
+): EnvironmentId | null {
+  if (!catalog.isReady || catalog.entries.size !== 1) return null;
+  const first = catalog.entries.entries().next().value;
+  if (first === undefined) return null;
+  const [environmentId, entry] = first;
+  if (requiresPrimaryEnvironment && entry.target._tag !== "PrimaryConnectionTarget") return null;
+  return environmentId;
+}
+
+export function legacyPullRequestReviewKey(reference: PullRequestRef): string {
+  return JSON.stringify([
+    reference.projectId,
+    reference.host?.toLowerCase() ?? null,
+    reference.repository.toLowerCase(),
+    reference.number,
+  ]);
+}
+
+function parseLegacyPullRequestReviewKey(
+  key: string,
+): readonly [string, string | null, string, number] | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(key);
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(parsed) || parsed.length !== 4) return null;
+  const [projectId, host, repository, number] = parsed;
+  if (
+    typeof projectId !== "string" ||
+    (host !== null && typeof host !== "string") ||
+    typeof repository !== "string" ||
+    typeof number !== "number" ||
+    !Number.isInteger(number)
+  ) {
+    return null;
+  }
+  return [projectId, host?.toLowerCase() ?? null, repository.toLowerCase(), number];
+}
+
+function mergeLegacyText(existing: string | undefined, legacy: string): string {
+  if (!existing || existing.trim().length === 0 || existing === legacy) return legacy;
+  if (legacy.trim().length === 0) return existing;
+  return `${existing}\n\n${legacy}`;
+}
+
 interface PullRequestReviewStoreState {
   readonly drafts: Readonly<Record<string, ReadonlyArray<PendingReviewComment>>>;
   readonly commentBodies: Readonly<Record<string, string>>;
@@ -40,6 +93,77 @@ interface PullRequestReviewStoreState {
   readonly clearCommentBody: (key: string, submittedBody: string) => void;
   readonly setSummary: (key: string, body: string) => void;
   readonly clearSummary: (key: string, submittedBody: string) => void;
+  readonly adoptLegacyDraft: (environmentId: EnvironmentId, reference: PullRequestRef) => void;
+  readonly adoptLegacyDraftsForEnvironment: (environmentId: EnvironmentId) => void;
+}
+
+export function hasPullRequestReviewDraft(
+  state: Pick<PullRequestReviewStoreState, "drafts" | "summaries" | "commentBodies">,
+  key: string,
+): boolean {
+  return (
+    (state.drafts[key]?.length ?? 0) > 0 ||
+    (state.summaries[key] ?? "").length > 0 ||
+    (state.commentBodies[key] ?? "").length > 0
+  );
+}
+
+export function hasPullRequestReviewInProgress(
+  state: Pick<PullRequestReviewStoreState, "drafts" | "summaries">,
+  key: string,
+): boolean {
+  return (state.drafts[key]?.length ?? 0) > 0 || (state.summaries[key] ?? "").trim().length > 0;
+}
+
+export function hasAnyLegacyPullRequestReviewDraft(
+  state: Pick<PullRequestReviewStoreState, "drafts" | "summaries" | "commentBodies">,
+): boolean {
+  return FIELDS.some((field) =>
+    Object.keys(state[field]).some((key) => parseLegacyPullRequestReviewKey(key) !== null),
+  );
+}
+
+function moveLegacyEntries(
+  state: Pick<PullRequestReviewStoreState, "drafts" | "summaries" | "commentBodies">,
+  entries: ReadonlyArray<readonly [legacyKey: string, nextKey: string]>,
+): Partial<PullRequestReviewStoreState> | null {
+  let drafts: Record<string, ReadonlyArray<PendingReviewComment>> | null = null;
+  let summaries: Record<string, string> | null = null;
+  let commentBodies: Record<string, string> | null = null;
+
+  for (const [legacyKey, nextKey] of entries) {
+    if (legacyKey === nextKey) continue;
+    if (Object.hasOwn(state.drafts, legacyKey)) {
+      drafts ??= { ...state.drafts };
+      const legacyComments = drafts[legacyKey] ?? EMPTY;
+      const existing = drafts[nextKey] ?? EMPTY;
+      const existingIds = new Set(existing.map((entry) => entry.id));
+      const merged = [...existing, ...legacyComments.filter((entry) => !existingIds.has(entry.id))];
+      if (merged.length > 0) drafts[nextKey] = merged;
+      delete drafts[legacyKey];
+    }
+    if (Object.hasOwn(state.summaries, legacyKey)) {
+      summaries ??= { ...state.summaries };
+      const merged = mergeLegacyText(summaries[nextKey], summaries[legacyKey] ?? "");
+      if (merged.length > 0) summaries[nextKey] = merged;
+      else delete summaries[nextKey];
+      delete summaries[legacyKey];
+    }
+    if (Object.hasOwn(state.commentBodies, legacyKey)) {
+      commentBodies ??= { ...state.commentBodies };
+      const merged = mergeLegacyText(commentBodies[nextKey], commentBodies[legacyKey] ?? "");
+      if (merged.length > 0) commentBodies[nextKey] = merged;
+      else delete commentBodies[nextKey];
+      delete commentBodies[legacyKey];
+    }
+  }
+
+  if (drafts === null && summaries === null && commentBodies === null) return null;
+  return {
+    ...(drafts === null ? {} : { drafts }),
+    ...(summaries === null ? {} : { summaries }),
+    ...(commentBodies === null ? {} : { commentBodies }),
+  };
 }
 
 const EMPTY: ReadonlyArray<PendingReviewComment> = [];
@@ -219,6 +343,29 @@ export const usePullRequestReviewStore = create<PullRequestReviewStoreState>()(
           if (state.summaries[key] !== submittedBody) return state;
           const { [key]: _removed, ...rest } = state.summaries;
           return { summaries: rest };
+        }),
+      adoptLegacyDraft: (environmentId, reference) =>
+        set((state) => {
+          const updated = moveLegacyEntries(state, [
+            [legacyPullRequestReviewKey(reference), pullRequestReviewKey(environmentId, reference)],
+          ]);
+          return updated ?? state;
+        }),
+      adoptLegacyDraftsForEnvironment: (environmentId) =>
+        set((state) => {
+          const seen = new Set<string>();
+          const entries: Array<readonly [string, string]> = [];
+          for (const field of FIELDS) {
+            for (const key of Object.keys(state[field])) {
+              if (seen.has(key)) continue;
+              const tuple = parseLegacyPullRequestReviewKey(key);
+              if (tuple === null) continue;
+              seen.add(key);
+              entries.push([key, JSON.stringify([environmentId, ...tuple])]);
+            }
+          }
+          if (entries.length === 0) return state;
+          return moveLegacyEntries(state, entries) ?? state;
         }),
     }),
     {
