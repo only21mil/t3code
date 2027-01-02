@@ -164,6 +164,95 @@ it("counts older threads the client does not hold, once", () => {
       loadedThreads: [{ source: row("moved-source", { settledDay: 20 }), environmentId }],
     }),
   ).toBe(3);
+  // Clamps per project and environment so a lagging count in B cannot erase A's remaining row.
+  const otherEnv = EnvironmentId.make("env-b");
+  const projectB = other;
+  const hiddenB = {
+    source: { ...row("hidden-b", { settledDay: 20 }), projectId: projectB },
+    environmentId,
+  };
+  expect(
+    unloadedOlderSettledCount({
+      olderSettled: () => ({
+        before,
+        beforeMs: 50 * DAY,
+        counts: new Map([
+          [project, 1],
+          [projectB, 0],
+        ]),
+      }),
+      scopes: [{ environmentId, projectIds: null }],
+      threads: [],
+      loadedThreads: [hiddenB],
+    }),
+  ).toBe(1);
+  // Same when project B is absent from counts or over-subtracted in an explicit project scope.
+  expect(
+    unloadedOlderSettledCount({
+      olderSettled: () => ({
+        before,
+        beforeMs: 50 * DAY,
+        counts: new Map([[project, 1]]),
+      }),
+      scopes: [{ environmentId, projectIds: null }],
+      threads: [],
+      loadedThreads: [hiddenB],
+    }),
+  ).toBe(1);
+  expect(
+    unloadedOlderSettledCount({
+      olderSettled: () => ({
+        before,
+        beforeMs: 50 * DAY,
+        counts: new Map([
+          [project, 2],
+          [projectB, 1],
+        ]),
+      }),
+      scopes: [{ environmentId, projectIds: [project, projectB] }],
+      threads: [
+        { source: { ...row("b-1", { settledDay: 20 }), projectId: projectB }, environmentId },
+      ],
+      loadedThreads: [
+        { source: { ...row("b-2", { settledDay: 19 }), projectId: projectB }, environmentId },
+      ],
+    }),
+  ).toBe(2);
+  // Cross-environment isolation and duplicate rows in threads.
+  expect(
+    unloadedOlderSettledCount({
+      olderSettled: (id) =>
+        id === environmentId
+          ? { before, beforeMs: 50 * DAY, counts: new Map([[project, 1]]) }
+          : { before, beforeMs: 50 * DAY, counts: new Map([[projectB, 0]]) },
+      scopes: [
+        { environmentId, projectIds: null },
+        { environmentId: otherEnv, projectIds: null },
+      ],
+      threads: [],
+      loadedThreads: [
+        {
+          source: { ...row("hidden-env-b", { settledDay: 20 }), projectId: projectB },
+          environmentId: otherEnv,
+        },
+      ],
+    }),
+  ).toBe(1);
+  expect(
+    unloadedOlderSettledCount({
+      olderSettled,
+      scopes: [{ environmentId, projectIds: null }],
+      threads: [
+        { source: row("dup-a", { settledDay: 10 }), environmentId },
+        { source: row("dup-a", { settledDay: 10 }), environmentId },
+        {
+          source: { ...row("moved-unsettled", { createdDay: 10 }), projectId: projectB },
+          environmentId,
+        },
+      ],
+      loadedThreads: [{ source: row("moved-unsettled", { settledDay: 20 }), environmentId }],
+    }),
+  ).toBe(2);
 });
 
 it("tracks loaded older rows across streaming updates, removals, and rule changes", () => {

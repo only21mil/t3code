@@ -215,40 +215,37 @@ export function unloadedOlderSettledCount(input: {
   for (const scope of input.scopes) {
     const older = input.olderSettled(scope.environmentId);
     if (older === null) continue;
+    const remaining = new Map<ProjectId, number>();
     if (scope.projectIds === null) {
-      for (const count of older.counts.values()) unloaded += count;
+      for (const [projectId, count] of older.counts) {
+        if (count > 0) remaining.set(projectId, count);
+      }
     } else {
-      for (const projectId of scope.projectIds) unloaded += older.counts.get(projectId) ?? 0;
-    }
-    const seen =
-      input.loadedThreads === undefined || input.loadedThreads.length === 0
-        ? null
-        : new Set<ThreadId>();
-    for (const thread of input.threads) {
-      if (thread.environmentId !== scope.environmentId) continue;
-      if (seen !== null) seen.add(thread.source.id);
-      if (
-        (scope.projectIds === null || scope.projectIds.includes(thread.source.projectId)) &&
-        isCountedOlderSettled(thread.source, older)
-      ) {
-        unloaded -= 1;
+      for (const projectId of scope.projectIds) {
+        const count = older.counts.get(projectId) ?? 0;
+        if (count > 0) remaining.set(projectId, count);
       }
     }
-    if (seen !== null && input.loadedThreads !== undefined) {
-      for (const thread of input.loadedThreads) {
-        if (thread.environmentId !== scope.environmentId) continue;
-        if (seen.has(thread.source.id)) continue;
-        seen.add(thread.source.id);
-        if (
-          (scope.projectIds === null || scope.projectIds.includes(thread.source.projectId)) &&
-          isCountedOlderSettled(thread.source, older)
-        ) {
-          unloaded -= 1;
-        }
+    if (remaining.size === 0) continue;
+    // Clamp per (environment, project) so a stale count in one project cannot absorb another's.
+    const seen = new Set<ThreadId>();
+    const subtract = (thread: OlderSettledLoadedThread) => {
+      if (thread.environmentId !== scope.environmentId) return;
+      if (seen.has(thread.source.id)) return;
+      seen.add(thread.source.id);
+      const count = remaining.get(thread.source.projectId);
+      if (count === undefined || count === 0) return;
+      if (isCountedOlderSettled(thread.source, older)) {
+        remaining.set(thread.source.projectId, count - 1);
       }
+    };
+    for (const thread of input.threads) subtract(thread);
+    if (input.loadedThreads !== undefined) {
+      for (const thread of input.loadedThreads) subtract(thread);
     }
+    for (const count of remaining.values()) unloaded += count;
   }
-  return Math.max(0, unloaded);
+  return unloaded;
 }
 
 /**
