@@ -1029,6 +1029,7 @@ describe("v2 thread shell lists", () => {
     { blocking: true, wake: "finished" },
     { blocking: false, wake: "finished" },
     { blocking: true, wake: "missing" },
+    { blocking: false, wake: "running" },
   ])(
     "surfaces a linked question after the captain's turn or deadline ($blocking, $wake)",
     ({ blocking, wake }) => {
@@ -1038,11 +1039,12 @@ describe("v2 thread shell lists", () => {
       recordServerClock(remoteEnvironmentId, { ...sample, serverTimeMs: ms + 20_000 });
       const { registry, threads, snapshotAtom } = makeHarness([environmentId, remoteEnvironmentId]);
       const now = DateTime.formatIso(v2Now);
-      const captain = {
+      const captain: OrchestrationV2ThreadShell = {
         ...v2ThreadShell,
         captain: { promotedAt: now },
-        status: "completed" as const,
-        latestRunRequestedAt: DateTime.subtract(v2Now, { minutes: 1 }),
+        status: wake === "running" ? "running" : "completed",
+        activityRunStatus: wake === "running" ? "running" : null,
+        latestRunRequestedAt: wake === "running" ? v2Now : DateTime.subtract(v2Now, { minutes: 1 }),
         snoozedUntil: DateTime.add(v2Now, { hours: 1 }),
       };
       const ref = { environmentId, threadId: captain.id };
@@ -1082,7 +1084,9 @@ describe("v2 thread shell lists", () => {
             threads: [{ ...captain, latestRunCompletedAt: v2Now }],
           });
         } else {
-          vi.advanceTimersByTime(30_000);
+          vi.advanceTimersByTime(29_999);
+          expect(registry.get(parent)?.pendingSubagentRequest).toBeNull();
+          vi.advanceTimersByTime(1);
         }
         const shell = registry.get(parent)!;
         expect(shell.pendingSubagentRequest).toBe("user_input");
