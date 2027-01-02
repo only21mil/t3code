@@ -7,7 +7,7 @@ import {
 } from "./diffExcerpt.ts";
 
 describe("findDiffExcerpt", () => {
-  it("uses the new line to distinguish identical additions at one insertion point", () => {
+  it("keeps duplicate additions at their insertion point when earlier deletions are undone", () => {
     const lines = [80, 81].map((newLineNumber) => ({
       change: "add" as const,
       content: "dup",
@@ -17,6 +17,22 @@ describe("findDiffExcerpt", () => {
     expect(findDiffExcerpt(lines, "@@ -80,0 +81,1 @@\n+dup", 0)).toEqual({
       startIndex: 1,
       endIndex: 1,
+    });
+    const refreshed = [79, 79, 79, 79, 80, 81, 81].map((oldPosition, index) => ({
+      change: index === 3 || index === 4 ? ("context" as const) : ("add" as const),
+      content: "dup",
+      oldPosition,
+      newLineNumber: 79 + index,
+    }));
+    // The old line number now belongs to an unrelated group of additions.
+    expect(findDiffExcerpt(refreshed, "@@ -80,0 +81,1 @@\n+dup", 10)).toEqual({
+      startIndex: 6,
+      endIndex: 6,
+    });
+    // The first duplicate now occupies the second one's new line in the same group.
+    expect(findDiffExcerpt(refreshed, "@@ -80,0 +84,1 @@\n+dup", 7)).toEqual({
+      startIndex: 6,
+      endIndex: 6,
     });
   });
 

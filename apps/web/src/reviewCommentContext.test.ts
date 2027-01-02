@@ -298,10 +298,11 @@ describe("review comment context parsing", () => {
   });
 
   it("restores a queued diff comment on the lines it quotes after the diff refreshes", () => {
-    const patch = (key: string, hunk: string[]) =>
+    const patch = (key: string, hunk: string[], base = "aaaaaaa") =>
       parsePatchFiles(
         [
           "diff --git a/src/app.ts b/src/app.ts",
+          `index ${base}..ccccccc 100644`,
           "--- a/src/app.ts",
           "+++ b/src/app.ts",
           ...hunk,
@@ -351,12 +352,32 @@ describe("review comment context parsing", () => {
       "@@ -80,4 +78,4 @@",
       ...replacements,
     ]);
-    const refreshed = patch("undone", ["@@ -80,4 +80,4 @@", ...replacements]);
+    const refreshed = patch("undone", ["@@ -80,4 +80,4 @@", ...replacements], "a".repeat(40));
     const queued = reviewCommentFromRecord(reviewCommentContextRecord(commentOn(80, original)));
     expect(restoreDiffReviewCommentRange(refreshed, queued)).toEqual(at(82));
     expect(restoreDiffReviewCommentRange(refreshed, commentOn(81, original))).toEqual(at(83));
     const pair = reviewCommentFromRecord(reviewCommentContextRecord(commentOn(80, original, 81)));
     expect(restoreDiffReviewCommentRange(refreshed, pair)).toEqual(at(82, 83));
+
+    const copies = ["+dup", "+dup", "+dup"];
+    const deleted = patch("deleted-above", [
+      "@@ -10,1 +9,0 @@",
+      "-x",
+      "@@ -80,0 +80,3 @@",
+      ...copies,
+    ]);
+    const undone = patch("restored-above", ["@@ -80,0 +81,3 @@", ...copies]);
+    const middle = reviewCommentFromRecord(reviewCommentContextRecord(commentOn(81, deleted)));
+    expect(restoreDiffReviewCommentRange(undone, middle)).toEqual(at(82));
+
+    // Changing the comparison base moves the old lines, while the working file stays put.
+    const context = [" dup", " keep", " dup", "+new"];
+    const firstBase = patch("first-base", ["@@ -76,3 +78,4 @@", ...context]);
+    const nextBase = patch("next-base", ["@@ -78,3 +78,4 @@", ...context], "bbbbbbb");
+    const selected = commentOn(80, firstBase);
+    expect(restoreDiffReviewCommentRange(nextBase, selected)).toEqual(at(80));
+    const saved = reviewCommentFromRecord(reviewCommentContextRecord(selected));
+    expect(restoreDiffReviewCommentRange(nextBase, saved)).toEqual(at(80));
   });
 
   it("relocates a patch comment onto CRLF working-tree lines", () => {

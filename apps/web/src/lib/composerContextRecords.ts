@@ -464,6 +464,10 @@ export function reviewCommentContextRecord(
     rangeLabel: clampReviewCommentShortString(comment.rangeLabel),
     text: clampReviewCommentText(comment.text, COMPOSER_CONTEXT_REVIEW_TEXT_MAX_CHARS),
     diff: clampReviewCommentText(comment.diff, COMPOSER_CONTEXT_REVIEW_DIFF_MAX_CHARS),
+    ...(comment.insertionOffset !== undefined ? { insertionOffset: comment.insertionOffset } : {}),
+    ...(comment.diffBaseObjectId !== undefined && comment.diffBaseObjectId.length <= 64
+      ? { diffBaseObjectId: comment.diffBaseObjectId }
+      : {}),
     ...(comment.fenceLanguage !== undefined
       ? { fenceLanguage: clampReviewCommentFenceLanguage(comment.fenceLanguage) }
       : {}),
@@ -746,6 +750,8 @@ export function reviewCommentFromRecord(record: ReviewCommentContextRecord): Rev
     rangeLabel: record.rangeLabel,
     text: record.text,
     diff: record.diff,
+    ...(record.insertionOffset !== undefined ? { insertionOffset: record.insertionOffset } : {}),
+    ...(record.diffBaseObjectId !== undefined ? { diffBaseObjectId: record.diffBaseObjectId } : {}),
     ...(record.fenceLanguage !== undefined ? { fenceLanguage: record.fenceLanguage } : {}),
     ...(record.pullRequest !== undefined ? { pullRequest: record.pullRequest } : {}),
   };

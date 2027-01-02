@@ -167,6 +167,7 @@ export function relocateReviewComment<
     readonly startIndex: number;
     readonly endIndex: number;
     readonly rangeLabel: string;
+    readonly insertionOffset?: number;
     readonly diff: string;
     readonly label?: string;
   },
@@ -179,8 +180,10 @@ export function relocateReviewComment<
     comment.diff,
     comment.startIndex,
     comment.endIndex - comment.startIndex + 1,
+    comment.insertionOffset,
   );
   if (!found) return null;
+  const insertionOffset = lines[found.startIndex]?.insertionOffset ?? comment.insertionOffset;
   const target = { sectionId: "", sectionTitle: "", filePath: "", lines, ...found };
   const diff = clampReviewCommentText(
     formatDiffExcerpt(getSelectedReviewCommentLines(target)),
@@ -188,6 +191,7 @@ export function relocateReviewComment<
   );
   if (
     diff === comment.diff &&
+    insertionOffset === comment.insertionOffset &&
     found.startIndex === comment.startIndex &&
     found.endIndex === comment.endIndex
   ) {
@@ -198,6 +202,7 @@ export function relocateReviewComment<
   return {
     ...comment,
     ...found,
+    ...(insertionOffset !== undefined ? { insertionOffset } : {}),
     rangeLabel,
     diff,
     ...(comment.label?.endsWith(suffix)
@@ -279,6 +284,7 @@ export function buildReviewCommentContextRecord<Line extends ReviewCommentLine>(
   contextId: ComposerContextId = DEFAULT_LEGACY_REVIEW_COMMENT_ID,
 ): ReviewCommentContextRecord {
   const fields = buildReviewCommentFields(target, comment);
+  const insertionOffset = target.lines[fields.startIndex]?.insertionOffset;
   const basename = fields.filePath.split(/[\\/]/).at(-1) ?? fields.filePath;
   const rangeLabel = fields.rangeLabel || "line";
   const label = sanitizeComposerContextLabel(`${basename} ${rangeLabel}`, "review-comment");
@@ -292,6 +298,7 @@ export function buildReviewCommentContextRecord<Line extends ReviewCommentLine>(
     filePath: fields.filePath,
     startIndex: fields.startIndex,
     endIndex: fields.endIndex,
+    ...(insertionOffset !== undefined ? { insertionOffset } : {}),
     rangeLabel,
     text: fields.text,
     diff: fields.diff,
