@@ -44,6 +44,12 @@ export const projectMutationOperation = Effect.fn("projectMutationOperation")(fu
         ...(mutation.defaultThreadEnvMode === undefined
           ? {}
           : { defaultThreadEnvMode: mutation.defaultThreadEnvMode }),
+        ...(mutation.autoArchiveSettledSubagentsAfterMinutes === undefined
+          ? {}
+          : {
+              autoArchiveSettledSubagentsAfterMinutes:
+                mutation.autoArchiveSettledSubagentsAfterMinutes,
+            }),
         ...(mutation.scripts === undefined ? {} : { scripts: mutation.scripts }),
         ...(mutation.trackedFolders === undefined
           ? {}

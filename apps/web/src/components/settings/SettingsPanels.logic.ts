@@ -6,11 +6,10 @@ import {
   type SidebarProjectGroupingMode,
   type UnifiedSettings,
   DEFAULT_UNIFIED_SETTINGS,
-  MAX_AUTO_ARCHIVE_SETTLED_SUBAGENTS_AFTER_MINUTES,
   MAX_SIDEBAR_AUTO_SETTLE_AFTER_DAYS,
-  MIN_AUTO_ARCHIVE_SETTLED_SUBAGENTS_AFTER_MINUTES,
   MIN_SIDEBAR_AUTO_SETTLE_AFTER_DAYS,
 } from "@t3tools/contracts/settings";
+import { parseAutoArchiveMinutesInput } from "@t3tools/client-runtime/state/scoped-server-settings";
 import {
   normalizeBackgroundActivitySettings,
   normalizeServerBackgroundActivitySettings,
@@ -305,12 +304,8 @@ export function commitAutoArchiveMinutesField(field: AutoSettleDaysField): {
   readonly submit: number | null;
 } {
   const current = field.pending ?? field.saved;
-  const minutes = field.draft.trim() === "" ? Number.NaN : Number(field.draft);
-  if (
-    !Number.isInteger(minutes) ||
-    minutes < MIN_AUTO_ARCHIVE_SETTLED_SUBAGENTS_AFTER_MINUTES ||
-    minutes > MAX_AUTO_ARCHIVE_SETTLED_SUBAGENTS_AFTER_MINUTES
-  ) {
+  const minutes = parseAutoArchiveMinutesInput(field.draft);
+  if (minutes === null) {
     return { field: { ...field, draft: String(current), dirty: false }, submit: null };
   }
   const settled = { ...field, draft: String(minutes), dirty: false };

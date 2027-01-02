@@ -23,6 +23,18 @@ const PROJECT_SEARCH_CONTENTS_MAX_LIMIT = 500;
 export const PROJECT_SEARCH_CONTENTS_QUERY_MAX_LENGTH = 256;
 const PROJECT_FILE_PATH_MAX_LENGTH = 4096;
 
+export const MIN_AUTO_ARCHIVE_SETTLED_SUBAGENTS_AFTER_MINUTES = 1;
+export const MAX_AUTO_ARCHIVE_SETTLED_SUBAGENTS_AFTER_MINUTES = 1440;
+export const AutoArchiveSettledSubagentsAfterMinutes = Schema.Int.check(
+  Schema.isBetween({
+    minimum: MIN_AUTO_ARCHIVE_SETTLED_SUBAGENTS_AFTER_MINUTES,
+    maximum: MAX_AUTO_ARCHIVE_SETTLED_SUBAGENTS_AFTER_MINUTES,
+  }),
+);
+export type AutoArchiveSettledSubagentsAfterMinutes =
+  typeof AutoArchiveSettledSubagentsAfterMinutes.Type;
+export const DEFAULT_AUTO_ARCHIVE_SETTLED_SUBAGENTS_AFTER_MINUTES: AutoArchiveSettledSubagentsAfterMinutes = 60;
+
 export const ProjectScriptIcon = Schema.Literals([
   "play",
   "test",
@@ -188,6 +200,9 @@ export const Project = Schema.Struct({
   projectIcon: Schema.optional(Schema.NullOr(ReceivedProjectIcon)),
   defaultModelSelection: Schema.NullOr(ModelSelection),
   defaultThreadEnvMode: Schema.optional(Schema.NullOr(ThreadEnvMode)),
+  autoArchiveSettledSubagentsAfterMinutes: Schema.optional(
+    Schema.NullOr(AutoArchiveSettledSubagentsAfterMinutes),
+  ),
   // Opt-in because background sync performs network I/O and may move the checkout.
   autoPull: Schema.optional(Schema.Boolean),
   scripts: Schema.Array(ProjectScript),
@@ -225,6 +240,12 @@ export const ProjectUpdatePayload = Schema.Struct({
   projectIcon: Schema.optional(Schema.NullOr(ProjectIconOverride)),
   faviconPath: Schema.optional(Schema.NullOr(NonBlankString)),
   defaultThreadEnvMode: Schema.optional(Schema.NullOr(ThreadEnvMode)),
+  autoArchiveSettledSubagentsAfterMinutes: Schema.optional(
+    Schema.NullOr(AutoArchiveSettledSubagentsAfterMinutes).annotate({
+      description:
+        "Minutes after settling before auto-archiving subagents. `null` disables for this project; omit to leave unchanged.",
+    }),
+  ),
   scripts: Schema.optional(Schema.Array(ProjectScript)),
   trackedFolders: Schema.optional(
     ProjectAddedFolders.annotate({

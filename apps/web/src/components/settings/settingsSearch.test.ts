@@ -173,6 +173,8 @@ describe("searchSettings", () => {
       "auto-settle-inactive-threads",
       "auto-settle-merged-threads",
       "days-before-auto-settle",
+      "auto-archive-settled-subagents",
+      "minutes-before-auto-archive",
       "linked-environments",
       "agent-feedback",
       "fold-background-updates",
@@ -240,6 +242,30 @@ describe("searchSettings", () => {
       ).map((item) => item.id);
     expect(found(false)).toEqual([]);
     expect(found(true)).toEqual(["fold-background-updates"]);
+  });
+
+  it("gates auto-archive search entries on both auto-settlement and capability", () => {
+    const ids = (hasThreadAutoSettlement: boolean, hasAutoArchiveSubagentsEnvironment: boolean) =>
+      filterAvailableSettingsSearchItems({
+        hasCloudPublicConfig: false,
+        hasEnvironment: true,
+        hasProviderSettingsEnvironment: false,
+        canManageLocalBackend: false,
+        isWslSettingsRowVisible: false,
+        hasThreadAutoSettlement,
+        hasAutoArchiveSubagentsEnvironment,
+      })
+        .map((item) => item.id)
+        .filter(
+          (id) => id === "auto-archive-settled-subagents" || id === "minutes-before-auto-archive",
+        );
+
+    expect(ids(false, true)).toEqual([]);
+    expect(ids(true, false)).toEqual([]);
+    expect(ids(true, true)).toEqual([
+      "auto-archive-settled-subagents",
+      "minutes-before-auto-archive",
+    ]);
   });
 
   it("opens commit and pull request writing targets from project and checkout scopes", () => {

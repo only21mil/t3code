@@ -82,6 +82,7 @@ export interface SettingsSearchItem {
   readonly fastWorktreeCheckoutOnly?: boolean;
   readonly deleteOldToolCallsOnly?: boolean;
   readonly phoneAlertHoldOnly?: boolean;
+  readonly autoArchiveSubagentsOnly?: boolean;
   /** Listed only while the hidden Labs section shows. */
   readonly hiddenOnly?: boolean;
   readonly agentFeedbackOnly?: boolean;
@@ -103,6 +104,7 @@ export interface SettingsSearchAvailability {
   readonly hasFastWorktreeCheckoutEnvironment?: boolean;
   readonly hasDeleteOldToolCallsEnvironment?: boolean;
   readonly hasPhoneAlertHoldEnvironment?: boolean;
+  readonly hasAutoArchiveSubagentsEnvironment?: boolean;
   readonly hiddenSettingsVisible?: boolean;
   readonly hasAgentFeedbackEnvironment?: boolean;
   /** An environment without a provider allow-list, which hides text generators. */
@@ -928,6 +930,8 @@ const SETTINGS_ROWS = [
     title: msg("Auto-archive settled subagents"),
     to: "/settings/threads",
     searchTerms: [msg("archive subagent delegated child settled cleanup automatically")],
+    requiresThreadAutoSettlement: true,
+    autoArchiveSubagentsOnly: true,
     scope: "project-defaults",
   },
   {
@@ -936,6 +940,8 @@ const SETTINGS_ROWS = [
     to: "/settings/threads",
     targetId: "auto-archive-settled-subagents",
     searchTerms: [msg("archive subagent delegated timeout minutes delay")],
+    requiresThreadAutoSettlement: true,
+    autoArchiveSubagentsOnly: true,
     scope: "project-defaults",
   },
   {
@@ -2274,6 +2280,8 @@ export function filterAvailableSettingsSearchItems(
         availability.hasFastWorktreeCheckoutEnvironment === true) &&
       (!item.deleteOldToolCallsOnly || availability.hasDeleteOldToolCallsEnvironment === true) &&
       (!item.phoneAlertHoldOnly || availability.hasPhoneAlertHoldEnvironment === true) &&
+      (!item.autoArchiveSubagentsOnly ||
+        availability.hasAutoArchiveSubagentsEnvironment === true) &&
       (!item.hiddenOnly || availability.hiddenSettingsVisible === true) &&
       (!item.agentFeedbackOnly || availability.hasAgentFeedbackEnvironment === true) &&
       (!item.textGeneratorsOnly || availability.hasTextGeneratorsEnvironment === true) &&

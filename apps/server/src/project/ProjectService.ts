@@ -605,13 +605,18 @@ export const make = Effect.gen(function* () {
     projectId: ProjectId,
     input: Pick<
       ProjectUpdateInput,
-      "scripts" | "defaultModelSelection" | "defaultThreadEnvMode" | "autoPull"
+      | "scripts"
+      | "defaultModelSelection"
+      | "defaultThreadEnvMode"
+      | "autoPull"
+      | "autoArchiveSettledSubagentsAfterMinutes"
     >,
   ) =>
     input.scripts === undefined &&
     input.defaultModelSelection === undefined &&
     input.defaultThreadEnvMode === undefined &&
-    input.autoPull === undefined
+    input.autoPull === undefined &&
+    input.autoArchiveSettledSubagentsAfterMinutes === undefined
       ? Effect.void
       : (() => {
           const patch = {
@@ -623,6 +628,12 @@ export const make = Effect.gen(function* () {
               ? {}
               : { defaultThreadEnvMode: input.defaultThreadEnvMode }),
             ...(input.autoPull === undefined ? {} : { defaultAutoPull: input.autoPull }),
+            ...(input.autoArchiveSettledSubagentsAfterMinutes === undefined
+              ? {}
+              : {
+                  autoArchiveSettledSubagentsAfterMinutes:
+                    input.autoArchiveSettledSubagentsAfterMinutes,
+                }),
           };
           return serverSettings
             .updateProjectSettingsOverrides(

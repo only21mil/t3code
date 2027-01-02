@@ -232,6 +232,12 @@ const withSavedProjectSettings = Effect.gen(function* () {
         resolved.sources.defaultThreadEnvMode === "project"
           ? resolved.settings.defaultThreadEnvMode
           : null,
+      ...(resolved.sources.autoArchiveSettledSubagentsAfterMinutes === "project"
+        ? {
+            autoArchiveSettledSubagentsAfterMinutes:
+              resolved.settings.autoArchiveSettledSubagentsAfterMinutes,
+          }
+        : {}),
       scripts: resolveProjectScripts(settings, project),
       autoPull: resolved.settings.defaultAutoPull,
     };

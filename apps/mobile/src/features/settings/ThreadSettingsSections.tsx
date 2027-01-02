@@ -39,6 +39,10 @@ export function AutoSettleSettingsRows({ page }: { readonly page: ScopedSettings
       ({ environment }) =>
         environment.serverConfig.environment.capabilities.threadAutoSettlementScope === true,
     );
+  const offersAutoArchiveSubagents = targets.every(
+    ({ environment }) =>
+      environment.serverConfig.environment.capabilities.threadAutoArchiveSubagents === true,
+  );
   const switchRow = (
     setting:
       | "autoResumeLimitedThreads"
@@ -105,18 +109,22 @@ export function AutoSettleSettingsRows({ page }: { readonly page: ScopedSettings
               gt`Until it merges or closes`,
             )
           : null}
-        <SettingSwitch
-          page={page}
-          setting="autoArchiveSettledSubagentsAfterMinutes"
-          isOn={(settings) => settings.autoArchiveSettledSubagentsAfterMinutes !== null}
-          patch={(on) => ({
-            autoArchiveSettledSubagentsAfterMinutes: on ? autoArchive.minutes : null,
-          })}
-          icon="archivebox"
-          label={gt`Auto-archive settled subagents`}
-          description={gt`After minutes settled`}
-        />
-        {autoArchive.onEverywhere ? <AutoArchiveMinutesRow page={page} /> : null}
+        {offersAutoArchiveSubagents ? (
+          <>
+            <SettingSwitch
+              page={page}
+              setting="autoArchiveSettledSubagentsAfterMinutes"
+              isOn={(settings) => settings.autoArchiveSettledSubagentsAfterMinutes !== null}
+              patch={(on) => ({
+                autoArchiveSettledSubagentsAfterMinutes: on ? autoArchive.minutes : null,
+              })}
+              icon="archivebox"
+              label={gt`Auto-archive settled subagents`}
+              description={gt`After minutes settled`}
+            />
+            {autoArchive.onEverywhere ? <AutoArchiveMinutesRow page={page} /> : null}
+          </>
+        ) : null}
       </SettingsSection>
     </View>
   );

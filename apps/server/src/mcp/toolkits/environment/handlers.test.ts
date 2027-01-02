@@ -460,3 +460,29 @@ it("preferences cuts writing-style instructions at a whole grapheme", () => {
     truncated: true,
   });
 });
+
+it.effect("t3_environment_preferences_update sets and clears auto-archive delay", () =>
+  Effect.gen(function* () {
+    const toolkit = yield* EnvironmentToolkit;
+    const settings = yield* Settings.ServerSettingsService;
+    const set = (yield* toolkit
+      .handle("t3_environment_preferences_update", {
+        autoArchiveSettledSubagentsAfterMinutes: 30,
+      })
+      .pipe(Stream.unwrap, Stream.runCollect)).at(-1)?.result;
+    expect(set).toMatchObject({ autoArchiveSettledSubagentsAfterMinutes: 30 });
+    expect((yield* settings.getSettings).autoArchiveSettledSubagentsAfterMinutes).toBe(30);
+    expect(
+      EnvironmentHandlers.preferences(yield* settings.getSettings)
+        .autoArchiveSettledSubagentsAfterMinutes,
+    ).toBe(30);
+
+    const cleared = (yield* toolkit
+      .handle("t3_environment_preferences_update", {
+        autoArchiveSettledSubagentsAfterMinutes: null,
+      })
+      .pipe(Stream.unwrap, Stream.runCollect)).at(-1)?.result;
+    expect(cleared).toMatchObject({ autoArchiveSettledSubagentsAfterMinutes: null });
+    expect((yield* settings.getSettings).autoArchiveSettledSubagentsAfterMinutes).toBeNull();
+  }).pipe(Effect.provide(layerEnvironment())),
+);

@@ -662,6 +662,24 @@ export function clampAutoArchiveMinutes(value: number): number {
 }
 
 /**
+ * Parses a text edit for auto-archive delay minutes. Blank or out-of-range edits return null so
+ * clearing a prompt keeps the saved delay instead of saving the minimum.
+ */
+export function parseAutoArchiveMinutesInput(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (trimmed === "") return null;
+  const parsed = Number(trimmed);
+  if (
+    !Number.isInteger(parsed) ||
+    parsed < MIN_AUTO_ARCHIVE_SETTLED_SUBAGENTS_AFTER_MINUTES ||
+    parsed > MAX_AUTO_ARCHIVE_SETTLED_SUBAGENTS_AFTER_MINUTES
+  ) {
+    return null;
+  }
+  return parsed;
+}
+
+/**
  * Toggles one connected environment in the Settings scope. `null` means every environment.
  * Known offline environments keep their selection when they reconnect.
  */

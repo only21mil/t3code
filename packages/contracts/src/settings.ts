@@ -45,7 +45,14 @@ import {
   ProviderOptionSelections,
 } from "./model.ts";
 import { ModelSelection } from "./modelSelection.ts";
-import { ProjectScript, type ProjectMutation } from "./project.ts";
+import {
+  AutoArchiveSettledSubagentsAfterMinutes,
+  DEFAULT_AUTO_ARCHIVE_SETTLED_SUBAGENTS_AFTER_MINUTES,
+  MAX_AUTO_ARCHIVE_SETTLED_SUBAGENTS_AFTER_MINUTES,
+  MIN_AUTO_ARCHIVE_SETTLED_SUBAGENTS_AFTER_MINUTES,
+  ProjectScript,
+  type ProjectMutation,
+} from "./project.ts";
 import { DEFAULT_RUNTIME_MODE, RuntimeMode } from "./providerPolicy.ts";
 import { BrowserProfile, BrowserProfileId, DEFAULT_BROWSER_PROFILE_ID } from "./browserProfile.ts";
 import {
@@ -117,17 +124,12 @@ export const SidebarAutoSettleAfterDays = Schema.Number.check(
 export type SidebarAutoSettleAfterDays = typeof SidebarAutoSettleAfterDays.Type;
 const DEFAULT_SIDEBAR_AUTO_SETTLE_AFTER_DAYS: SidebarAutoSettleAfterDays = 7;
 
-export const MIN_AUTO_ARCHIVE_SETTLED_SUBAGENTS_AFTER_MINUTES = 1;
-export const MAX_AUTO_ARCHIVE_SETTLED_SUBAGENTS_AFTER_MINUTES = 1440;
-export const AutoArchiveSettledSubagentsAfterMinutes = Schema.Int.check(
-  Schema.isBetween({
-    minimum: MIN_AUTO_ARCHIVE_SETTLED_SUBAGENTS_AFTER_MINUTES,
-    maximum: MAX_AUTO_ARCHIVE_SETTLED_SUBAGENTS_AFTER_MINUTES,
-  }),
-);
-export type AutoArchiveSettledSubagentsAfterMinutes =
-  typeof AutoArchiveSettledSubagentsAfterMinutes.Type;
-export const DEFAULT_AUTO_ARCHIVE_SETTLED_SUBAGENTS_AFTER_MINUTES: AutoArchiveSettledSubagentsAfterMinutes = 60;
+export {
+  AutoArchiveSettledSubagentsAfterMinutes,
+  DEFAULT_AUTO_ARCHIVE_SETTLED_SUBAGENTS_AFTER_MINUTES,
+  MAX_AUTO_ARCHIVE_SETTLED_SUBAGENTS_AFTER_MINUTES,
+  MIN_AUTO_ARCHIVE_SETTLED_SUBAGENTS_AFTER_MINUTES,
+};
 
 export const MAX_SNOOZE_PRESET_MINUTES = 30 * 24 * 60;
 export const MAX_SNOOZE_PRESETS = 8;

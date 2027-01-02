@@ -15,6 +15,7 @@ import {
 import {
   clampAutoArchiveMinutes,
   clampAutoSettleDays,
+  parseAutoArchiveMinutesInput,
   planEnvironmentPatches,
   uniformMobileSetting,
 } from "@t3tools/client-runtime/state/scoped-server-settings";
@@ -241,10 +242,9 @@ function AutoArchiveMinutesField(props: {
       confirmText: m(msg("Save")),
     });
     if (raw === undefined) return;
-    const parsed = Number(toAsciiDecimal(raw));
-    if (!Number.isFinite(parsed)) return;
-    const clamped = clampAutoArchiveMinutes(parsed);
-    if (clamped !== props.value) props.onValueChange(clamped);
+    const parsed = parseAutoArchiveMinutesInput(toAsciiDecimal(raw));
+    if (parsed === null) return;
+    if (parsed !== props.value) props.onValueChange(parsed);
   };
   return (
     <View layout={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
@@ -561,6 +561,10 @@ export function ServerSettingsScreen() {
       ({ environment }) =>
         environment.serverConfig.environment.capabilities.threadAutoSettlementScope === true,
     );
+  const offersAutoArchiveSubagents = targets.every(
+    ({ environment }) =>
+      environment.serverConfig.environment.capabilities.threadAutoArchiveSubagents === true,
+  );
 
   return (
     <View layout={{ flex: 1 }}>
@@ -716,18 +720,22 @@ export function ServerSettingsScreen() {
                     m(msg("Until it merges or closes")),
                   )
                 : null}
-              <SettingSwitch
-                page={settingsPage}
-                setting="autoArchiveSettledSubagentsAfterMinutes"
-                isOn={(settings) => settings.autoArchiveSettledSubagentsAfterMinutes !== null}
-                patch={(on) => ({
-                  autoArchiveSettledSubagentsAfterMinutes: on ? autoArchive.minutes : null,
-                })}
-                icon="archivebox"
-                title={m(msg("Auto-archive settled subagents"))}
-                description={m(msg("After minutes settled"))}
-              />
-              {autoArchive.onEverywhere ? <AutoArchiveMinutesRow page={settingsPage} /> : null}
+              {offersAutoArchiveSubagents ? (
+                <>
+                  <SettingSwitch
+                    page={settingsPage}
+                    setting="autoArchiveSettledSubagentsAfterMinutes"
+                    isOn={(settings) => settings.autoArchiveSettledSubagentsAfterMinutes !== null}
+                    patch={(on) => ({
+                      autoArchiveSettledSubagentsAfterMinutes: on ? autoArchive.minutes : null,
+                    })}
+                    icon="archivebox"
+                    title={m(msg("Auto-archive settled subagents"))}
+                    description={m(msg("After minutes settled"))}
+                  />
+                  {autoArchive.onEverywhere ? <AutoArchiveMinutesRow page={settingsPage} /> : null}
+                </>
+              ) : null}
             </GroupedSection>
             <GroupedSection separated title={m(msg("Text generation"))}>
               {modelRow("textGenerationModelSelection", "brain", m(msg("Model")))}

@@ -3958,14 +3958,6 @@ export const OrchestrationV2Command = Schema.Union([
     snapshotAt: Schema.DateTimeUtc,
     settledAt: Schema.optional(Schema.DateTimeUtc),
   }),
-  /** Rejects changes since snapshotAt and unsafe states so user actions win over auto-archive. */
-  Schema.Struct({
-    type: Schema.Literal("thread.auto-archive"),
-    commandId: CommandId,
-    threadId: ThreadId,
-    snapshotAt: Schema.DateTimeUtc,
-    expectedSettledAt: Schema.DateTimeUtc,
-  }),
   Schema.Struct({
     type: Schema.Literal("thread.unsettle"),
     commandId: CommandId,
@@ -4468,6 +4460,14 @@ export type OrchestrationV2Command = typeof OrchestrationV2Command.Type;
 
 // Excluded from dispatchCommand so only the server can send these.
 const OrchestrationV2InternalCommand = Schema.Union([
+  /** Rejects changes since snapshotAt, policy drift, and unsafe states so user actions win over auto-archive. */
+  Schema.Struct({
+    type: Schema.Literal("thread.auto-archive"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    snapshotAt: Schema.DateTimeUtc,
+    expectedSettledAt: Schema.DateTimeUtc,
+  }),
   // The server issues this after checking the value against the run's declared schema.
   Schema.Struct({
     type: Schema.Literal("run.output.submit"),
