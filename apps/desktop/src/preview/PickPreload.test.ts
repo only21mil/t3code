@@ -492,3 +492,86 @@ it("creates a region instead of marquee-selecting elements clipped by overflow",
   for (const listener of ipcListeners.get(CANCEL_PICK_CHANNEL) ?? []) listener({});
   container.remove();
 });
+
+it("marquee-selects visible elements inside fixed, escaped-absolute, inline, and scaled overflow ancestors", () => {
+  using _width = vi.spyOn(document.documentElement, "clientWidth", "get").mockReturnValue(800);
+  using _height = vi.spyOn(document.documentElement, "clientHeight", "get").mockReturnValue(600);
+  const root = document.body.appendChild(document.createElement("div"));
+
+  // Non-portaled fixed dialog under an overflow:hidden parent.
+  const fixedHost = root.appendChild(document.createElement("div"));
+  fixedHost.style.overflowX = "hidden";
+  fixedHost.style.overflowY = "hidden";
+  fixedHost.getBoundingClientRect = () => new DOMRect(0, 0, 200, 60);
+  using _fixedHostWidth = vi.spyOn(fixedHost, "clientWidth", "get").mockReturnValue(200);
+  using _fixedHostHeight = vi.spyOn(fixedHost, "clientHeight", "get").mockReturnValue(60);
+  const fixedDialog = fixedHost.appendChild(document.createElement("div"));
+  fixedDialog.style.position = "fixed";
+  fixedDialog.getBoundingClientRect = () => new DOMRect(300, 200, 200, 100);
+  const fixedButton = fixedDialog.appendChild(document.createElement("button"));
+  fixedButton.id = "fixed-btn";
+  fixedButton.getBoundingClientRect = () => new DOMRect(310, 210, 98, 21);
+
+  // Absolute button escaping a static overflow:hidden wrapper inside a positioned outer box.
+  const positionedOuter = root.appendChild(document.createElement("div"));
+  positionedOuter.style.position = "relative";
+  positionedOuter.getBoundingClientRect = () => new DOMRect(0, 100, 200, 200);
+  const staticClip = positionedOuter.appendChild(document.createElement("div"));
+  staticClip.style.overflowX = "hidden";
+  staticClip.style.overflowY = "hidden";
+  staticClip.getBoundingClientRect = () => new DOMRect(0, 100, 200, 100);
+  using _staticClipWidth = vi.spyOn(staticClip, "clientWidth", "get").mockReturnValue(200);
+  using _staticClipHeight = vi.spyOn(staticClip, "clientHeight", "get").mockReturnValue(100);
+  const absoluteButton = staticClip.appendChild(document.createElement("button"));
+  absoluteButton.id = "abs-btn";
+  absoluteButton.style.position = "absolute";
+  absoluteButton.getBoundingClientRect = () => new DOMRect(20, 240, 80, 30);
+
+  // Inline ancestor with overflow:hidden (clientWidth/clientHeight are 0).
+  const inlineWrapper = root.appendChild(document.createElement("span"));
+  inlineWrapper.style.overflowX = "hidden";
+  inlineWrapper.style.overflowY = "hidden";
+  inlineWrapper.getBoundingClientRect = () => new DOMRect(40, 350, 74, 17);
+  using _inlineWidth = vi.spyOn(inlineWrapper, "clientWidth", "get").mockReturnValue(0);
+  using _inlineHeight = vi.spyOn(inlineWrapper, "clientHeight", "get").mockReturnValue(0);
+  const inlineChild = inlineWrapper.appendChild(document.createElement("b"));
+  inlineChild.id = "inline-text";
+  inlineChild.getBoundingClientRect = () => new DOMRect(40, 350, 74, 17);
+
+  // Scaled overflow:hidden container whose viewport bounds are 2x its layout size.
+  const scaledClip = root.appendChild(document.createElement("div"));
+  scaledClip.style.overflowX = "hidden";
+  scaledClip.style.overflowY = "hidden";
+  scaledClip.style.transform = "scale(2)";
+  scaledClip.getBoundingClientRect = () => new DOMRect(0, 100, 400, 200);
+  using _scaledOffsetWidth = vi.spyOn(scaledClip, "offsetWidth", "get").mockReturnValue(200);
+  using _scaledOffsetHeight = vi.spyOn(scaledClip, "offsetHeight", "get").mockReturnValue(100);
+  using _scaledClientWidth = vi.spyOn(scaledClip, "clientWidth", "get").mockReturnValue(200);
+  using _scaledClientHeight = vi.spyOn(scaledClip, "clientHeight", "get").mockReturnValue(100);
+  const scaledButton = scaledClip.appendChild(document.createElement("button"));
+  scaledButton.id = "scaled-btn";
+  scaledButton.getBoundingClientRect = () => new DOMRect(260, 140, 80, 40);
+
+  const shadowRoot = startAnnotation();
+  const drag = (x1: number, y1: number, x2: number, y2: number) => {
+    root.dispatchEvent(
+      new PointerEvent("pointerdown", { button: 0, clientX: x1, clientY: y1, bubbles: true }),
+    );
+    window.dispatchEvent(new PointerEvent("pointerup", { button: 0, clientX: x2, clientY: y2 }));
+  };
+
+  window.dispatchEvent(new KeyboardEvent("keydown", { key: "r", code: "KeyR" }));
+  drag(305, 205, 415, 235);
+  drag(30, 245, 90, 265);
+  drag(35, 345, 120, 375);
+  drag(280, 150, 320, 170);
+
+  expect(shadowRoot.querySelectorAll("[data-region-id]")).toHaveLength(0);
+  expect(shadowRoot.textContent).toContain("button#fixed-btn");
+  expect(shadowRoot.textContent).toContain("button#abs-btn");
+  expect(shadowRoot.textContent).toContain("b#inline-text");
+  expect(shadowRoot.textContent).toContain("button#scaled-btn");
+
+  for (const listener of ipcListeners.get(CANCEL_PICK_CHANNEL) ?? []) listener({});
+  root.remove();
+});

@@ -411,31 +411,89 @@ function positionBox(node: HTMLElement, rect: PreviewAnnotationRect): void {
 const isTopLayer = (element: Element): boolean =>
   element.matches(":popover-open, :modal, :fullscreen");
 
+const FIXED_CB_WILL_CHANGE = new Set([
+  "transform",
+  "translate",
+  "rotate",
+  "scale",
+  "perspective",
+  "filter",
+  "backdrop-filter",
+]);
+const FIXED_CB_CONTAIN = new Set(["layout", "paint", "strict", "content"]);
+const hasCssValue = (value: string | undefined): boolean => Boolean(value) && value !== "none";
+const hasCssToken = (
+  value: string | undefined,
+  tokens: ReadonlySet<string>,
+  sep: RegExp,
+): boolean => (value ? value.split(sep).some((part) => tokens.has(part.trim())) : false);
+
+function isFixedContainingBlock(style: CSSStyleDeclaration): boolean {
+  if (style.display === "inline" || style.display === "contents") return false;
+  return (
+    hasCssValue(style.transform) ||
+    hasCssValue(style.translate) ||
+    hasCssValue(style.rotate) ||
+    hasCssValue(style.scale) ||
+    hasCssValue(style.perspective) ||
+    hasCssValue(style.filter) ||
+    hasCssValue(style.backdropFilter) ||
+    hasCssToken(style.willChange, FIXED_CB_WILL_CHANGE, /,/) ||
+    hasCssToken(style.contain, FIXED_CB_CONTAIN, /\s+/) ||
+    style.contentVisibility === "auto" ||
+    style.contentVisibility === "hidden"
+  );
+}
+
 function visibleElementRect(element: Element): PreviewAnnotationRect {
   const rect = element.getBoundingClientRect();
   let left = Math.max(0, rect.left);
   let top = Math.max(0, rect.top);
   let right = Math.min(document.documentElement.clientWidth, rect.right);
   let bottom = Math.min(document.documentElement.clientHeight, rect.bottom);
-  if (getComputedStyle(element).position !== "fixed" && !isTopLayer(element)) {
+  if (!isTopLayer(element)) {
+    let position = getComputedStyle(element).position;
     for (let ancestor = element.parentElement; ancestor; ancestor = ancestor.parentElement) {
       if (ancestor === document.body || ancestor === document.documentElement) break;
       const style = getComputedStyle(ancestor);
-      // A display:contents ancestor has no box, so it clips nothing, though its overflow still reads.
-      if (style.display !== "contents") {
+      if (style.display === "contents") {
+        if (isTopLayer(ancestor)) break;
+        continue;
+      }
+      if (
+        (position === "fixed" && !isFixedContainingBlock(style)) ||
+        (position === "absolute" && style.position === "static" && !isFixedContainingBlock(style))
+      ) {
+        if (isTopLayer(ancestor)) break;
+        continue;
+      }
+      // Overflow does not apply to non-replaced inline boxes, whose clientWidth/Height read 0.
+      if (
+        style.display !== "inline" &&
+        (style.overflowX !== "visible" || style.overflowY !== "visible")
+      ) {
         const bounds = ancestor.getBoundingClientRect();
-        const clipLeft = bounds.left + ancestor.clientLeft;
-        const clipTop = bounds.top + ancestor.clientTop;
+        const scaleX =
+          ancestor instanceof HTMLElement && ancestor.offsetWidth > 0
+            ? bounds.width / ancestor.offsetWidth
+            : 1;
+        const scaleY =
+          ancestor instanceof HTMLElement && ancestor.offsetHeight > 0
+            ? bounds.height / ancestor.offsetHeight
+            : 1;
+        const clipLeft = bounds.left + ancestor.clientLeft * scaleX;
+        const clipTop = bounds.top + ancestor.clientTop * scaleY;
         if (style.overflowX !== "visible") {
           left = Math.max(left, clipLeft);
-          right = Math.min(right, clipLeft + ancestor.clientWidth);
+          right = Math.min(right, clipLeft + ancestor.clientWidth * scaleX);
         }
         if (style.overflowY !== "visible") {
           top = Math.max(top, clipTop);
-          bottom = Math.min(bottom, clipTop + ancestor.clientHeight);
+          bottom = Math.min(bottom, clipTop + ancestor.clientHeight * scaleY);
         }
       }
       if (isTopLayer(ancestor)) break;
+      position = style.position;
     }
   }
   return { x: left, y: top, width: Math.max(0, right - left), height: Math.max(0, bottom - top) };
