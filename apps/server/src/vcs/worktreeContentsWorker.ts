@@ -309,6 +309,39 @@ function isInsidePath(target: string, root: string): boolean {
   return target === root || target.startsWith(`${root}/`);
 }
 
+const hasGitEntry = (fs: typeof NodeFS, worktreePath: string): boolean =>
+  fs.lstatSync(NodePath.join(worktreePath, ".git"), { throwIfNoEntry: false }) !== undefined;
+
+const isSameAdminDir = (
+  fs: typeof NodeFS,
+  worktreePath: string,
+  expectedAdminDir: string,
+): boolean => {
+  const gitPath = NodePath.join(worktreePath, ".git");
+  try {
+    const stat = fs.lstatSync(gitPath, { throwIfNoEntry: false });
+    if (stat === undefined) return true;
+    let target: string | undefined;
+    if (stat.isFile()) {
+      const contents = fs.readFileSync(gitPath, "utf8");
+      if (contents.startsWith("gitdir: ")) {
+        const raw = contents.slice("gitdir: ".length).replace(/[\r\n]+$/u, "");
+        if (raw !== "") target = raw;
+      }
+    } else if (stat.isSymbolicLink()) {
+      target = fs.readlinkSync(gitPath);
+    }
+    if (target === undefined) return false;
+    const resolved = fs.realpathSync(NodePath.resolve(worktreePath, target));
+    const expected = fs.realpathSync(expectedAdminDir);
+    return isWindowsOs()
+      ? resolved.toLowerCase() === expected.toLowerCase()
+      : resolved === expected;
+  } catch {
+    return false;
+  }
+};
+
 function isWritableFd(fs: typeof NodeFS, pid: number, fd: string): boolean {
   try {
     const info = fs.readFileSync(`/proc/${pid}/fdinfo/${fd}`, "utf8");
@@ -503,6 +536,7 @@ export function removeWorktreeContents(
   // Links move as links, so nothing outside the tree is followed. `from` goes only once empty.
   const movedLinks: string[] = [];
   let movingBack = false;
+  let movedGit = false;
   let leftAside = 0;
   const moveTree = (from: string, to: string, { mode, dev } = fs.lstatSync(from)) => {
     // Moving back, a directory that was never removed is already there and keeps its mode.
@@ -527,6 +561,7 @@ export function removeWorktreeContents(
       else if (folder && !whole) moveTree(source, target, folder);
       else {
         fs.renameSync(source, target);
+        if (!movingBack && from === worktreePath && entry.name === ".git") movedGit = true;
         if (entry.isSymbolicLink()) movedLinks.push(target);
       }
     }
@@ -550,11 +585,14 @@ export function removeWorktreeContents(
   const hasProc = fs.existsSync("/proc/self/mountinfo");
   const fileStats =
     !force && hasProc
-      ? new Map<string, readonly [ino: number, mtimeMs: number, ctimeMs: number, size: number]>()
+      ? new Map<
+          string,
+          readonly [dev: number, ino: number, mtimeMs: number, ctimeMs: number, size: number]
+        >()
       : undefined;
+  const chmodCtimes = new Map<string, number>();
   const seenWritableRels = new Set<string>();
   const knownIgnoredRels = new Set<string>();
-  let sawLiveWriter = false;
   const recordWritableRels = (rels: ReadonlyArray<string>) => {
     if (fileStats === undefined) return;
     for (const rel of rels) {
@@ -567,8 +605,10 @@ export function removeWorktreeContents(
     const baseline = fileStats.get(rel);
     if (baseline === undefined) return;
     const updated = fs.lstatSync(target, { throwIfNoEntry: false });
-    if (updated === undefined) return;
-    fileStats.set(rel, [baseline[0], baseline[1], updated.ctimeMs, baseline[3]]);
+    if (updated === undefined || updated.dev !== baseline[0] || updated.ino !== baseline[1]) {
+      return;
+    }
+    chmodCtimes.set(`${baseline[0]}:${baseline[1]}`, updated.ctimeMs);
   };
   const filterNonIgnored = (baseDir: string, rels: ReadonlyArray<string>): string[] => {
     const unknown = rels.filter((rel) => !knownIgnoredRels.has(rel));
@@ -601,12 +641,15 @@ export function removeWorktreeContents(
       const baseline = fileStats.get(rel);
       if (baseline === undefined) continue;
       const current = fs.lstatSync(NodePath.join(baseDir, rel), { throwIfNoEntry: false });
+      const [dev, ino, mtimeMs, ctimeMs, size] = baseline;
+      const expectedCtimeMs = chmodCtimes.get(`${dev}:${ino}`) ?? ctimeMs;
       if (
         current === undefined ||
-        current.ino !== baseline[0] ||
-        current.mtimeMs !== baseline[1] ||
-        current.ctimeMs !== baseline[2] ||
-        current.size !== baseline[3]
+        current.dev !== dev ||
+        current.ino !== ino ||
+        current.mtimeMs !== mtimeMs ||
+        current.ctimeMs !== expectedCtimeMs ||
+        current.size !== size
       ) {
         changed.push(rel);
       }
@@ -646,6 +689,7 @@ export function removeWorktreeContents(
           refuseProtected(fs, source, dev, stat, stickyOwner);
           if (isRootMove && fileStats !== undefined && stat.isFile()) {
             fileStats.set(NodePath.relative(from, source), [
+              stat.dev,
               stat.ino,
               stat.mtimeMs,
               stat.ctimeMs,
@@ -674,7 +718,6 @@ export function removeWorktreeContents(
     if (isRootMove && !force) {
       const live = findLiveWriters(fs, [worktreePath], ignoredPids);
       if (live.active) {
-        sawLiveWriter = true;
         // An idle shell, editor, stopping terminal, or process with an open log or database may
         // hold cwd or a writable descriptor without writing. Settle briefly and refuse only if a
         // directory mtime moves, a non-ignored file changes in place, or the path is recreated.
@@ -747,9 +790,7 @@ export function removeWorktreeContents(
         fs.lstatSync(worktreePath, { throwIfNoEntry: false }) !== undefined ||
         (!force &&
           (hasDirMtimeChanged(wholeAside) ||
-            (sawLiveWriter &&
-              fileStats !== undefined &&
-              hasNonIgnoredFileChanged(wholeAside, fileStats.keys()))))
+            (fileStats !== undefined && hasNonIgnoredFileChanged(wholeAside, fileStats.keys()))))
       ) {
         throw ebusyError(worktreePath);
       }
@@ -800,10 +841,23 @@ export function removeWorktreeContents(
     }
     movingBack = true;
     try {
-      if (movedWhole && fs.lstatSync(worktreePath, { throwIfNoEntry: false }) === undefined) {
+      const rootStat = fs.lstatSync(worktreePath, { throwIfNoEntry: false });
+      if (movedWhole && rootStat === undefined) {
         // Put the whole tree back in one rename when nothing appeared at the original path.
         fs.renameSync(aside, worktreePath);
       } else {
+        if (
+          rootStat !== undefined &&
+          (!rootStat.isDirectory() ||
+            (hasGitEntry(fs, worktreePath) &&
+              (movedWhole ||
+                (movedGit && !isSameAdminDir(fs, worktreePath, NodePath.dirname(mark))))))
+        ) {
+          throw Object.assign(
+            new Error(`another repository or worktree exists at '${worktreePath}'`),
+            { code: "EEXIST" },
+          );
+        }
         // First, because the mark is only found through it.
         const gitFile = NodePath.join(aside, ".git");
         const gitTarget = NodePath.join(worktreePath, ".git");

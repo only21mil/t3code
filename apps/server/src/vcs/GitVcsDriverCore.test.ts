@@ -11722,6 +11722,163 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         }),
     );
 
+    it.effect.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
+      "refuses non-forced removal when an external process overwrites and closes a tracked file without a visible live writer",
+      () =>
+        Effect.gen(function* () {
+          const pathService = yield* Path.Path;
+          const childProcess = process.getBuiltinModule("node:child_process");
+          const fs = process.getBuiltinModule("node:fs");
+          const root = yield* makeTmpDir("git-worktrees-");
+          const worktreePath = pathService.join(root, "unseen-inplace-writer");
+          const mark = pathService.join(yield* makeTmpDir("git-worktree-admin-"), "t3-removing");
+          yield* writeTextFile(worktreePath, ".git", "gitdir: elsewhere\n");
+          yield* writeTextFile(worktreePath, "tracked.txt", "clean\n");
+          const filePath = pathService.join(worktreePath, "tracked.txt");
+
+          const { spawnSync } = childProcess;
+          let wrote = false;
+          const spawnSpy = vi
+            .spyOn(childProcess, "spawnSync")
+            .mockImplementation((cmd, args, opts) => {
+              if (cmd === "lsattr" && !wrote) {
+                wrote = true;
+                const fd = fs.openSync(filePath, "r+");
+                fs.writeSync(fd, "dirty!", 0, "utf8");
+                fs.closeSync(fd);
+              }
+              return spawnSync(cmd, args, opts);
+            });
+          yield* Effect.addFinalizer(() => Effect.sync(() => spawnSpy.mockRestore()));
+
+          assert.throws(
+            () => removeWorktreeContents(worktreePath, mark, process.pid),
+            /EBUSY: resource busy or locked/,
+          );
+          assert.isTrue(wrote);
+          assert.equal(fs.readFileSync(filePath, "utf8"), "dirty!");
+          assert.isFalse(fs.existsSync(mark));
+        }),
+    );
+
+    it.effect.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
+      "removes a clean worktree with tracked hard links when lsattr is unavailable and chmods span clock ticks",
+      () =>
+        Effect.gen(function* () {
+          const pathService = yield* Path.Path;
+          const childProcess = process.getBuiltinModule("node:child_process");
+          const fs = process.getBuiltinModule("node:fs");
+          const root = yield* makeTmpDir("git-worktrees-");
+          const worktreePath = pathService.join(root, "hardlink-chmod");
+          const mark = pathService.join(yield* makeTmpDir("git-worktree-admin-"), "t3-removing");
+          yield* writeTextFile(worktreePath, ".git", "gitdir: elsewhere\n");
+          yield* writeTextFile(worktreePath, "a.txt", "shared\n");
+          const aPath = pathService.join(worktreePath, "a.txt");
+          const zPath = pathService.join(worktreePath, "z.txt");
+          fs.linkSync(aPath, zPath);
+
+          const holder = childProcess.spawn(
+            process.execPath,
+            ["-e", "console.log('ready'); setInterval(() => {}, 10_000);"],
+            { cwd: worktreePath, stdio: ["ignore", "pipe", "ignore"] },
+          );
+          yield* Effect.addFinalizer(() =>
+            Effect.sync(() => {
+              holder.kill("SIGKILL");
+            }),
+          );
+          yield* Effect.promise(
+            () =>
+              new Promise<void>((resolve, reject) => {
+                holder.stdout.once("data", () => resolve());
+                holder.once("error", reject);
+                holder.once("exit", () => reject(new Error("holder exited early")));
+              }),
+          );
+
+          const { spawnSync } = childProcess;
+          const spawnSpy = vi
+            .spyOn(childProcess, "spawnSync")
+            .mockImplementation((cmd, args, opts) => {
+              if (cmd === "lsattr") {
+                return {
+                  pid: 0,
+                  output: [null, "", ""],
+                  stdout: "",
+                  stderr: "",
+                  status: null,
+                  signal: null,
+                  error: Object.assign(new Error("spawnSync lsattr ENOENT"), { code: "ENOENT" }),
+                } as ReturnType<typeof spawnSync>;
+              }
+              return spawnSync(cmd, args, opts);
+            });
+          yield* Effect.addFinalizer(() => Effect.sync(() => spawnSpy.mockRestore()));
+
+          const { chmodSync } = fs;
+          const sleepBuf = new Int32Array(new SharedArrayBuffer(4));
+          const ctimes: number[] = [];
+          const chmodSpy = vi.spyOn(fs, "chmodSync").mockImplementation((target, mode) => {
+            const result = chmodSync(target, mode);
+            if (target === aPath || target === zPath) {
+              ctimes.push(fs.lstatSync(target).ctimeMs);
+              Atomics.wait(sleepBuf, 0, 0, 20);
+            }
+            return result;
+          });
+          yield* Effect.addFinalizer(() => Effect.sync(() => chmodSpy.mockRestore()));
+
+          removeWorktreeContents(worktreePath, mark, process.pid);
+          assert.isAtLeast(ctimes.length, 2);
+          assert.notEqual(ctimes[0], ctimes[1]);
+          assert.isFalse(fs.existsSync(worktreePath));
+          assert.isFalse(fs.existsSync(mark));
+        }),
+    );
+
+    it.effect(
+      "refuses to roll back a moved checkout into an unrelated clone at the original path",
+      () =>
+        Effect.gen(function* () {
+          const pathService = yield* Path.Path;
+          const fs = process.getBuiltinModule("node:fs");
+          const root = yield* makeTmpDir("git-worktrees-");
+          const worktreePath = pathService.join(root, "replaced-during-rename");
+          const mark = pathService.join(yield* makeTmpDir("git-worktree-admin-"), "t3-removing");
+          yield* writeTextFile(worktreePath, ".git", "gitdir: elsewhere\n");
+          yield* writeTextFile(worktreePath, ".env", "SECRET=1\n");
+
+          const { renameSync } = fs;
+          let injected = false;
+          const renameSpy = vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
+            const result = renameSync(from, to);
+            if (!injected && from === worktreePath) {
+              injected = true;
+              fs.mkdirSync(pathService.join(worktreePath, ".git"), { recursive: true });
+              fs.writeFileSync(
+                pathService.join(worktreePath, ".git", "HEAD"),
+                "ref: refs/heads/main\n",
+              );
+              fs.writeFileSync(pathService.join(worktreePath, "other.txt"), "unrelated\n");
+            }
+            return result;
+          });
+          yield* Effect.addFinalizer(() => Effect.sync(() => renameSpy.mockRestore()));
+
+          assert.throws(
+            () => removeWorktreeContents(worktreePath, mark, process.pid),
+            /could not put back the files moved to '/,
+          );
+          assert.isTrue(injected);
+          assert.isTrue(fs.existsSync(mark));
+          const aside = fs.readFileSync(mark, "utf8");
+          assert.isTrue(fs.existsSync(pathService.join(aside, ".env")));
+          assert.isTrue(fs.existsSync(pathService.join(aside, ".git")));
+          assert.isFalse(fs.existsSync(pathService.join(worktreePath, ".env")));
+          assert.isTrue(fs.existsSync(pathService.join(worktreePath, "other.txt")));
+        }),
+    );
+
     it.effect("falls back to moveTree on Windows when root rename throws EPERM", () =>
       Effect.gen(function* () {
         const pathService = yield* Path.Path;
