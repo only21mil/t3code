@@ -228,8 +228,8 @@ function defaultWhenCondition(): KeybindingWhenNode {
 function defaultWhenGroup(operator: BooleanOperator = "and"): KeybindingWhenNode {
   return {
     type: operator,
-    left: defaultWhenCondition(),
-    right: { type: "not", node: defaultWhenCondition() },
+    left: unsetWhenCondition(),
+    right: unsetWhenCondition(),
   };
 }
 
@@ -517,12 +517,10 @@ function WhenExpressionNodeEditor({
 
   const addGroup = () => {
     const nestedOperator: BooleanOperator = operator === "and" ? "or" : "and";
-    const group: KeybindingWhenNode = {
-      type: nestedOperator,
-      left: defaultWhenCondition(),
-      right: { type: "not", node: defaultWhenCondition() },
-    };
-    const nextNode = buildWhenExpressionGroup([...children, group], operator);
+    const nextNode = buildWhenExpressionGroup(
+      [...children, defaultWhenGroup(nestedOperator)],
+      operator,
+    );
     if (nextNode) onChange(nextNode);
   };
 

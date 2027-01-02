@@ -181,3 +181,35 @@ it("adds a condition row that changes nothing until a variable is picked", async
 
   await expect.element(expression).toHaveValue("!terminalFocus && terminalOpen");
 });
+
+it("adds a group whose rows change nothing until variables are picked", async () => {
+  await using screen = await render(
+    <RegistryProvider>
+      <KeybindingsSettingsPanel />
+    </RegistryProvider>,
+  );
+  const expression = screen.getByRole("textbox", { name: "When expression" });
+
+  await screen.getByRole("button", { name: "Edit when clause for Terminal: Toggle" }).click();
+  await screen.getByRole("button", { name: "Group" }).first().click();
+
+  await expect.element(expression).toHaveValue("");
+  await expect.element(screen.getByRole("button", { name: "Save" })).not.toBeInTheDocument();
+
+  // Adding a nested group inside the root `or` group also keeps the expression empty.
+  await screen.getByRole("button", { name: "Group" }).nth(1).click();
+  await expect.element(expression).toHaveValue("");
+
+  const comboboxes = screen.getByRole("combobox");
+  await comboboxes.nth(1).click();
+  await screen.getByRole("option", { name: "previewOpen" }).click();
+  await expect.element(expression).toHaveValue("previewOpen");
+
+  await comboboxes.nth(4).click();
+  await screen.getByRole("option", { name: "terminalFocus" }).click();
+  await expect.element(expression).toHaveValue("previewOpen || terminalFocus");
+
+  await comboboxes.nth(5).click();
+  await screen.getByRole("option", { name: "terminalOpen" }).click();
+  await expect.element(expression).toHaveValue("previewOpen || (terminalFocus && terminalOpen)");
+});
