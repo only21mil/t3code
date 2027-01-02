@@ -27,12 +27,29 @@ function refuseMountPoints(fs: typeof NodeFS, targetPath: string) {
   }
 }
 
-// Setting the mode a path already has fails for an immutable or append-only one and for another
-// user's, such as a sticky folder. Folder access does not show that these cannot be deleted.
-function refuseProtected(fs: typeof NodeFS, path: string, dev: number, stat = fs.lstatSync(path)) {
+// Avoid chmodSync: on CoW filesystems like Btrfs, setting the same mode still updates ctime and
+// forces a metadata write per inode. Check filesystem boundary and sticky-dir ownership from stat.
+function refuseProtected(
+  fs: typeof NodeFS,
+  path: string,
+  dev: number,
+  stat = fs.lstatSync(path),
+  stickyForeignOwner?: number,
+) {
   if (stat.dev !== dev) throw new Error(`'${path}' is on another filesystem`);
-  fs.chmodSync(path, stat.mode);
+  if (stickyForeignOwner !== undefined && stat.uid !== stickyForeignOwner) {
+    throw Object.assign(new Error(`EPERM: operation not permitted, unlink '${path}'`), {
+      code: "EPERM",
+    });
+  }
 }
+
+const stickyForeignEuid = (folder: NodeFS.Stats): number | undefined => {
+  const euid = process.geteuid?.();
+  return euid !== undefined && euid !== 0 && (folder.mode & 0o1000) !== 0 && folder.uid !== euid
+    ? euid
+    : undefined;
+};
 
 // Every Btrfs subvolume, such as a snapshot, has its own device number without being a mount.
 // `refuseMountPoints` tells the two apart, but only on Linux.
@@ -83,6 +100,25 @@ export function readHeadState(adminDir: string) {
   return HEAD_FILES.map((name) => NodePath.join(adminDir, name))
     .map((file) => (fs.existsSync(file) ? fs.readFileSync(file, "utf8").trim() : ""))
     .join(" ");
+}
+
+export function lowerRemovalWorkerPriority() {
+  const os = process.getBuiltinModule("node:os");
+  try {
+    os.setPriority(os.constants.priority.PRIORITY_LOW);
+  } catch {
+    // Priority adjustment is best-effort across platforms and sandboxes.
+  }
+  // Only Linux exposes /proc/self/mountinfo and supports ionice idle scheduling class.
+  if (unpatchedFs().existsSync("/proc/self/mountinfo")) {
+    try {
+      process
+        .getBuiltinModule("node:child_process")
+        .spawnSync("ionice", ["-c", "3", "-p", String(process.pid)], { stdio: "ignore" });
+    } catch {
+      // ionice may be absent or disallowed in restricted environments.
+    }
+  }
 }
 
 /**
@@ -171,48 +207,65 @@ export function removeWorktreeContents(
   };
   // Deleting what moved as one piece must not stop partway, so whatever would have refused to
   // move refuses here.
+  let wholeRenameCrossDevice = false;
   const moveWhole = (from: string, to: string) => {
     refuseMountPoints(fs, from);
     const links: string[] = [];
-    const inspect = (directory: string, parentDev?: number) => {
+    const inspect = (directory: string, parentDev?: number, parentStickyOwner?: number) => {
       const folder = fs.lstatSync(directory);
       const dev =
         parentDev === undefined || isSubvolumeOrMount(fs, folder, parentDev)
           ? folder.dev
           : parentDev;
-      refuseProtected(fs, directory, dev, folder);
+      refuseProtected(fs, directory, dev, folder, parentStickyOwner);
       const entries = fs.readdirSync(directory, { withFileTypes: true });
       if (entries.length > 0) fs.accessSync(directory, fs.constants.W_OK | fs.constants.X_OK);
+      const stickyOwner = stickyForeignEuid(folder);
       for (const entry of entries) {
         const source = NodePath.join(directory, entry.name);
-        if (entry.isDirectory()) inspect(source, dev);
-        else if (entry.isSymbolicLink())
+        if (entry.isDirectory()) inspect(source, dev, stickyOwner);
+        else if (entry.isSymbolicLink()) {
+          if (stickyOwner !== undefined) {
+            refuseProtected(fs, source, dev, fs.lstatSync(source), stickyOwner);
+          }
           links.push(NodePath.join(to, NodePath.relative(from, source)));
-        else refuseProtected(fs, source, dev);
+        } else refuseProtected(fs, source, dev, undefined, stickyOwner);
       }
     };
     inspect(from);
     stopWithServer();
     // Last, as inspecting a large worktree takes time.
     if (from === worktreePath) lockHead();
-    fs.renameSync(from, to);
+    try {
+      fs.renameSync(from, to);
+    } catch (cause) {
+      if (from === worktreePath && (cause as NodeJS.ErrnoException).code === "EXDEV") {
+        wholeRenameCrossDevice = true;
+      }
+      throw cause;
+    }
     for (const link of links) movedLinks.push(link);
   };
-  // Beside the worktree, so the moves stay on its filesystem.
+  // Beside the worktree, so the rename stays on its filesystem.
   const prefix = `${worktreePath}.removing-`;
   const asides: string[] = [];
   try {
+    // Rename the worktree in one atomic syscall to avoid O(N) mkdir/rename/chmod/rmdir writes on
+    // CoW filesystems like Btrfs, and to avoid needing free blocks when the disk is full.
+    const wholeAside = `${prefix}${process.getBuiltinModule("node:crypto").randomUUID()}`;
     try {
+      moveWhole(worktreePath, wholeAside);
+      asides.push(wholeAside);
+    } catch (cause) {
+      if (!wholeRenameCrossDevice) throw cause;
+      if (headLock !== undefined) {
+        fs.rmSync(headLock, { force: true });
+        headLock = undefined;
+      }
       asides.push(fs.mkdtempSync(prefix));
-      // Nothing has moved yet, so a full disk that has no room for the mark needs none.
+      // Record the aside before moving entries so undoStoppedRemoval can finish if killed.
       fs.writeFileSync(mark, asides[0]!, { flush: true });
       moveTree(worktreePath, asides[0]!);
-    } catch (cause) {
-      if ((cause as NodeJS.ErrnoException).code !== "ENOSPC") throw cause;
-      // A full disk has no room for new folders, but renaming what is left as one piece needs none.
-      const rest = `${prefix}${process.getBuiltinModule("node:crypto").randomUUID()}`;
-      moveWhole(worktreePath, rest);
-      asides.push(rest);
     }
   } catch (cause) {
     if (headLock !== undefined) fs.rmSync(headLock, { force: true });
@@ -289,17 +342,25 @@ export function removeRebuildableFolders(folders: ReadonlyArray<string>) {
     directory: string,
     dev?: number,
     entries = fs.readdirSync(directory, { withFileTypes: true }),
+    parentStickyOwner?: number,
   ) => {
     refuseRepository(directory, new Set(entries.map((entry) => entry.name.toLowerCase())));
+    let stickyOwner: number | undefined;
     if (dev !== undefined) {
-      refuseProtected(fs, directory, dev);
+      const folder = fs.lstatSync(directory);
+      refuseProtected(fs, directory, dev, folder, parentStickyOwner);
       if (entries.length > 0) fs.accessSync(directory, fs.constants.W_OK | fs.constants.X_OK);
+      stickyOwner = stickyForeignEuid(folder);
     }
     for (const entry of entries) {
       const target = NodePath.join(directory, entry.name);
-      if (entry.isSymbolicLink()) links.push(target);
-      else if (entry.isDirectory()) inspect(target, dev);
-      else if (dev !== undefined) refuseProtected(fs, target, dev);
+      if (entry.isSymbolicLink()) {
+        if (stickyOwner !== undefined) {
+          refuseProtected(fs, target, dev!, fs.lstatSync(target), stickyOwner);
+        }
+        links.push(target);
+      } else if (entry.isDirectory()) inspect(target, dev, undefined, stickyOwner);
+      else if (dev !== undefined) refuseProtected(fs, target, dev, undefined, stickyOwner);
     }
   };
   try {
