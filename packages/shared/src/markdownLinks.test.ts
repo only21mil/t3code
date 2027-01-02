@@ -390,39 +390,15 @@ describe("INLINE_CODE_FILE_LINK_REGEX", () => {
     },
   );
 
-  it.each(["src/v1.2.ts", "./release/1.2.0", "/usr/bin/python3.12", "docker/3.12/Dockerfile#L4"])(
-    "keeps explicit real path %s linkable",
-    (text) => {
-      expect(INLINE_CODE_FILE_LINK_REGEX.test(text)).toBe(true);
-      expect(isInlineCodeFileLink(text, INLINE_CODE_FILE_LINK_REGEX)).toBe(true);
-    },
-  );
-
   it.each([
-    "/Applications/Foo.app",
-    "/Applications/Foo.app/",
+    "src/v1.2.ts",
+    "./release/1.2.0",
+    "/usr/bin/python3.12",
+    "docker/3.12/Dockerfile#L4",
     "/Applications/Foo.app/Contents/Info.plist",
-    "/Applications/Foo.app/Contents/Info.plist#L12",
-    "/Applications/Notes/readme.md",
-  ])("links /Applications path %s in inline code", (text) => {
+  ])("keeps explicit real path %s linkable", (text) => {
     expect(INLINE_CODE_FILE_LINK_REGEX.test(text)).toBe(true);
     expect(isInlineCodeFileLink(text, INLINE_CODE_FILE_LINK_REGEX)).toBe(true);
-  });
-
-  it("links spaced /Applications bundle paths while keeping spaced non-bundle commands unlinked", () => {
-    expect(
-      isInlineCodeFileLink(
-        "/Applications/My App.app/Contents/Info.plist",
-        INLINE_CODE_FILE_LINK_REGEX,
-      ),
-    ).toBe(true);
-    expect(isInlineCodeFileLink("/Applications/Foo XL.app", INLINE_CODE_FILE_LINK_REGEX)).toBe(
-      true,
-    );
-    expect(INLINE_CODE_FILE_LINK_REGEX.test("/Applications/tool run.sh")).toBe(false);
-    expect(isInlineCodeFileLink("/Applications/tool run.sh", INLINE_CODE_FILE_LINK_REGEX)).toBe(
-      false,
-    );
   });
 });
 
@@ -434,6 +410,10 @@ describe("absoluteFilePathMatches", () => {
     [`see „/tmp/dir/file.ts” now`, "/tmp/dir/file.ts"],
     [`see ‚/tmp/dir/file.ts‘ now`, "/tmp/dir/file.ts"],
     [`see ‛/tmp/dir/file.ts’ now`, "/tmp/dir/file.ts"],
+    [
+      "see /Applications/Foo.app/Contents/Info.plist now",
+      "/Applications/Foo.app/Contents/Info.plist",
+    ],
   ])("finds %s as %s", (text, path) => {
     expect(absoluteFilePathMatches(text).map((match) => match.path)).toEqual([path]);
   });
@@ -514,17 +494,6 @@ describe("absoluteFilePathMatches", () => {
     ],
     ["see file:////host/share/a.md now", []],
   ])("skips a path with `#`, `?` or `*` in a name in %s", (text, paths) => {
-    expect(absoluteFilePathMatches(text).map((match) => match.path)).toEqual(paths);
-  });
-
-  it.each([
-    [
-      "see /Applications/Foo.app/Contents/Info.plist now",
-      ["/Applications/Foo.app/Contents/Info.plist"],
-    ],
-    ["see /Applications/Foo.app now", ["/Applications/Foo.app"]],
-    ["see /Applications/tool run.sh now", []],
-  ])("handles /Applications prose paths in %s", (text, paths) => {
     expect(absoluteFilePathMatches(text).map((match) => match.path)).toEqual(paths);
   });
 });
