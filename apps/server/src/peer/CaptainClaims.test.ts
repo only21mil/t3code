@@ -668,3 +668,126 @@ live(
     assert.strictEqual((yield* move(here, "take").pipe(Effect.flip)).reason, "incompatible");
   }),
 );
+
+live(
+  "stops a taken thread whose id embeds a long clientRequestId, whether running or queued",
+  Effect.gen(function* () {
+    const { here, there } = yield* setup();
+    const realFetch = yield* FetchHttpClient.Fetch;
+    const interruptCalls: Array<{
+      readonly clientRequestId?: string;
+      readonly stop?: boolean;
+      readonly runId?: string;
+    }> = [];
+    const capturingFetch: typeof FetchHttpClient.Fetch.Service = async (input, init) => {
+      if (init?.body instanceof Uint8Array) {
+        const text = new TextDecoder().decode(init.body);
+        if (text.includes('"t3_thread_interrupt"')) {
+          const parsed = JSON.parse(text) as {
+            params?: {
+              arguments?: { clientRequestId?: string; stop?: boolean; runId?: string };
+            };
+          };
+          interruptCalls.push(parsed.params?.arguments ?? {});
+        }
+      }
+      return realFetch(input, init);
+    };
+    const longRunningId = ThreadId.make(
+      `thread:mcp:provider-session-1234567890-abcdef:${"a".repeat(220)}:0`,
+    );
+    const longQueuedId = ThreadId.make(
+      `thread:mcp:provider-session-1234567890-abcdef:${"q".repeat(220)}:0`,
+    );
+    assert.isAbove(longRunningId.length, 256);
+    assert.isAbove(longQueuedId.length, 256);
+    yield* there.addThread(longRunningId);
+    yield* there.addThread(longQueuedId);
+    yield* here.setRun(captainId, "running");
+    yield* there.setRun(longRunningId, "running");
+    const queuedRunId = yield* there.setRun(longQueuedId, "queued");
+    assert.deepEqual(
+      yield* here.claims.move({
+        captainThreadId: captainId,
+        environmentId: box.environmentId,
+        threadId: longRunningId,
+        move: "take",
+      }),
+      { settled: true },
+    );
+    assert.deepEqual(
+      yield* here.claims.move({
+        captainThreadId: captainId,
+        environmentId: box.environmentId,
+        threadId: longQueuedId,
+        move: "take",
+      }),
+      { settled: true },
+    );
+    const scope = {
+      environmentId: laptop.environmentId,
+      requestNamespace: `cancel-ns:${"b".repeat(120)}`,
+      thread: {
+        threadId: captainId,
+        providerSessionId: "captain",
+        providerInstanceId: instanceId,
+      },
+      client: undefined,
+      capabilities: new Set(["orchestration"] as const),
+      issuedAt: 0,
+    };
+    const runWithCapture = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+      Effect.provideService(effect, FetchHttpClient.Fetch, capturingFetch);
+
+    const runningTask = (yield* tasks(here)).find(
+      (task) => task.remoteChild?.threadId === longRunningId,
+    )!;
+    yield* runWithCapture(
+      here.remote.cancel(scope, runningTask, {
+        reason: "Stop long running thread",
+        clientRequestId: "c".repeat(200),
+      }),
+    );
+    const afterRunning = (yield* tasks(here)).find((task) => task.id === runningTask.id)!;
+    assert.strictEqual(afterRunning.remoteChild?.stoppedThere, true);
+    assert.strictEqual(afterRunning.result, "Cancelled: Stop long running thread");
+
+    // Retry with the same clientRequestId produces the exact same bounded forwarded key.
+    yield* runWithCapture(
+      here.remote.cancel(scope, afterRunning, {
+        reason: "Stop long running thread",
+        clientRequestId: "c".repeat(200),
+      }),
+    );
+
+    const queuedTask = (yield* tasks(here)).find(
+      (task) => task.remoteChild?.threadId === longQueuedId,
+    )!;
+    yield* runWithCapture(
+      here.remote.cancel(scope, queuedTask, {
+        reason: "Stop long queued run",
+        clientRequestId: "d".repeat(200),
+      }),
+    );
+    const afterQueued = (yield* tasks(here)).find((task) => task.id === queuedTask.id)!;
+    assert.strictEqual(afterQueued.remoteChild?.stoppedThere, true);
+    assert.strictEqual(afterQueued.result, "Cancelled: Stop long queued run");
+    assert.strictEqual(
+      (yield* there.threads.getThreadRecords(longQueuedId, ["runs"])).runs.find(
+        (run) => run.id === queuedRunId,
+      )?.status,
+      "cancelled",
+    );
+
+    assert.lengthOf(interruptCalls, 3);
+    assert.strictEqual(interruptCalls[0]?.stop, true);
+    assert.strictEqual(interruptCalls[1]?.stop, true);
+    assert.strictEqual(interruptCalls[2]?.runId, queuedRunId);
+    for (const call of interruptCalls) {
+      assert.isString(call.clientRequestId);
+      assert.isAtMost(call.clientRequestId!.length, 256);
+    }
+    assert.strictEqual(interruptCalls[0]?.clientRequestId, interruptCalls[1]?.clientRequestId);
+    assert.notStrictEqual(interruptCalls[0]?.clientRequestId, interruptCalls[2]?.clientRequestId);
+  }),
+);

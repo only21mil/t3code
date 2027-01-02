@@ -34,10 +34,12 @@ import { type ProviderInstanceId, ProviderDriverKind } from "@t3tools/contracts/
 import * as Arr from "effect/Array";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
+import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Hex from "effect/encoding/Hex";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schedule from "effect/Schedule";
@@ -233,6 +235,7 @@ const make = Effect.gen(function* () {
   const projects = yield* ProjectService.ProjectService;
   const repositoryIdentities = yield* RepositoryIdentityResolver.RepositoryIdentityResolver;
   const random = yield* SecureRandom.SecureRandom;
+  const crypto = yield* Digest.Digest;
   const captainClaims = yield* CaptainClaims.CaptainClaims;
   const hereId = yield* ServerEnvironment.ServerEnvironment.pipe(
     Effect.flatMap((environment) => environment.getEnvironmentId),
@@ -853,6 +856,34 @@ const make = Effect.gen(function* () {
       ? captainClaims.lost(scope.thread.threadId, remote.claimId)
       : Effect.void;
 
+  /** Bounded stable id so long peer threadIds or cancel keys pass wire validation before forwarding. */
+  const sendStop = (
+    scope: ThreadScope,
+    remote: OrchestrationV2RemoteTaskChild,
+    key: string,
+    target: { readonly stop: true } | { readonly runId: RunId },
+    reason?: string,
+  ) =>
+    crypto
+      .digest(Digest.sha256, new TextEncoder().encode(JSON.stringify([key, remote.threadId])))
+      .pipe(
+        Effect.orDie,
+        Effect.flatMap((digest) =>
+          forwarding.interruptThread(
+            scope,
+            remote.environmentId,
+            {
+              threadId: remote.threadId,
+              ...target,
+              ...(reason === undefined ? {} : { reason }),
+              clientRequestId: `stop:${Hex.encode(digest)}`,
+            },
+            remote.claimId,
+          ),
+        ),
+        Effect.flatMap(({ status }) => afterStop(scope, remote, status)),
+      );
+
   /**
    * Stops the task's own thread there as its Stop button does: its running turn, queued
    * messages, pull request watches and delegated tasks. `key` names the stop (the follower
@@ -863,20 +894,7 @@ const make = Effect.gen(function* () {
     remote: OrchestrationV2RemoteTaskChild,
     key: string,
     reason?: string,
-  ) =>
-    forwarding
-      .interruptThread(
-        scope,
-        remote.environmentId,
-        {
-          threadId: remote.threadId,
-          stop: true,
-          ...(reason === undefined ? {} : { reason }),
-          clientRequestId: `${key}:${remote.threadId}`,
-        },
-        remote.claimId,
-      )
-      .pipe(Effect.flatMap(({ status }) => afterStop(scope, remote, status)));
+  ) => sendStop(scope, remote, key, { stop: true }, reason);
 
   /**
    * Stops the task there. A follow-up whose run there is still queued shares the thread with
@@ -907,19 +925,7 @@ const make = Effect.gen(function* () {
         ),
         Effect.flatMap((runScoped) =>
           runScoped
-            ? forwarding
-                .interruptThread(
-                  scope,
-                  remote.environmentId,
-                  {
-                    threadId: remote.threadId,
-                    runId,
-                    ...(reason === undefined ? {} : { reason }),
-                    clientRequestId: `${key}:${remote.threadId}`,
-                  },
-                  remote.claimId,
-                )
-                .pipe(Effect.flatMap(({ status }) => afterStop(scope, remote, status)))
+            ? sendStop(scope, remote, key, { runId }, reason)
             : stopThere(scope, remote, key, reason),
         ),
       );
