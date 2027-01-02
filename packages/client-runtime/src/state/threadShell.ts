@@ -247,15 +247,6 @@ export const isAnsweringChildQuestion = (
   askedAt: DateTime.Utc,
 ): boolean => isChildRunLive(parent) || wakeIsPending(parent, askedAt);
 
-const rolledUpRequest = (
-  thread: OrchestrationV2ThreadShell,
-  request: PendingSubagentRequest | null,
-): RolledUpRequest | null =>
-  request === "user_input" &&
-  (thread.pendingRuntimeRequest?.userOnly === true || waitsOnUser(thread))
-    ? "user_only_input"
-    : request;
-
 /** A side chat asks its user directly, so questions roll up to the parent as well as approvals. */
 function sideChatRequest(thread: OrchestrationV2ThreadShell): PendingSubagentRequest | null {
   if (thread.lineage.sideChat !== true) return null;
@@ -267,6 +258,26 @@ const hasOpenQuestion = (thread: OrchestrationV2ThreadShell) =>
   (thread.lineage.relationshipToParent === "subagent" || thread.delegatedFrom !== undefined) &&
   thread.pendingRuntimeRequest?.kind === "user_input" &&
   thread.pendingRuntimeRequest.blocking === false;
+
+// Only the direct parent's wake belongs to this question. Descendants have already
+// been checked against their own parents before their requests reach this thread.
+function requestForParent(
+  child: OrchestrationV2ThreadShell,
+  getParent: () => OrchestrationV2ThreadShell | undefined,
+): RolledUpRequest | null {
+  const own = subagentRequest(child);
+  if (own === null && !hasOpenQuestion(child)) return null;
+  const parent = getParent();
+  const request = own ?? (parent?.captain ? "user_input" : null);
+  if (request !== "user_input") return request;
+  if (child.pendingRuntimeRequest?.userOnly === true || waitsOnUser(child)) {
+    return "user_only_input";
+  }
+  const askedAt = child.pendingRuntimeRequest?.createdAt;
+  return parent !== undefined && askedAt !== undefined && wakeIsPending(parent, askedAt)
+    ? null
+    : request;
+}
 
 const asksParent = (thread: OrchestrationV2ThreadShell) =>
   subagentRequest(thread) !== null || sideChatRequest(thread) !== null;
@@ -311,22 +322,9 @@ export function pendingSubagentRequestsByThread(
       }
       continue;
     }
-    if (child.lineage.relationshipToParent !== "subagent") continue;
-    const own = subagentRequest(child);
-    if (parentId === null || (own === null && !hasOpenQuestion(child))) continue;
-    const parent = threadOf(parentId);
-    const request = rolledUpRequest(child, own ?? (parent?.captain ? "user_input" : null));
-    if (request === null) continue;
-    const askedAt = child.pendingRuntimeRequest?.createdAt;
-    if (
-      request === "user_input" &&
-      parent !== undefined &&
-      askedAt !== undefined &&
-      wakeIsPending(parent, askedAt)
-    ) {
-      continue;
-    }
-    flag(parentId, request, new Set([child.id]));
+    if (child.lineage.relationshipToParent !== "subagent" || parentId === null) continue;
+    const request = requestForParent(child, () => threadOf(parentId));
+    if (request !== null) flag(parentId, request, new Set([child.id]));
   }
   for (const task of delegated) flag(task.parentThreadId, task.request, new Set());
   return requests.size === 0 ? EMPTY_SUBAGENT_REQUESTS : requests;
@@ -840,7 +838,8 @@ export function createEnvironmentThreadShellAtoms(input: {
       EnvironmentId,
       Array<{
         readonly runsIn: EnvironmentId;
-        readonly thread: OrchestrationV2ThreadShell;
+        readonly threadId: ThreadId;
+        readonly own: RolledUpRequest | null;
         readonly parentThreadId: ThreadId;
       }>
     >();
@@ -848,7 +847,14 @@ export function createEnvironmentThreadShellAtoms(input: {
       for (const thread of get(environmentThreadsAtom(runsIn))) {
         const from = delegatingParent(get, thread);
         if (from === undefined || from.environmentId === runsIn) continue;
-        const task = { runsIn, thread, parentThreadId: from.threadId };
+        const task = {
+          runsIn,
+          threadId: thread.id,
+          parentThreadId: from.threadId,
+          own: requestForParent(thread, () =>
+            get(environmentThreadIndexAtom(from.environmentId)).get(from.threadId),
+          ),
+        };
         const tasks = tasksByDelegator.get(from.environmentId);
         if (tasks === undefined) tasksByDelegator.set(from.environmentId, [task]);
         else tasks.push(task);
@@ -865,11 +871,8 @@ export function createEnvironmentThreadShellAtoms(input: {
       changed = false;
       const next = new Map(flags);
       for (const [environmentId, tasks] of tasksByDelegator) {
-        const delegated = tasks.flatMap(({ runsIn, thread, parentThreadId }) => {
-          const request = stronger(
-            requestsOf(runsIn).get(thread.id),
-            rolledUpRequest(thread, subagentRequest(thread)),
-          );
+        const delegated = tasks.flatMap(({ runsIn, threadId, parentThreadId, own }) => {
+          const request = stronger(requestsOf(runsIn).get(threadId), own);
           return request === null ? [] : [{ parentThreadId, request }];
         });
         if (delegated.length === 0) continue;

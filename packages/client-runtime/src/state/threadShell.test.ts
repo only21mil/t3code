@@ -1024,6 +1024,59 @@ describe("v2 thread shell lists", () => {
     registry.dispose();
   });
 
+  it.each([true, false])(
+    "waits for a captain to finish before surfacing a linked question (blocking: %s)",
+    (blocking) => {
+      const { registry, threads, snapshotAtom } = makeHarness([environmentId, remoteEnvironmentId]);
+      const now = DateTime.formatIso(v2Now);
+      const captain = {
+        ...v2ThreadShell,
+        captain: { promotedAt: now },
+        status: "completed" as const,
+        latestRunRequestedAt: DateTime.subtract(v2Now, { minutes: 1 }),
+        snoozedUntil: DateTime.add(v2Now, { hours: 1 }),
+      };
+      const ref = { environmentId, threadId: captain.id };
+      const task: OrchestrationV2ThreadShell = {
+        ...v2ThreadShell,
+        id: ThreadId.make("linked-task"),
+        creationSource: "mcp",
+        delegatedFrom: { ...ref, title: captain.title },
+        status: blocking ? "running" : "completed",
+        activityRunStatus: blocking ? "running" : null,
+        pendingRuntimeRequest: {
+          id: RuntimeRequestId.make("question"),
+          kind: "user_input",
+          createdAt: v2Now,
+          blocking,
+        },
+      };
+      const parent = threads.threadShellAtom(ref);
+      registry.set(snapshotAtom(environmentId), { ...v2ShellSnapshot, threads: [captain] });
+      registry.set(snapshotAtom(remoteEnvironmentId), { ...v2ShellSnapshot, threads: [task] });
+      expect(registry.get(threads.captainThreadInputsAtom(ref)).map((child) => child.id)).toEqual([
+        task.id,
+      ]);
+      expect(effectiveSnoozed(registry.get(parent)!, { now })).toBe(true);
+
+      registry.set(snapshotAtom(environmentId), {
+        ...v2ShellSnapshot,
+        threads: [{ ...captain, latestRunCompletedAt: v2Now }],
+      });
+      const shell = registry.get(parent)!;
+      expect(shell.pendingSubagentRequest).toBe("user_input");
+      expect(effectiveSnoozed(shell, { now })).toBe(false);
+      expect(canSnooze(shell, { now })).toBe(false);
+
+      registry.set(snapshotAtom(remoteEnvironmentId), {
+        ...v2ShellSnapshot,
+        threads: [{ ...task, pendingRuntimeRequest: null }],
+      });
+      expect(registry.get(parent)?.pendingSubagentRequest).toBeNull();
+      registry.dispose();
+    },
+  );
+
   it("lists a task a linked environment runs for a listed thread under that thread", () => {
     const { registry, threads, snapshotAtom, shellStateAtom, catalogValueAtom } = makeHarness([
       environmentId,
