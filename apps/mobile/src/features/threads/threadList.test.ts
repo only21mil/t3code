@@ -16,6 +16,7 @@ import { presentThreadShell } from "@t3tools/client-runtime/state/models";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 import { planPinnedReorder } from "@t3tools/client-runtime/state/thread-sort";
+import { threadArrangementPreviewTops } from "@t3tools/client-runtime/state/thread-order";
 import {
   createPendingThreadOrder,
   createThreadMovePlanner,
@@ -1028,6 +1029,165 @@ describe("pending mobile thread moves", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("moves an active thread above its visible neighbor below a captain without rewriting the captain", () => {
+    const modelSelection = makeRawThreadShell({}).modelSelection;
+    const thread = (id: string, createdAt: string, captain = false, env = environmentId) =>
+      makeThread({
+        id: ThreadId.make(id),
+        environmentId: env,
+        title: id,
+        modelSelection,
+        createdAt,
+        captain: captain ? { promotedAt: createdAt } : null,
+      });
+    const offlineEnv = EnvironmentId.make("environment-offline");
+    const rows = [
+      thread("A", "2026-06-01T09:00:00.000Z"),
+      thread("C", "2026-06-01T10:00:00.000Z", true, offlineEnv),
+      thread("B", "2026-06-01T11:00:00.000Z"),
+    ];
+    expect(layout(rows, null)).toEqual(["C", "B", "A"]);
+    const ordered = getThreadListOrderedSection({ threads: rows, section: "active", now: NOW });
+    expect(ordered.map((row) => row.id)).toEqual(["C", "B", "A"]);
+
+    const planner = createThreadMovePlanner({
+      ordered,
+      allThreads: rows,
+      section: "active",
+      reorderableEnvironmentIds: new Set([environmentId]),
+    });
+    expect(planner(`${environmentId}:B`, "up")).toBeNull();
+    expect(planner(`${offlineEnv}:C`, "down")).toBeNull();
+    const assignments = planner(`${environmentId}:A`, "up")!;
+    expect(assignments.map((assignment) => assignment.id)).toEqual([`${environmentId}:A`]);
+
+    const pending = createPendingThreadOrder({
+      section: "active",
+      ordered,
+      movedId: `${environmentId}:A`,
+      direction: "up",
+      assignments,
+    });
+    expect(layout(rows, pending)).toEqual(["C", "A", "B"]);
+
+    const saved = rows.map((row) => {
+      const moved = assignments.find((a) => a.id === `${row.environmentId}:${row.id}`);
+      return moved ? { ...row, activeOrderKey: moved.orderKey, activeOrderAt: NOW } : row;
+    });
+    expect(layout(saved, null)).toEqual(["C", "A", "B"]);
+    expect(
+      reconcilePendingThreadOrder(
+        { ...pending, commandsComplete: true },
+        getThreadListOrderedSection({ threads: saved, section: "active", now: NOW }),
+      ),
+    ).toBeNull();
+
+    // Promoting an ordinary thread to captain releases any in-flight reorder hold.
+    const promoted = rows.map((row) =>
+      row.id === "B" ? { ...row, captain: { promotedAt: NOW } } : row,
+    );
+    expect(
+      reconcilePendingThreadOrder(
+        pending,
+        getThreadListOrderedSection({ threads: promoted, section: "active", now: NOW }),
+      ),
+    ).toBeNull();
+  });
+
+  it("reorders captains independently of ordinary rows and blocks drags across the boundary", () => {
+    const modelSelection = makeRawThreadShell({}).modelSelection;
+    const offlineEnv = EnvironmentId.make("environment-offline");
+    const row = (
+      id: string,
+      activeOrderKey: string,
+      options: { captain?: boolean; env?: EnvironmentId } = {},
+    ) =>
+      makeThread({
+        id: ThreadId.make(id),
+        environmentId: options.env ?? environmentId,
+        title: id,
+        modelSelection,
+        activeOrderKey,
+        captain: options.captain ? { promotedAt: NOW } : null,
+      });
+    const rows = [
+      row("C1", "a", { captain: true }),
+      row("B", "m", { env: offlineEnv }),
+      row("C2", "z", { captain: true }),
+      row("A", "zz"),
+    ];
+    const ordered = getThreadListOrderedSection({ threads: rows, section: "active", now: NOW });
+    expect(ordered.map((item) => item.id)).toEqual(["C1", "C2", "B", "A"]);
+
+    const planner = createThreadMovePlanner({
+      ordered,
+      allThreads: rows,
+      section: "active",
+      reorderableEnvironmentIds: new Set([environmentId]),
+    });
+    expect(planner(`${environmentId}:C2`, "down")).toBeNull();
+    expect(
+      planner(`${environmentId}:A`, { targetId: `${environmentId}:C1`, placement: "after" }),
+    ).toBeNull();
+    expect(
+      planner(`${environmentId}:C1`, { targetId: `${offlineEnv}:B`, placement: "after" }),
+    ).toBeNull();
+
+    // Moving C1 down writes only C1 past C2 even though offline B's key sits between them.
+    const downAssignments = planner(`${environmentId}:C1`, "down")!;
+    expect(downAssignments.map((assignment) => assignment.id)).toEqual([`${environmentId}:C1`]);
+    const afterCaptainDown = rows.map((item) => {
+      const moved = downAssignments.find((a) => a.id === `${item.environmentId}:${item.id}`);
+      return moved ? { ...item, activeOrderKey: moved.orderKey, activeOrderAt: NOW } : item;
+    });
+    expect(layout(afterCaptainDown, null)).toEqual(["C2", "C1", "B", "A"]);
+
+    // Dragging A right after the last captain lands it at the top of the ordinary tier.
+    const afterLastCaptain = planner(`${environmentId}:A`, {
+      targetId: `${environmentId}:C2`,
+      placement: "after",
+    })!;
+    expect(afterLastCaptain.map((assignment) => assignment.id)).toEqual([`${environmentId}:A`]);
+    const afterDrop = rows.map((item) => {
+      const moved = afterLastCaptain.find((a) => a.id === `${item.environmentId}:${item.id}`);
+      return moved ? { ...item, activeOrderKey: moved.orderKey, activeOrderAt: NOW } : item;
+    });
+    expect(layout(afterDrop, null)).toEqual(["C1", "C2", "A", "B"]);
+
+    // Dragging C1 right before the first ordinary row lands it at the bottom of the captain tier.
+    const beforeFirstOrdinary = planner(`${environmentId}:C1`, {
+      targetId: `${offlineEnv}:B`,
+      placement: "before",
+    })!;
+    expect(beforeFirstOrdinary.map((assignment) => assignment.id)).toEqual([`${environmentId}:C1`]);
+    const afterCaptainDrop = rows.map((item) => {
+      const moved = beforeFirstOrdinary.find((a) => a.id === `${item.environmentId}:${item.id}`);
+      return moved ? { ...item, activeOrderKey: moved.orderKey, activeOrderAt: NOW } : item;
+    });
+    expect(layout(afterCaptainDrop, null)).toEqual(["C2", "C1", "B", "A"]);
+
+    // Dragging a pinned row into Active previews captains lifted ahead of ordinary rows.
+    const pinnedSource = { ...row("P", "b"), pinnedAt: NOW, pinOrderKey: "a" };
+    const tops = threadArrangementPreviewTops({
+      sections: { arrangeablePinned: [pinnedSource], followers: [], active: ordered },
+      threads: [pinnedSource, ...rows],
+      source: pinnedSource,
+      section: "active",
+      keys: new Map([[`${environmentId}:P`, "a"]]),
+      now: NOW,
+      boringSidebarEnabled: false,
+      workingShelfEnabled: false,
+      returnedAt: () => undefined,
+      headerHeight: 32,
+      rowHeight: 48,
+    })!;
+    expect(tops.get(`${environmentId}:C1`)).toBe(64);
+    expect(tops.get(`${environmentId}:C2`)).toBe(112);
+    expect(tops.get(`${environmentId}:P`)).toBe(160);
+    expect(tops.get(`${offlineEnv}:B`)).toBe(208);
+    expect(tops.get(`${environmentId}:A`)).toBe(256);
   });
 });
 

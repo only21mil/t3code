@@ -2,7 +2,7 @@ import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { mSource, msg, type M } from "gt-i18n";
 
 import type { EnvironmentThreadShell } from "./models.ts";
-import { adjacentGroupMembers, placePinnedGroups } from "./threadGroups.ts";
+import { adjacentGroupMembers, captainsFirst, placePinnedGroups } from "./threadGroups.ts";
 import { sortInboxThreadsByReturn, sortWorkingThreadsBySend } from "./threadInbox.ts";
 import { effectiveSnoozed } from "./threadSettled.ts";
 import {
@@ -65,7 +65,8 @@ export type OrderRow = Pick<
 > &
   // A group member's move is dated, so it does not drag members created before it.
   Partial<Pick<EnvironmentThreadShell, "activeOrderAt">> &
-  Partial<Pick<EnvironmentThreadShell, "group">>;
+  Partial<Pick<EnvironmentThreadShell, "group">> &
+  Partial<Pick<EnvironmentThreadShell, "captain">>;
 
 /**
  * The list keeps a group's members together at its first member's place, so
@@ -131,12 +132,102 @@ function storedKey(row: OrderRow, section: PendingThreadOrder["section"]) {
   return (section === "pinned" ? row.pinOrderKey : row.activeOrderKey) ?? null;
 }
 
+interface ActiveCaptainTier {
+  readonly ordered: readonly OrderRow[];
+  readonly leads: readonly OrderRow[];
+  readonly others: readonly OrderRow[];
+  readonly leadCount: number;
+  readonly isLead: (row: OrderRow) => boolean;
+}
+
+/**
+ * Active lists captains (and their groups) ahead of ordinary rows regardless of order keys.
+ * Splitting into those two tiers keeps moves visible and avoids rewriting rows across tiers.
+ */
+function activeCaptainTier(rows: readonly OrderRow[]): ActiveCaptainTier | null {
+  const captainGroupIds = new Set<string>();
+  let anyCaptain = false;
+  for (const row of rows) {
+    if (!row.captain) continue;
+    anyCaptain = true;
+    if (row.group) captainGroupIds.add(row.group.id);
+  }
+  if (!anyCaptain) return null;
+  const isLead = (row: OrderRow) =>
+    Boolean(row.captain) || (row.group != null && captainGroupIds.has(row.group.id));
+  const ordered = captainsFirst(rows, true);
+  const leads = ordered.filter(isLead);
+  const others = ordered.filter((row) => !isLead(row));
+  return { ordered, leads, others, leadCount: leads.length, isLead };
+}
+
+function activeCaptainTierForMove(
+  rows: readonly OrderRow[],
+  section: PendingThreadOrder["section"],
+  movedRow: OrderRow | undefined,
+): ActiveCaptainTier | null {
+  if (section !== "active") return null;
+  const tier = activeCaptainTier(rows);
+  if (tier !== null) return tier;
+  if (!movedRow?.captain) return null;
+  return {
+    ordered: rows,
+    leads: [],
+    others: [...rows],
+    leadCount: 0,
+    isLead: (row: OrderRow) => Boolean(row.captain),
+  };
+}
+
+function resolveActiveMoveInTier(
+  tier: ActiveCaptainTier,
+  movedRow: OrderRow,
+  direction: ThreadMoveDestination,
+) {
+  const movedIsLead = tier.isLead(movedRow);
+  const peers = movedIsLead ? tier.leads : tier.others;
+  const movedId = rowId(movedRow);
+  if (typeof direction === "string") {
+    const step = resolveStep(peers, movedId, direction);
+    return step === null ? null : { movedIsLead, peers, step };
+  }
+  let destination: ThreadMoveDestination = direction;
+  if (direction.targetId !== null) {
+    const targetIndex = tier.ordered.findIndex((row) => rowId(row) === direction.targetId);
+    if (targetIndex < 0) return null;
+    const targetIsLead = targetIndex < tier.leadCount;
+    if (targetIsLead !== movedIsLead) {
+      if (!movedIsLead && targetIndex === tier.leadCount - 1 && direction.placement === "after") {
+        destination = {
+          targetId: null,
+          section: direction.section ?? "active",
+          placement: "before",
+        };
+      } else if (
+        movedIsLead &&
+        targetIndex === tier.leadCount &&
+        direction.placement === "before"
+      ) {
+        destination = {
+          targetId: null,
+          section: direction.section ?? "active",
+          placement: "after",
+        };
+      } else {
+        return null;
+      }
+    }
+  }
+  return { movedIsLead, peers, step: { movedId, destination } };
+}
+
 /** What a row saves: our own writes change only `key`, so any other difference is external. */
 function savedOrder(row: OrderRow, section: PendingThreadOrder["section"]) {
   return {
     key: storedKey(row, section),
     anchor: section === "pinned" ? (row.pinnedAt ?? "") : (row.unsettledAt ?? row.createdAt),
     group: row.group?.id ?? null,
+    captain: section === "active" && Boolean(row.captain),
   };
 }
 
@@ -167,16 +258,23 @@ export function createThreadMovePlanner(input: {
       ([row, key]) => [rowId(row), key] as const,
     ),
   ]);
+  const allRows = input.allThreads ?? input.ordered;
+  const rowById = new Map<string, OrderRow>();
+  for (const row of allRows) rowById.set(rowId(row), row);
+  for (const row of input.ordered) rowById.set(rowId(row), row);
   const writableIds = new Set(
-    (input.allThreads ?? input.ordered)
-      .filter((row) => input.reorderableEnvironmentIds.has(row.environmentId))
-      .map(rowId),
+    allRows.filter((row) => input.reorderableEnvironmentIds.has(row.environmentId)).map(rowId),
   );
   return (movedId: string, direction: ThreadMoveDestination) => {
     if (!writableIds.has(movedId)) return null;
-    const step = resolveStep(input.ordered, movedId, direction);
+    const movedRow = rowById.get(movedId);
+    const tier = activeCaptainTierForMove(input.ordered, input.section, movedRow);
+    const tierMove = tier && movedRow ? resolveActiveMoveInTier(tier, movedRow, direction) : null;
+    if (tier !== null && tierMove === null) return null;
+    const planIds = tierMove ? tierMove.peers.map(rowId) : orderedIds;
+    const step = tierMove ? tierMove.step : resolveStep(input.ordered, movedId, direction);
     if (step === null) return null;
-    const nextIds = threadOrderAfterMove(orderedIds, step.movedId, step.destination);
+    const nextIds = threadOrderAfterMove(planIds, step.movedId, step.destination);
     if (nextIds === null) return null;
     const assignments = planPinnedReorder({
       orderedIds: nextIds,
@@ -208,11 +306,28 @@ export function computeThreadMoveAvailability(input: {
 }): Map<string, ThreadMoveAvailability> {
   const result = new Map<string, ThreadMoveAvailability>();
   if (input.pendingOrder != null) return result;
-  const rows = input.ordered;
-  if (rows.length < 2) {
-    for (const row of rows) result.set(rowId(row), { canMoveUp: false, canMoveDown: false });
-    return result;
+  const tier = input.section === "active" ? activeCaptainTier(input.ordered) : null;
+  const tiers = tier ? [tier.leads, tier.others] : [input.ordered];
+  for (const rows of tiers) {
+    if (rows.length < 2) {
+      for (const row of rows) result.set(rowId(row), { canMoveUp: false, canMoveDown: false });
+      continue;
+    }
+    computeTierMoveAvailability(result, rows, input);
   }
+  return result;
+}
+
+function computeTierMoveAvailability(
+  result: Map<string, ThreadMoveAvailability>,
+  rows: readonly OrderRow[],
+  input: {
+    readonly ordered: readonly OrderRow[];
+    readonly allThreads?: readonly OrderRow[];
+    readonly section: PendingThreadOrder["section"];
+    readonly reorderableEnvironmentIds: ReadonlySet<EnvironmentId>;
+  },
+): void {
   const orderedIds: string[] = [];
   const indexById = new Map<string, number>();
   for (const row of rows) {
@@ -310,7 +425,6 @@ export function computeThreadMoveAvailability(input: {
       canMoveDown: available("down"),
     });
   }
-  return result;
 }
 
 // Adjacent pins on screen can have another group's stored key between them.
@@ -394,7 +508,10 @@ export function threadArrangementPreviewTops(input: {
       ? sortWorkingThreadsBySend(remaining)
       : input.workingShelfEnabled
         ? sortInboxThreadsByReturn(remaining, input.returnedAt, context)
-        : adjacentGroupMembers(sortActiveThreadsByOrderKey(remaining, undefined, context), true);
+        : captainsFirst(
+            adjacentGroupMembers(sortActiveThreadsByOrderKey(remaining, undefined, context), true),
+            true,
+          );
   }
   sorted.forEach((thread, i) => tops.set(rowId(thread), activeTop + headerHeight + i * rowHeight));
   return tops;
@@ -407,9 +524,28 @@ export function createPendingThreadOrder(input: {
   readonly direction: ThreadMoveDestination;
   readonly assignments: readonly { readonly id: string; readonly orderKey: string }[];
 }): PendingThreadOrder {
-  const step = resolveStep(input.ordered, input.movedId, input.direction);
-  const orderedIds =
-    step && threadOrderAfterMove(input.ordered.map(rowId), step.movedId, step.destination);
+  const movedRow = input.ordered.find((row) => rowId(row) === input.movedId);
+  const tier = input.section === "active" && movedRow ? activeCaptainTier(input.ordered) : null;
+  let orderedIds: string[] | null;
+  if (tier !== null && movedRow !== undefined) {
+    const tierMove = resolveActiveMoveInTier(tier, movedRow, input.direction);
+    const nextPeerIds =
+      tierMove &&
+      threadOrderAfterMove(
+        tierMove.peers.map(rowId),
+        tierMove.step.movedId,
+        tierMove.step.destination,
+      );
+    orderedIds = nextPeerIds
+      ? tierMove.movedIsLead
+        ? [...nextPeerIds, ...tier.others.map(rowId)]
+        : [...tier.leads.map(rowId), ...nextPeerIds]
+      : null;
+  } else {
+    const step = resolveStep(input.ordered, input.movedId, input.direction);
+    orderedIds =
+      step && threadOrderAfterMove(input.ordered.map(rowId), step.movedId, step.destination);
+  }
   if (!orderedIds) throw new Error("Cannot begin an invalid thread move");
   const assignments = new Map(input.assignments.map(({ id, orderKey }) => [id, orderKey]));
   return {
@@ -438,7 +574,12 @@ export function reconcilePendingThreadOrder(
     const id = rowId(row);
     const before = pending.before.get(id);
     const current = savedOrder(row, pending.section);
-    if (before === undefined || current.anchor !== before.anchor || current.group !== before.group)
+    if (
+      before === undefined ||
+      current.anchor !== before.anchor ||
+      current.group !== before.group ||
+      current.captain !== before.captain
+    )
       return null;
     const assigned = pending.assignments.get(id);
     if (assigned !== undefined && current.key === assigned) confirmed.add(id);

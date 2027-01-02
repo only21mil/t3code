@@ -153,4 +153,44 @@ describe("computeThreadMoveAvailability matches the reference planner", () => {
     });
     expect(batch.size).toBe(0);
   });
+
+  it("matches the planner across active captain and captain-group tiers", () => {
+    const group = { id: "g-cap", name: "Captain group" };
+    const rows: OrderRow[] = [
+      {
+        ...makeRow("cg1", "env-w", "a", false),
+        group,
+        captain: { promotedAt: "2026-01-01T00:00:00.000Z" },
+      },
+      { ...makeRow("cg2", "env-w", "b", false), group },
+      {
+        ...makeRow("c2", "env-x", "m", false),
+        captain: { promotedAt: "2026-01-01T00:00:00.000Z" },
+      },
+      makeRow("b", "env-w", "f", false),
+      makeRow("a", "env-w", "z", false),
+    ];
+    const batch = computeThreadMoveAvailability({
+      ordered: rows,
+      allThreads: rows,
+      section: "active",
+      reorderableEnvironmentIds: WRITABLE,
+    });
+    const planner = createThreadMovePlanner({
+      ordered: rows,
+      allThreads: rows,
+      section: "active",
+      reorderableEnvironmentIds: WRITABLE,
+    });
+    for (const row of rows) {
+      const movedId = `${row.environmentId}:${row.id}`;
+      expect(batch.get(movedId)).toEqual({
+        canMoveUp: planner(movedId, "up") !== null,
+        canMoveDown: planner(movedId, "down") !== null,
+      });
+    }
+    expect(batch.get("env-w:cg2")?.canMoveDown).toBe(false);
+    expect(batch.get("env-w:b")?.canMoveUp).toBe(false);
+    expect(batch.get("env-w:a")).toEqual({ canMoveUp: true, canMoveDown: false });
+  });
 });

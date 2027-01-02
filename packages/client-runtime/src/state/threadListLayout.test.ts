@@ -490,3 +490,35 @@ describe("buildThreadListRowItems time labels", () => {
     expect(invalidatedRows(before, after)).toBe(2);
   });
 });
+
+it("orders active captains and their groups ahead of ordinary threads in getThreadListOrderedSection", () => {
+  const group = { id: "g-cap", name: "Captains" };
+  const make = (id: string, createdAt: string, extra?: Partial<typeof active>) => ({
+    ...active!,
+    id: ThreadId.make(id),
+    createdAt,
+    updatedAt: createdAt,
+    unsettledAt: null,
+    activeOrderKey: null,
+    pinnedAt: null,
+    settledOverride: null,
+    group: null,
+    captain: null,
+    ...extra,
+  });
+  const threads = [
+    make("A", "2026-06-01T09:00:00.000Z"),
+    make("C", "2026-06-01T10:00:00.000Z", { captain: { promotedAt: NOW }, group }),
+    make("M", "2026-06-01T08:00:00.000Z", { group }),
+    make("B", "2026-06-01T11:00:00.000Z"),
+  ];
+  const ordered = getThreadListOrderedSection({ threads, section: "active", now: NOW });
+  const displayed = buildThreadListItems({
+    threads,
+    environmentId: null,
+    searchQuery: "",
+    now: NOW,
+  }).items.map((item) => item.thread.id);
+  expect(ordered.map((thread) => thread.id)).toEqual(displayed);
+  expect(displayed).toEqual(["M", "C", "B", "A"]);
+});
