@@ -15,6 +15,7 @@ const state = vi.hoisted(() => ({
   commandSucceeds: false,
   relatedShells: [] as unknown[],
   remoteShells: new Map<string, { title: string }>(),
+  reopened: new Set<NodeId>(),
   connectedEnvironment: null as EnvironmentId | null,
   family: null as OrchestrationV2ThreadFamily | null,
   familyQuery: {},
@@ -61,7 +62,7 @@ vi.mock(import("@effect/atom-react"), async (original) => ({
 }));
 
 vi.mock(import("../../state/entities"), () => ({
-  useReopenedRemoteTasks: () => new Set(),
+  useReopenedRemoteTasks: () => state.reopened,
   useQuietThreadShell: ((ref: { environmentId: EnvironmentId; threadId: ThreadId } | null) =>
     ref ? (state.remoteShells.get(`${ref.environmentId}/${ref.threadId}`) ?? null) : null) as never,
   useQuietThreadShellSelector: ((
@@ -128,6 +129,7 @@ function setup() {
   state.commandSucceeds = false;
   state.relatedShells = [];
   state.remoteShells.clear();
+  state.reopened = new Set();
   state.connectedEnvironment = null;
   state.family = null;
   state.providers = new Map();
@@ -377,6 +379,95 @@ it("shows a queued follow-up to a linked-environment thread in that thread's one
   );
   await expect.element(screen.getByText("Lineage · 1 running")).toBeVisible();
   // Previous agents stays collapsed, so every visible row is in the active group.
+  expect(screen.getByRole("button", { name: /Remote work/ }).all()).toHaveLength(1);
+});
+
+it("drops rolled-back remote tasks and shows reopened held captain claims as running", async () => {
+  setup();
+  const projection = makeThreadProjectionFixture();
+  const linkedEnv = EnvironmentId.make("linked");
+  const remoteThreadId = ThreadId.make("remote-thread");
+  const remoteChild = {
+    environmentId: linkedEnv,
+    threadId: remoteThreadId,
+    label: "Linked machine",
+  };
+  const rolledBackTask = (id: string, claimId?: string) => ({
+    id: NodeId.make(id),
+    threadId: projection.thread.id,
+    runId: "run-rolled-back",
+    parentNodeId: NodeId.make("parent"),
+    origin: "app_owned",
+    createdBy: "agent",
+    driver: "claudeAgent",
+    providerInstanceId: projection.thread.providerInstanceId,
+    providerThreadId: null,
+    childThreadId: null,
+    remoteChild: claimId === undefined ? remoteChild : { ...remoteChild, claimId },
+    nativeTaskRef: null,
+    prompt: id,
+    title: "Remote work",
+    model: null,
+    status: "completed",
+    result: null,
+    startedAt: projection.thread.updatedAt,
+    completedAt: projection.thread.updatedAt,
+    updatedAt: projection.thread.updatedAt,
+  });
+  state.remoteShells.set("linked/remote-thread", { title: "Remote work" });
+
+  // Plain delegate whose only task belongs to a rolled-back run is omitted from Lineage.
+  state.projection = {
+    ...projection,
+    runs: [{ id: "run-rolled-back", ordinal: 1, status: "rolled_back" }],
+    subagents: [rolledBackTask("rolled-back-delegate")],
+  };
+  {
+    await using screen = await render(
+      <ThreadRelationshipsPanel
+        environmentId={environmentId}
+        threadId={projection.thread.id}
+        showLineage
+        showSideChats
+      />,
+    );
+    expect(screen.getByRole("button", { name: /Remote work/ }).all()).toHaveLength(0);
+    expect(screen.getByRole("button", { name: /Previous agents/ }).all()).toHaveLength(0);
+  }
+
+  // Held captain claim whose only task was rolled back uses its reopened synthetic row.
+  state.reopened = new Set([NodeId.make("linked-thread:claim-1")]);
+  state.projection = {
+    ...projection,
+    thread: {
+      ...projection.thread,
+      linkedThreads: [
+        {
+          claimId: "claim-1",
+          environmentId: linkedEnv,
+          threadId: remoteThreadId,
+          label: "Linked machine",
+          title: "Remote work",
+          modelSelection: {
+            provider: "codex",
+            instanceId: projection.thread.providerInstanceId,
+            model: "gpt-5",
+          },
+        },
+      ],
+    },
+    runs: [{ id: "run-rolled-back", ordinal: 1, status: "rolled_back" }],
+    subagents: [rolledBackTask("rolled-back-claim-task", "claim-1")],
+  };
+  await using screen = await render(
+    <ThreadRelationshipsPanel
+      environmentId={environmentId}
+      threadId={projection.thread.id}
+      showLineage
+      showSideChats
+    />,
+  );
+  await expect.element(screen.getByText("Lineage · 1 running")).toBeVisible();
   expect(screen.getByRole("button", { name: /Remote work/ }).all()).toHaveLength(1);
 });
 

@@ -24,7 +24,11 @@ import {
   type ThreadRelationshipEdge,
   type ThreadRelationshipWalkRow,
 } from "@t3tools/client-runtime/state/thread-relationships";
-import { isPreferredRemoteSubagent } from "@t3tools/client-runtime/state/thread-subagents";
+import {
+  isPreferredRemoteSubagent,
+  partitionProjectionSubagents,
+  withLinkedThreads,
+} from "@t3tools/client-runtime/state/thread-subagents";
 import {
   canDetachThreadProviderSession,
   resolveLatestMergeBackRun,
@@ -795,10 +799,12 @@ export const ThreadRelationshipsPanel = memo(function ThreadRelationshipsPanel(p
   );
   const reopened = useReopenedRemoteTasks(ref);
   // Each follow-up sent to a linked thread is its own task; the thread gets one row, like local ones.
+  // Match the overview and useReopenedRemoteTasks: drop rolled-back tasks and keep held captain claims.
   const remoteByChild = new Map<string, RemoteSubagent>();
-  for (const agent of (projection?.subagents ?? []).filter(
-    (agent): agent is RemoteSubagent => agent.remoteChild !== undefined,
-  )) {
+  for (const agent of withLinkedThreads(
+    partitionProjectionSubagents(projection).eligible,
+    projection?.thread,
+  ).filter((agent): agent is RemoteSubagent => agent.remoteChild !== undefined)) {
     // A reopened task runs again; its recorded times belong to the earlier run.
     const remote = reopened.has(agent.id)
       ? { ...agent, status: "running" as const, startedAt: null }

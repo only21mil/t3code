@@ -626,7 +626,7 @@ function resolveFocusSubagentRunId(
  * The threads on other machines a captain took over are its own by its record, not by their
  * tasks: one that has done nothing for it yet has none, and one given back leaves its old ones.
  */
-function withLinkedThreads(
+export function withLinkedThreads(
   subagents: ReadonlyArray<Subagent>,
   thread: LinkedThreadsOwner | undefined,
 ): ReadonlyArray<Subagent> {
