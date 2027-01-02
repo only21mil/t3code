@@ -351,6 +351,7 @@ function isAnnotationNode(element: Element): boolean {
 }
 
 function pickFromPoint(clientX: number, clientY: number): Element | null {
+  if (document.contentType === "application/pdf") return null;
   return pickElementAtPoint(
     document,
     clientX,
@@ -1457,7 +1458,9 @@ function startAnnotation(
   for (const [candidate, label, title] of tools) {
     const button = createButton(label, title);
     button.className += " h-8 px-2.5 text-sm";
+    if (isPdf && candidate === "select") button.disabled = true;
     button.addEventListener("click", () => {
+      if (isPdf && candidate === "select") return;
       tool = candidate;
       refreshToolButtons();
     });
@@ -1964,7 +1967,7 @@ function startAnnotation(
     if (isComposing || hasModifier) return;
     // Only a letter falls back to its physical key; Dvorak's "." on KeyE is not E.
     const keys = /^\p{L}$/u.test(event.key) ? resolveEventKeys(event) : new Set<string>();
-    if (keys.has("v")) tool = "select";
+    if (keys.has("v") && !isPdf) tool = "select";
     else if (keys.has("r")) tool = "marquee";
     else if (keys.has("d")) tool = "draw";
     else if (keys.has("e")) tool = "erase";

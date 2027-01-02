@@ -456,3 +456,44 @@ it("erases a region under a selected element that is scrolled out of view", () =
   for (const listener of ipcListeners.get(CANCEL_PICK_CHANNEL) ?? []) listener({});
   container.remove();
 });
+
+it("does not allow Select mode or picking the PDF embed element on PDF documents", () => {
+  using _contentType = vi.spyOn(document, "contentType", "get").mockReturnValue("application/pdf");
+  const embed = document.body.appendChild(document.createElement("embed"));
+  embed.setAttribute("type", "application/pdf");
+  embed.getBoundingClientRect = () => new DOMRect(0, 0, 800, 600);
+  document.elementsFromPoint = () => [embed, document.body, document.documentElement];
+  const shadowRoot = startAnnotation();
+  const selectButton = Array.from(shadowRoot.querySelectorAll("button")).find(
+    (button) => button.textContent === "Select",
+  );
+  if (!selectButton) throw new Error("Select button not found");
+  const attachButton = Array.from(shadowRoot.querySelectorAll("button")).find(
+    (button) => button.textContent === "Attach",
+  );
+
+  selectButton.click();
+  const toolAfterClick = document.documentElement.getAttribute("data-t3code-annotation-tool");
+  window.dispatchEvent(new KeyboardEvent("keydown", { key: "v", code: "KeyV" }));
+  const toolAfterKey = document.documentElement.getAttribute("data-t3code-annotation-tool");
+  embed.dispatchEvent(
+    new PointerEvent("pointerdown", { button: 0, clientX: 100, clientY: 100, bubbles: true }),
+  );
+  const attachDisabledAfterPick = attachButton?.disabled;
+  const selectDisabled = selectButton.disabled;
+
+  for (const listener of ipcListeners.get(CANCEL_PICK_CHANNEL) ?? []) listener({});
+  embed.remove();
+
+  expect({
+    selectDisabled,
+    toolAfterClick,
+    toolAfterKey,
+    attachDisabledAfterPick,
+  }).toEqual({
+    selectDisabled: true,
+    toolAfterClick: "marquee",
+    toolAfterKey: "marquee",
+    attachDisabledAfterPick: true,
+  });
+});
