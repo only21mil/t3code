@@ -325,6 +325,18 @@ export function delegatedChildIsWaitingOnThread(thread: OrchestrationV2ThreadShe
   return thread.blockedOnThreadWait === true && threadRuntimeIsActive(shellRuntime(thread));
 }
 
+/** Whether a thread shell is held idle on awaited background work or running subagents. */
+export function delegatedChildIsHeld(
+  thread: Pick<
+    OrchestrationV2ThreadShell,
+    "status" | "activityRunStatus" | "pendingBackgroundTasks" | "runningSubagentCount"
+  >,
+): boolean {
+  if (backgroundWorkHoldsCompletion(thread.pendingBackgroundTasks ?? [])) return true;
+  if (threadRunStatusIsActive(thread.activityRunStatus ?? thread.status)) return false;
+  return (thread.runningSubagentCount ?? 0) > 0;
+}
+
 // Only work the agent waits on holds it: commands and monitors it left running
 // unmarked, such as a dev server, present the run's own status. The
 // server suppresses the roster while an interruptible activity run exists, so a

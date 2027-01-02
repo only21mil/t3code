@@ -1966,6 +1966,90 @@ describe("v2 thread shell lists", () => {
     expect(partitionRows().remoteActiveThreadIds.has(localChildA.id)).toBe(true);
     expect(partitionRows().partition.finished).toEqual([]);
 
+    // Completed remote B held on awaited background work keeps local A active without marking it working.
+    registry.set(snapshotAtom(thirdEnvironmentId), {
+      ...v2ShellSnapshot,
+      threads: [],
+    });
+    registry.set(snapshotAtom(remoteEnvironmentId), {
+      ...v2ShellSnapshot,
+      threads: [
+        {
+          ...remoteBBase,
+          pendingBackgroundTasks: [{ taskId: "bg-sub", kind: "subagent" }],
+        },
+      ],
+    });
+    expect(
+      registry.get(threads.threadShellAtom({ environmentId, threadId: localChildA.id }))
+        ?.remoteWorking,
+    ).toBe(false);
+    expect(partitionRows().remoteActiveThreadIds.has(localChildA.id)).toBe(true);
+    expect(partitionRows().partition.finished).toEqual([]);
+
+    // Completed remote B with runningSubagentCount > 0 keeps local A active without marking it working.
+    registry.set(snapshotAtom(remoteEnvironmentId), {
+      ...v2ShellSnapshot,
+      threads: [{ ...remoteBBase, runningSubagentCount: 1 }],
+    });
+    expect(
+      registry.get(threads.threadShellAtom({ environmentId, threadId: localChildA.id }))
+        ?.remoteWorking,
+    ).toBe(false);
+    expect(partitionRows().remoteActiveThreadIds.has(localChildA.id)).toBe(true);
+    expect(partitionRows().partition.finished).toEqual([]);
+
+    // Completed remote B whose own local non-side-chat subagent runs (without pendingBackgroundTasks
+    // or runningSubagentCount on B) seeds both remote B and local A in remoteActiveKeysAtom.
+    registry.set(snapshotAtom(remoteEnvironmentId), {
+      ...v2ShellSnapshot,
+      threads: [
+        remoteBBase,
+        {
+          ...remoteBLocalSubagent,
+          status: "running" as const,
+          activityRunStatus: "running" as const,
+        },
+      ],
+    });
+    expect(
+      registry.get(threads.threadShellAtom({ environmentId, threadId: localChildA.id }))
+        ?.remoteWorking,
+    ).toBe(false);
+    expect(
+      registry
+        .get(threads.remoteActiveKeysAtom)
+        .has(threadKey({ environmentId: remoteEnvironmentId, threadId: remoteBBase.id })),
+    ).toBe(true);
+    expect(partitionRows().remoteActiveThreadIds.has(localChildA.id)).toBe(true);
+    expect(partitionRows().partition.finished).toEqual([]);
+
+    // Same when the local subagent under completed remote B is held idle on background work.
+    registry.set(snapshotAtom(remoteEnvironmentId), {
+      ...v2ShellSnapshot,
+      threads: [
+        remoteBBase,
+        {
+          ...remoteBLocalSubagent,
+          pendingBackgroundTasks: [{ taskId: "sub-2", kind: "subagent" }],
+        },
+      ],
+    });
+    expect(
+      registry
+        .get(threads.remoteActiveKeysAtom)
+        .has(threadKey({ environmentId: remoteEnvironmentId, threadId: remoteBBase.id })),
+    ).toBe(true);
+    expect(partitionRows().remoteActiveThreadIds.has(localChildA.id)).toBe(true);
+    expect(partitionRows().partition.finished).toEqual([]);
+
+    // Purely local tree with a running subagent does not enter remoteActiveKeysAtom.
+    registry.set(snapshotAtom(remoteEnvironmentId), {
+      ...v2ShellSnapshot,
+      threads: [],
+    });
+    expect(registry.get(threads.remoteActiveKeysAtom).size).toBe(0);
+
     // Delegation cycle between B and C terminates cleanly.
     registry.set(snapshotAtom(remoteEnvironmentId), {
       ...v2ShellSnapshot,

@@ -638,6 +638,80 @@ describe("createThreadFamilyAtoms", () => {
     } as never);
     expect([...registry.get(waitingKeysAtom(parentRef))]).toEqual([remoteChildKey]);
 
+    // Held remote child (awaited background work or runningSubagentCount) stays in waiting keys
+    // without being marked as reopened/working; unawaited commands fold.
+    registry.set(shellAtom, {
+      ...baseShell,
+      source: {
+        ...baseSource,
+        pendingBackgroundTasks: [{ taskId: "bg-sub", kind: "subagent" }],
+      },
+    } as unknown as EnvironmentThreadShell);
+    expect([...registry.get(waitingKeysAtom(parentRef))]).toEqual([remoteChildKey]);
+    expect(registry.get(reopenedAtom(parentRef)).size).toBe(0);
+
+    registry.set(shellAtom, {
+      ...baseShell,
+      source: {
+        ...baseSource,
+        pendingBackgroundTasks: [],
+        runningSubagentCount: 1,
+      },
+    } as unknown as EnvironmentThreadShell);
+    expect([...registry.get(waitingKeysAtom(parentRef))]).toEqual([remoteChildKey]);
+    expect(registry.get(reopenedAtom(parentRef)).size).toBe(0);
+
+    registry.set(shellAtom, {
+      ...baseShell,
+      source: {
+        ...baseSource,
+        pendingBackgroundTasks: [{ taskId: "dev-server", kind: "command", awaited: false }],
+        runningSubagentCount: 0,
+      },
+    } as unknown as EnvironmentThreadShell);
+    expect(registry.get(waitingKeysAtom(parentRef)).size).toBe(0);
+
+    // Held captain claim without a task (or reclaimed after an earlier released task) is reopened
+    // when the claimed remote thread itself runs on a connected environment.
+    registry.set(shellAtom, {
+      ...baseShell,
+      connectionPhase: "connected" as const,
+      source: {
+        ...baseSource,
+        activeRunId: "run-4",
+        status: "running",
+        activityRunStatus: "running",
+      },
+    } as unknown as EnvironmentThreadShell);
+    registry.set(tasksAtom, {
+      subagents: [claimedTask],
+      thread: {
+        linkedThreads: [
+          {
+            claimId: "new-claim",
+            environmentId: remoteEnv,
+            threadId: remoteThreadId,
+          },
+        ],
+      },
+    } as never);
+    expect([...registry.get(reopenedAtom(parentRef))]).toEqual([
+      NodeId.make("linked-thread:new-claim"),
+    ]);
+
+    // Disconnecting drops the reopened synthetic linked-thread task.
+    registry.set(shellAtom, {
+      ...baseShell,
+      connectionPhase: "offline" as const,
+      source: {
+        ...baseSource,
+        activeRunId: "run-4",
+        status: "running",
+        activityRunStatus: "running",
+      },
+    } as unknown as EnvironmentThreadShell);
+    expect(registry.get(reopenedAtom(parentRef)).size).toBe(0);
+
     registry.dispose();
   });
 });

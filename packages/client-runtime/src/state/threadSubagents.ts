@@ -14,7 +14,7 @@ import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import { resolveLinkedThreadOpen } from "../linkedThread.ts";
 import { sideThreadKindOf } from "../sideThread.ts";
 import { threadKey } from "./entities.ts";
-import { subagentRequest, type PendingSubagentRequest } from "./models.ts";
+import { delegatedChildIsHeld, subagentRequest, type PendingSubagentRequest } from "./models.ts";
 import {
   deriveWorkflowGroups,
   isActiveSubagentStatus,
@@ -360,10 +360,9 @@ function isRemoteSubagentWaiting(
 }
 
 /**
- * Splits flattened parent-first subagent rows into active subtrees and finished/stopped subtrees.
- * A tree stays in `active` while any row is active, parked, waits on the user, waits on another
- * thread, has a rolled-up pending subagent request, has live remote work or wait in a descendant,
- * or satisfies `isRowActive`; idle/done trees move whole into `finished`.
+ * Splits parent-first subagent rows into active and finished subtrees. Keeps a tree in `active`
+ * while any row, workflow member, or descendant is active, held idle, waiting on a request or
+ * thread, remotely active, or matched by `isRowActive`; otherwise moves the tree into `finished`.
  */
 export function partitionThreadSubagentRows(
   rows: ReadonlyArray<ThreadSubagentOverviewRow>,
@@ -372,6 +371,10 @@ export function partitionThreadSubagentRows(
     readonly pendingSubagentRequests?: ReadonlyMap<ThreadId, PendingSubagentRequest> | undefined;
     readonly remoteWaitingThreadKeys?: ReadonlySet<string> | undefined;
     readonly remoteActiveThreadIds?: ReadonlySet<ThreadId> | undefined;
+    readonly workflowMemberDescendants?:
+      | ReadonlyMap<ThreadId, ReadonlyArray<ThreadSubagentOverviewRow>>
+      | undefined;
+    readonly shellsById?: ReadonlyMap<ThreadId, OrchestrationV2ThreadShell> | undefined;
   },
 ): PartitionedThreadSubagentRows {
   const active: ThreadSubagentOverviewRow[] = [];
@@ -390,19 +393,42 @@ export function partitionThreadSubagentRows(
   const pendingSubagentRequests = options?.pendingSubagentRequests;
   const remoteWaitingThreadKeys = options?.remoteWaitingThreadKeys;
   const remoteActiveThreadIds = options?.remoteActiveThreadIds;
+  const workflowMemberDescendants = options?.workflowMemberDescendants;
+  const shellsById = options?.shellsById;
+  const isShellWaiting = (shell: OrchestrationV2ThreadShell): boolean =>
+    subagentRequest(shell) !== null || delegatedChildIsHeld(shell);
+  const isRowLive = (row: ThreadSubagentOverviewRow): boolean => {
+    if (
+      row.active ||
+      row.subtreeActive ||
+      isRowParked(row) ||
+      (row.childShell !== null && isShellWaiting(row.childShell)) ||
+      (row.childThreadId !== null && pendingSubagentRequests?.has(row.childThreadId) === true) ||
+      (row.childThreadId !== null && remoteActiveThreadIds?.has(row.childThreadId) === true) ||
+      isRemoteSubagentWaiting(row, remoteWaitingThreadKeys) ||
+      isRowActive?.(row) === true
+    ) {
+      return true;
+    }
+    if (row.workflowGroup === null) return false;
+    return workflowMembers(row.workflowGroup).some((member) => {
+      if (member.childThreadId === null) return false;
+      const memberThreadId = member.childThreadId as ThreadId;
+      if (
+        pendingSubagentRequests?.has(memberThreadId) === true ||
+        remoteActiveThreadIds?.has(memberThreadId) === true
+      ) {
+        return true;
+      }
+      const memberShell = shellsById?.get(memberThreadId);
+      if (memberShell !== undefined && isShellWaiting(memberShell)) {
+        return true;
+      }
+      return workflowMemberDescendants?.get(memberThreadId)?.some(isRowLive) === true;
+    });
+  };
   for (const tree of trees) {
-    const hasActive = tree.some(
-      (row) =>
-        row.active ||
-        row.subtreeActive ||
-        isRowParked(row) ||
-        (row.childShell !== null && subagentRequest(row.childShell) !== null) ||
-        (row.childThreadId !== null && pendingSubagentRequests?.has(row.childThreadId) === true) ||
-        (row.childThreadId !== null && remoteActiveThreadIds?.has(row.childThreadId) === true) ||
-        isRemoteSubagentWaiting(row, remoteWaitingThreadKeys) ||
-        isRowActive?.(row) === true,
-    );
-    if (hasActive) {
+    if (tree.some(isRowLive)) {
       active.push(...tree);
     } else {
       finishedRootCount += 1;

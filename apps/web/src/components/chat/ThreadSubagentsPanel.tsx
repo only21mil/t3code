@@ -922,10 +922,15 @@ export function ThreadSubagentsPanel({ threadRef }: { readonly threadRef: Scoped
     excludedChildIds: useAtomValue(environmentThreadShells.excludedSubagentIdsAtom(threadRef)),
     resolve: m,
   });
+  const shellsById = overview.rows.some((row) => row.workflowGroup !== null)
+    ? new Map(descendantShells.map((shell) => [shell.id, shell] as const))
+    : undefined;
   const partition = partitionThreadSubagentRows(overview.rows, {
     pendingSubagentRequests,
     remoteWaitingThreadKeys,
     remoteActiveThreadIds,
+    workflowMemberDescendants: overview.workflowMemberDescendants,
+    shellsById,
   });
   const finishedOpen = isFinishedSubagentsExpanded({
     hasActive: partition.active.length > 0,

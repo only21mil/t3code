@@ -1,6 +1,7 @@
 import { msg } from "gt-i18n";
 import { translatableMessage } from "../errors/translatable.ts";
-import type { EnvironmentId, NodeId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { NodeId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import {
   ORCHESTRATION_V2_WS_METHODS,
@@ -24,6 +25,7 @@ import type * as EnvironmentRegistry from "../connection/registry.ts";
 import { EnvironmentRpcUnavailableError, request } from "../rpc/client.ts";
 import { arrayElementsEqual, parseThreadKey, threadKey } from "./entities.ts";
 import {
+  delegatedChildIsHeld,
   delegatedChildIsWaitingOnThread,
   delegatedChildIsWorking,
   subagentRequest,
@@ -96,11 +98,20 @@ function sameSet<T>(previous: ReadonlySet<T>, next: ReadonlySet<T>): boolean {
   return true;
 }
 
-/** Remote tasks that finished but whose thread on a connected environment is at work again. */
+type RemoteSubagentsSource =
+  | (Pick<OrchestrationV2ThreadProjection, "subagents"> & {
+      readonly thread?: {
+        readonly linkedThreads?: OrchestrationV2ThreadProjection["thread"]["linkedThreads"];
+      };
+    })
+  | null;
+
+/**
+ * Remote tasks that finished, or held captain claims without a task, whose thread on a connected
+ * environment is at work again.
+ */
 export function createReopenedRemoteTasksAtom(input: {
-  readonly subagentsSourceAtom: (
-    ref: ScopedThreadRef,
-  ) => Atom.Atom<Pick<OrchestrationV2ThreadProjection, "subagents"> | null>;
+  readonly subagentsSourceAtom: (ref: ScopedThreadRef) => Atom.Atom<RemoteSubagentsSource>;
   readonly quietThreadShellAtom: (
     ref: ScopedThreadRef,
   ) => Atom.Atom<Pick<EnvironmentThreadShell, "connectionPhase" | "source"> | null>;
@@ -113,13 +124,23 @@ export function createReopenedRemoteTasksAtom(input: {
     return Atom.make((get) => {
       const reopened = new Set<NodeId>();
       const seen = new Set<string>();
-      const tasks = get(input.subagentsSourceAtom(ref))?.subagents ?? [];
+      const source = get(input.subagentsSourceAtom(ref));
+      const held = source?.thread?.linkedThreads ?? [];
+      const claimIds = new Set(held.map((claim) => claim.claimId));
+      const taskedClaimIds = new Set<string>();
+      const tasks = source?.subagents ?? [];
       // Follow-ups share a child thread, so only its newest task shows the live work.
       for (let i = tasks.length - 1; i >= 0; i -= 1) {
         const task = tasks[i]!;
         const child = task.remoteChild;
-        if (child === undefined || seen.has(threadKey(child))) continue;
-        seen.add(threadKey(child));
+        if (child === undefined) continue;
+        if (child.claimId !== undefined) {
+          if (!claimIds.has(child.claimId)) continue;
+          taskedClaimIds.add(child.claimId);
+        }
+        const childKey = threadKey(child);
+        if (seen.has(childKey)) continue;
+        seen.add(childKey);
         const shell = get(input.quietThreadShellAtom(child));
         if (
           task.completedAt !== null &&
@@ -127,6 +148,16 @@ export function createReopenedRemoteTasksAtom(input: {
           delegatedChildIsWorking(shell.source)
         ) {
           reopened.add(task.id);
+        }
+      }
+      for (const claim of held) {
+        if (taskedClaimIds.has(claim.claimId)) continue;
+        const childKey = threadKey(claim);
+        if (seen.has(childKey)) continue;
+        seen.add(childKey);
+        const shell = get(input.quietThreadShellAtom(claim));
+        if (shell?.connectionPhase === "connected" && delegatedChildIsWorking(shell.source)) {
+          reopened.add(NodeId.make(`linked-thread:${claim.claimId}`));
         }
       }
       const next = reopened.size === 0 ? empty : reopened;
@@ -147,23 +178,18 @@ function isRemoteChildWaiting(
     subagentRequest(shell.source) !== null ||
     shell.pendingSubagentRequest != null ||
     shell.remoteWorking === true ||
-    delegatedChildIsWaitingOnThread(shell.source)
+    delegatedChildIsWaitingOnThread(shell.source) ||
+    delegatedChildIsHeld(shell.source)
   );
 }
 
 /**
  * Remote subagent thread keys on connected environments waiting on a request, waiting on another
- * thread, or delegating live remote work/wait, kept visible independently of the working count.
+ * thread, held idle on background work, or delegating live remote work/wait, kept visible
+ * independently of the working count.
  */
 export function createRemoteSubagentWaitingKeysAtom(input: {
-  readonly subagentsSourceAtom: (ref: ScopedThreadRef) => Atom.Atom<
-    | (Pick<OrchestrationV2ThreadProjection, "subagents"> & {
-        readonly thread?: {
-          readonly linkedThreads?: OrchestrationV2ThreadProjection["thread"]["linkedThreads"];
-        };
-      })
-    | null
-  >;
+  readonly subagentsSourceAtom: (ref: ScopedThreadRef) => Atom.Atom<RemoteSubagentsSource>;
   readonly connectionPhaseAtom: (
     environmentId: EnvironmentId,
   ) => Atom.Atom<EnvironmentConnectionPhase | undefined>;

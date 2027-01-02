@@ -18,6 +18,7 @@ import { getShellArrayReplacementIndex } from "./shellReducer.ts";
 
 import type { EnvironmentThreadShell, PendingSubagentRequest, ThreadStructure } from "./models.ts";
 import {
+  delegatedChildIsHeld,
   delegatedChildIsWaitingOnThread,
   delegatedChildIsWorking,
   isChildRunLive,
@@ -743,19 +744,31 @@ export function createEnvironmentThreadShellAtoms(input: {
     "environment-remote-work",
     delegatedChildIsWorking,
   );
-  // Parents with a task live on another connected environment only via a thread wait.
-  // Kept apart from remoteWorkAtom so thread waits do not count as working.
+  const isThreadLiveForRemoteActivity = (thread: OrchestrationV2ThreadShell) =>
+    delegatedChildIsWorking(thread) ||
+    delegatedChildIsWaitingOnThread(thread) ||
+    delegatedChildIsHeld(thread);
+
+  const localParentIdOf = (thread: OrchestrationV2ThreadShell): ThreadId | null =>
+    thread.delegatedFrom == null &&
+    thread.lineage.relationshipToParent === "subagent" &&
+    thread.lineage.sideChat !== true
+      ? thread.lineage.parentThreadId
+      : null;
+
+  // Parents with a task live on another connected environment only via a thread wait or held
+  // background work. Kept apart from remoteWorkAtom so thread waits and held shells do not count
+  // as working.
   const remoteThreadWaitAtom = makeRemoteParentKeysAtom(
     "environment-remote-thread-wait",
-    delegatedChildIsWaitingOnThread,
+    (thread) => delegatedChildIsWaitingOnThread(thread) || delegatedChildIsHeld(thread),
   );
-  // Parents with a task working or waiting on a thread on another connected environment,
-  // including ancestors across multi-hop delegation chains and local subagents.
-  // Kept apart from remoteWorkAtom so thread waits and indirect hops do not count as working.
+  // Parents with live remote work, waits, or held shells on another connected environment,
+  // including remote roots above live local subagents and ancestors across chains.
+  // Kept apart from remoteWorkAtom so waits, held shells, and indirect hops do not count as working.
   const remoteActiveKeysAtom = Atom.make((get): ReadonlySet<string> => {
     const working = get(remoteWorkAtom);
     const waiting = get(remoteThreadWaitAtom);
-    if (working.size === 0 && waiting.size === 0) return EMPTY_REMOTE_WORK;
     const next = new Set<string>();
     const queue: string[] = [];
     const enqueue = (key: string) => {
@@ -765,6 +778,40 @@ export function createEnvironmentThreadShellAtoms(input: {
     };
     for (const key of working) enqueue(key);
     for (const key of waiting) enqueue(key);
+    // Also seed from live local non-side-chat subagents whose local ancestor chain reaches a
+    // cross-environment delegation edge, even when that remote root itself is completed/idle.
+    for (const environmentId of enabledEnvironmentIds(get(input.catalogValueAtom))) {
+      if (get(input.connectionPhaseAtom(environmentId)) !== "connected") continue;
+      let index: ReadonlyMap<ThreadId, OrchestrationV2ThreadShell> | undefined;
+      for (const thread of get(environmentThreadsAtom(environmentId))) {
+        const firstParentId = localParentIdOf(thread);
+        if (
+          thread.archivedAt !== null ||
+          firstParentId === null ||
+          !isThreadLiveForRemoteActivity(thread)
+        ) {
+          continue;
+        }
+        index ??= get(environmentThreadIndexAtom(environmentId));
+        const seen = new Set<ThreadId>([thread.id]);
+        let current: OrchestrationV2ThreadShell | undefined = index.get(firstParentId);
+        while (current !== undefined && current.archivedAt === null && !seen.has(current.id)) {
+          seen.add(current.id);
+          const parent = delegatingParent(get, current);
+          if (parent !== undefined) {
+            if (parent.environmentId !== environmentId) {
+              enqueue(threadKey({ environmentId, threadId: current.id }));
+              enqueue(threadKey(parent));
+            }
+            break;
+          }
+          const parentId = localParentIdOf(current);
+          if (parentId === null) break;
+          current = index.get(parentId);
+        }
+      }
+    }
+    if (next.size === 0) return EMPTY_REMOTE_WORK;
     for (let index = 0; index < queue.length; index += 1) {
       const ref = parseThreadKey(queue[index]!);
       if (get(input.connectionPhaseAtom(ref.environmentId)) !== "connected") continue;
@@ -775,18 +822,11 @@ export function createEnvironmentThreadShellAtoms(input: {
         if (parent.environmentId !== ref.environmentId) {
           enqueue(threadKey(parent));
         }
-      } else if (
-        thread.delegatedFrom == null &&
-        thread.lineage.relationshipToParent === "subagent" &&
-        thread.lineage.sideChat !== true &&
-        thread.lineage.parentThreadId !== null
-      ) {
-        enqueue(
-          threadKey({
-            environmentId: ref.environmentId,
-            threadId: thread.lineage.parentThreadId,
-          }),
-        );
+      } else {
+        const parentId = localParentIdOf(thread);
+        if (parentId !== null) {
+          enqueue(threadKey({ environmentId: ref.environmentId, threadId: parentId }));
+        }
       }
     }
     return next;

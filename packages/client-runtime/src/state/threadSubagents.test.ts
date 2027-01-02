@@ -725,6 +725,127 @@ describe("partitionThreadSubagentRows", () => {
     expect(withRemoteActivity.finished.map((entry) => entry.key)).toEqual(["idle-local-child"]);
     expect(withRemoteActivity.finishedRootCount).toBe(1);
   });
+
+  it("keeps a completed local subagent shell held on awaited background work in active", () => {
+    const heldShell = {
+      id: ThreadId.make("held-local"),
+      lineage: { relationshipToParent: "subagent", parentThreadId: ThreadId.make("parent") },
+      status: "completed",
+      activityRunStatus: null,
+      pendingRuntimeRequest: null,
+      pendingBackgroundTasks: [{ taskId: "cmd-1", kind: "command", awaited: true }],
+    } as unknown as OrchestrationV2ThreadShell;
+    const unawaitedShell = {
+      id: ThreadId.make("unawaited-local"),
+      lineage: { relationshipToParent: "subagent", parentThreadId: ThreadId.make("parent") },
+      status: "completed",
+      activityRunStatus: null,
+      pendingRuntimeRequest: null,
+      pendingBackgroundTasks: [{ taskId: "dev", kind: "command", awaited: false }],
+    } as unknown as OrchestrationV2ThreadShell;
+
+    const partition = partitionThreadSubagentRows([
+      row("running-sibling", { status: "running", active: true, subtreeActive: true }),
+      row("held-local", { childShell: heldShell }),
+      row("unawaited-local", { childShell: unawaitedShell }),
+    ]);
+    expect(partition.active.map((entry) => entry.key)).toEqual(["running-sibling", "held-local"]);
+    expect(partition.finished.map((entry) => entry.key)).toEqual(["unawaited-local"]);
+  });
+
+  it("keeps a completed workflow row in active while a member or descendant needs attention or waits", () => {
+    const memberId = ThreadId.make("wf-member");
+    const workflowRow = row("workflow-w", {
+      childThreadId: null,
+      childShell: null,
+      workflowGroup: {
+        workflow: { id: "wf", status: "completed", childThreadId: null },
+        phases: [
+          {
+            index: 0,
+            title: "Phase 1",
+            state: "done",
+            settledCount: 1,
+            members: [{ id: "m1", status: "completed", childThreadId: memberId }],
+          },
+        ],
+        unphasedMembers: [],
+      } as unknown as ThreadSubagentOverviewRow["workflowGroup"],
+    });
+    const sibling = row("running-sibling", {
+      status: "running",
+      active: true,
+      subtreeActive: true,
+    });
+    const idleMemberShell = {
+      id: memberId,
+      lineage: { relationshipToParent: "subagent", parentThreadId: ThreadId.make("parent") },
+      status: "completed",
+      activityRunStatus: null,
+      pendingRuntimeRequest: null,
+      pendingBackgroundTasks: [],
+    } as unknown as OrchestrationV2ThreadShell;
+
+    // Quiet workflow folds into finished.
+    expect(
+      partitionThreadSubagentRows([sibling, workflowRow], {
+        shellsById: new Map([[memberId, idleMemberShell]]),
+      }).finished.map((entry) => entry.key),
+    ).toEqual(["workflow-w"]);
+
+    // Member with a pending user/approval request on its shell keeps the workflow active.
+    const askingMemberShell = {
+      ...idleMemberShell,
+      pendingRuntimeRequest: {
+        requestId: "req-1",
+        kind: "user_input",
+        userOnly: true,
+        createdAt: at("2026-06-20T00:00:02.000Z"),
+      },
+    } as unknown as OrchestrationV2ThreadShell;
+    expect(
+      partitionThreadSubagentRows([sibling, workflowRow], {
+        shellsById: new Map([[memberId, askingMemberShell]]),
+      }).finished,
+    ).toEqual([]);
+
+    // Member held on awaited background work keeps the workflow active.
+    const heldMemberShell = {
+      ...idleMemberShell,
+      pendingBackgroundTasks: [{ taskId: "sub-1", kind: "subagent" }],
+    } as unknown as OrchestrationV2ThreadShell;
+    expect(
+      partitionThreadSubagentRows([sibling, workflowRow], {
+        shellsById: new Map([[memberId, heldMemberShell]]),
+      }).finished,
+    ).toEqual([]);
+
+    // Member in pendingSubagentRequests or remoteActiveThreadIds keeps the workflow active.
+    expect(
+      partitionThreadSubagentRows([sibling, workflowRow], {
+        pendingSubagentRequests: new Map([[memberId, "approval"]]),
+      }).finished,
+    ).toEqual([]);
+    expect(
+      partitionThreadSubagentRows([sibling, workflowRow], {
+        remoteActiveThreadIds: new Set([memberId]),
+      }).finished,
+    ).toEqual([]);
+
+    // Member descendant with a pending request or live remote activity keeps the workflow active.
+    const descendantId = ThreadId.make("wf-member-child");
+    const descendantRow = row("wf-member-child", {
+      depth: 1,
+      parentThreadId: memberId,
+      childThreadId: descendantId,
+    });
+    expect(
+      partitionThreadSubagentRows([sibling, workflowRow], {
+        remoteActiveThreadIds: new Set([descendantId]),
+        workflowMemberDescendants: new Map([[memberId, [descendantRow]]]),
+      }).finished,
+    ).toEqual([]);
+  });
 });
 
 describe("isFinishedSubagentsExpanded", () => {

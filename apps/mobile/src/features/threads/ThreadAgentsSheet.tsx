@@ -484,6 +484,8 @@ export function ThreadAgentsSheet(props: ThreadAgentsSheetProps) {
     pendingSubagentRequests,
     remoteWaitingThreadKeys,
     remoteActiveThreadIds,
+    workflowMemberDescendants: overview.workflowMemberDescendants,
+    shellsById,
     isRowActive:
       requestThreadKeys === null
         ? undefined

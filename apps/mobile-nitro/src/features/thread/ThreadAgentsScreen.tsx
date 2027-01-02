@@ -606,6 +606,8 @@ export function ThreadAgentsScreen(props?: { readonly inspector?: ThreadAgentsIn
       pendingSubagentRequests,
       remoteWaitingThreadKeys,
       remoteActiveThreadIds,
+      workflowMemberDescendants: overview.workflowMemberDescendants,
+      shellsById,
       isRowActive:
         requestThreadKeys === null
           ? undefined
@@ -614,10 +616,12 @@ export function ThreadAgentsScreen(props?: { readonly inspector?: ThreadAgentsIn
   }, [
     isCaptain,
     overview.rows,
+    overview.workflowMemberDescendants,
     pendingSubagentRequests,
     remoteWaitingThreadKeys,
     remoteActiveThreadIds,
     requestThreads,
+    shellsById,
     threadRef.environmentId,
   ]);
   const finishedOpen = isFinishedSubagentsExpanded({
