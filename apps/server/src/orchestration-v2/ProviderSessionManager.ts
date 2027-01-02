@@ -2039,10 +2039,14 @@ export const layerWithOptions = (
         Effect.forEach(
           released,
           (providerThread) =>
-            writeReleasedRosterEvents(providerThread).pipe(
-              Effect.andThen(writeReleasedToolCallEvents(providerThread, releasedAt)),
-              Effect.andThen(writeReleasedSubagentEvents(providerThread, releasedAt)),
-              Effect.andThen(writeReleasedWorkNote(providerThread)),
+            // Commit the cancellation note and continuation before publishing roster or
+            // subagent endings, so clearing the last awaited work cannot settle a child early.
+            eventSink.withProviderBatch(
+              writeReleasedToolCallEvents(providerThread, releasedAt).pipe(
+                Effect.andThen(writeReleasedSubagentEvents(providerThread, releasedAt)),
+                Effect.andThen(writeReleasedWorkNote(providerThread)),
+                Effect.andThen(writeReleasedRosterEvents(providerThread)),
+              ),
             ),
           { discard: true },
         );

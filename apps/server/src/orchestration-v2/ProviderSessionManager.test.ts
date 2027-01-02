@@ -4400,6 +4400,7 @@ it.effect(
       const state = yield* Ref.make(emptyState);
       yield* Effect.gen(function* () {
         const eventSink = yield* EventSink.EventSinkV2;
+        const effectOutbox = yield* EffectOutbox.EffectOutboxV2;
         const idAllocator = yield* IdAllocator.IdAllocatorV2;
         const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
         const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
@@ -4531,6 +4532,22 @@ it.effect(
         const workCancelled = yield* eventSink
           .stream({ threadId, eventType: "run.background-work-cancelled" })
           .pipe(Stream.runHead, Effect.forkScoped);
+        const continuationAtRosterClear = yield* eventSink
+          .stream({ threadId, eventType: "provider-thread.updated" })
+          .pipe(
+            Stream.filter(
+              (stored) =>
+                stored.event.type === "provider-thread.updated" &&
+                (stored.event.payload.pendingBackgroundTasks?.length ?? 0) === 0,
+            ),
+            Stream.mapEffect((stored) =>
+              effectOutbox
+                .get(`effect:restart-continuation:${laterRunId}`)
+                .pipe(Effect.map((continuation) => ({ stored, continuation }))),
+            ),
+            Stream.runHead,
+            Effect.forkScoped,
+          );
 
         yield* manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
         const adapterQueue = (yield* Ref.get(state)).eventQueues.get(String(providerSessionId));
@@ -4539,7 +4556,18 @@ it.effect(
         yield* Queue.end(adapterQueue!);
 
         const event = yield* Fiber.join(workCancelled);
-        assert.isTrue(Option.isSome(event));
+        if (Option.isNone(event)) assert.fail("expected run.background-work-cancelled event");
+        const rosterClear = yield* Fiber.join(continuationAtRosterClear);
+        if (Option.isNone(rosterClear)) assert.fail("expected empty provider-thread.updated event");
+        assert.isTrue(
+          Option.isSome(rosterClear.value.continuation),
+          "expected restart continuation effect to exist before empty roster is published",
+        );
+        assert.isBelow(
+          event.value.sequence,
+          rosterClear.value.stored.sequence,
+          "expected run.background-work-cancelled to precede empty roster update",
+        );
         const projection = yield* projectionStore.getThreadProjection(threadId);
         assert.deepEqual(projection.runs[1]?.restartCancelledBackgroundWork, [
           { kind: "shell", label: "node verify.mjs", id: itemId, awaited: true, runId },
