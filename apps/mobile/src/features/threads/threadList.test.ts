@@ -1470,6 +1470,225 @@ describe("pending mobile thread moves", () => {
     });
     expect(layout(keyedSaved, null)).toEqual(["B", "A"]);
   });
+
+  it("keeps non-origin first-row drags direct when the origin is lower or off-shelf", () => {
+    const group = { id: "g", name: "Group" };
+    const modelSelection = makeRawThreadShell({}).modelSelection;
+    const offlineEnv = EnvironmentId.make("env-offline");
+    const firstAt = "2026-06-01T13:00:00.000Z";
+    const secondAt = "2026-06-01T14:00:00.000Z";
+    const apply = (
+      rows: readonly EnvironmentThreadShell[],
+      assignments: readonly { readonly id: string; readonly orderKey: string }[],
+      at: string,
+    ) =>
+      rows.map((row) => {
+        const moved = assignments.find((a) => a.id === `${row.environmentId}:${row.id}`);
+        return moved ? { ...row, activeOrderKey: moved.orderKey, activeOrderAt: at } : row;
+      });
+    vi.useFakeTimers();
+    try {
+      // Moving B above keyless origin A and dragging B back after A keeps keyless C after B.
+      vi.setSystemTime(Date.parse(firstAt));
+      const writableRows = [
+        makeThread({
+          id: ThreadId.make("A"),
+          title: "A",
+          group,
+          modelSelection,
+          createdAt: "2026-06-01T09:00:00.000Z",
+        }),
+        makeThread({
+          id: ThreadId.make("B"),
+          title: "B",
+          group,
+          modelSelection,
+          createdAt: "2026-06-01T10:00:00.000Z",
+        }),
+        makeThread({
+          id: ThreadId.make("C"),
+          title: "C",
+          group,
+          modelSelection,
+          createdAt: "2026-06-01T11:00:00.000Z",
+        }),
+      ];
+      const writableInit = getThreadListOrderedSection({
+        threads: writableRows,
+        section: "active",
+        now: firstAt,
+      });
+      const moveBUp = createThreadMovePlanner({
+        ordered: writableInit,
+        allThreads: writableRows,
+        section: "active",
+        reorderableEnvironmentIds: new Set([environmentId]),
+      })(`${environmentId}:B`, "up")!;
+      expect(moveBUp.map((a) => a.id)).toEqual([`${environmentId}:B`]);
+      const bacRows = apply(writableRows, moveBUp, firstAt);
+      const bacOrdered = getThreadListOrderedSection({
+        threads: bacRows,
+        section: "active",
+        now: secondAt,
+      });
+      expect(bacOrdered.map((row) => row.id)).toEqual(["B", "A", "C"]);
+
+      vi.setSystemTime(Date.parse(secondAt));
+      const backAfterA = {
+        section: "active",
+        targetId: `${environmentId}:A`,
+        placement: "after",
+      } as const;
+      const moveBBack = createThreadMovePlanner({
+        ordered: bacOrdered,
+        allThreads: bacRows,
+        section: "active",
+        reorderableEnvironmentIds: new Set([environmentId]),
+      })(`${environmentId}:B`, backAfterA)!;
+      expect(moveBBack.map((a) => a.id)).toEqual([`${environmentId}:B`]);
+      const pendingBack = createPendingThreadOrder({
+        section: "active",
+        ordered: bacOrdered,
+        movedId: `${environmentId}:B`,
+        direction: backAfterA,
+        assignments: moveBBack,
+      });
+      expect(layout(bacRows, pendingBack)).toEqual(["A", "B", "C"]);
+      expect(layout(apply(bacRows, moveBBack, secondAt), null)).toEqual(["A", "B", "C"]);
+
+      // An offline keyless origin does not block dragging keyed B back after A or after C.
+      const offlineRows = writableRows.map((row) =>
+        row.id === "A" ? { ...row, environmentId: offlineEnv } : row,
+      );
+      const offlineBac = apply(offlineRows, moveBUp, firstAt);
+      const offlineOrdered = getThreadListOrderedSection({
+        threads: offlineBac,
+        section: "active",
+        now: secondAt,
+      });
+      const offlinePlanner = createThreadMovePlanner({
+        ordered: offlineOrdered,
+        allThreads: offlineBac,
+        section: "active",
+        reorderableEnvironmentIds: new Set([environmentId]),
+      });
+      const offlineBack = offlinePlanner(`${environmentId}:B`, {
+        section: "active",
+        targetId: `${offlineEnv}:A`,
+        placement: "after",
+      })!;
+      expect(offlineBack.map((a) => a.id)).toEqual([`${environmentId}:B`]);
+      expect(layout(apply(offlineBac, offlineBack, secondAt), null)).toEqual(["A", "B", "C"]);
+
+      const offlineAfterC = offlinePlanner(`${environmentId}:B`, {
+        section: "active",
+        targetId: `${environmentId}:C`,
+        placement: "after",
+      })!;
+      expect(offlineAfterC.map((a) => a.id)).toEqual([`${environmentId}:B`]);
+      expect(layout(apply(offlineBac, offlineAfterC, secondAt), null)).toEqual(["A", "C", "B"]);
+
+      // A settled origin still anchors the group, so dragging B past C and D must not anchor C.
+      const settledOriginRows = [
+        makeThread({
+          id: ThreadId.make("M0"),
+          title: "M0",
+          group,
+          modelSelection,
+          createdAt: "2026-06-01T08:00:00.000Z",
+          settledOverride: "settled",
+          settledAt: "2026-06-01T12:30:00.000Z",
+        }),
+        makeThread({
+          id: ThreadId.make("B"),
+          title: "B",
+          group,
+          modelSelection,
+          createdAt: "2026-06-01T10:00:00.000Z",
+        }),
+        makeThread({
+          id: ThreadId.make("C"),
+          title: "C",
+          group,
+          modelSelection,
+          createdAt: "2026-06-01T11:00:00.000Z",
+        }),
+        makeThread({
+          id: ThreadId.make("D"),
+          title: "D",
+          group,
+          modelSelection,
+          createdAt: "2026-06-01T11:30:00.000Z",
+        }),
+        makeThread({
+          id: ThreadId.make("U"),
+          title: "U",
+          modelSelection,
+          createdAt: "2026-06-01T12:00:00.000Z",
+        }),
+      ];
+      const settledOrdered = getThreadListOrderedSection({
+        threads: settledOriginRows,
+        section: "active",
+        now: secondAt,
+      });
+      expect(settledOrdered.map((row) => row.id)).toEqual(["B", "C", "D", "U"]);
+      const afterD = {
+        section: "active",
+        targetId: `${environmentId}:D`,
+        placement: "after",
+      } as const;
+      const movePastD = createThreadMovePlanner({
+        ordered: settledOrdered,
+        allThreads: settledOriginRows,
+        section: "active",
+        reorderableEnvironmentIds: new Set([environmentId]),
+      })(`${environmentId}:B`, afterD)!;
+      expect(movePastD.map((a) => a.id)).toEqual([`${environmentId}:B`]);
+      const pendingPastD = createPendingThreadOrder({
+        section: "active",
+        ordered: settledOrdered,
+        movedId: `${environmentId}:B`,
+        direction: afterD,
+        assignments: movePastD,
+      });
+      expect(layout(settledOriginRows, pendingPastD)).toEqual(["C", "D", "B", "U"]);
+      expect(layout(apply(settledOriginRows, movePastD, secondAt), null)).toEqual([
+        "C",
+        "D",
+        "B",
+        "U",
+      ]);
+
+      // An archived earlier member does not anchor the group, so B still acts as the origin.
+      const archivedRows = settledOriginRows.map((row) =>
+        row.id === "M0" ? { ...row, archivedAt: "2026-06-01T12:30:00.000Z" } : row,
+      );
+      const archivedOrdered = getThreadListOrderedSection({
+        threads: archivedRows,
+        section: "active",
+        now: secondAt,
+      });
+      const moveArchivedOrigin = createThreadMovePlanner({
+        ordered: archivedOrdered,
+        allThreads: archivedRows,
+        section: "active",
+        reorderableEnvironmentIds: new Set([environmentId]),
+      })(`${environmentId}:B`, afterD)!;
+      expect(moveArchivedOrigin.map((a) => a.id)).toEqual([
+        `${environmentId}:C`,
+        `${environmentId}:B`,
+      ]);
+      expect(layout(apply(archivedRows, moveArchivedOrigin, secondAt), null)).toEqual([
+        "C",
+        "D",
+        "B",
+        "U",
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe("thread drag destinations", () => {

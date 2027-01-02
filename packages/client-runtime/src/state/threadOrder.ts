@@ -13,6 +13,7 @@ import {
   planPinnedReorder,
   sortActiveThreadsByOrderKey,
   sortPinnedThreadsByOrderKey,
+  toSortableTimestamp,
 } from "./threadSort.ts";
 
 export type ThreadMoveDestination =
@@ -65,6 +66,7 @@ export type OrderRow = Pick<
 > &
   // A group member's move is dated, so it does not drag members created before it.
   Partial<Pick<EnvironmentThreadShell, "activeOrderAt">> &
+  Partial<Pick<EnvironmentThreadShell, "archivedAt">> &
   Partial<Pick<EnvironmentThreadShell, "group">>;
 
 /**
@@ -131,6 +133,37 @@ function isGroupedRow(row: OrderRow): boolean {
   return row.group != null;
 }
 
+function isGroupOrigin(
+  row: OrderRow,
+  ordered: readonly OrderRow[],
+  allRows: readonly OrderRow[],
+): boolean {
+  const groupId = row.group?.id;
+  if (groupId === undefined) return false;
+  // Match `groupMemberKeys`: earliest unarchived member, with listed rows overriding context.
+  const rows = new Map<string, OrderRow>();
+  if (allRows !== ordered) {
+    for (const candidate of allRows) {
+      if (candidate.group?.id === groupId && candidate.archivedAt == null) {
+        rows.set(rowId(candidate), candidate);
+      }
+    }
+  }
+  for (const candidate of ordered) {
+    if (candidate.group?.id === groupId) rows.set(rowId(candidate), candidate);
+    else rows.delete(rowId(candidate));
+  }
+  const rowCreatedAtMs = toSortableTimestamp(row.createdAt) ?? 0;
+  for (const candidate of rows.values()) {
+    const order =
+      (toSortableTimestamp(candidate.createdAt) ?? 0) - rowCreatedAtMs ||
+      candidate.id.localeCompare(row.id) ||
+      (candidate.environmentId ?? "").localeCompare(row.environmentId ?? "");
+    if (order < 0) return false;
+  }
+  return true;
+}
+
 /**
  * Active lists every grouped thread before every ungrouped thread. Keep a
  * move inside the row's own tier so it never crosses that line or plans keys
@@ -142,6 +175,7 @@ function resolveActiveTierMove(
   movedRow: OrderRow,
   movedId: string,
   direction: ThreadMoveDestination,
+  allRows: readonly OrderRow[] = ordered,
 ): {
   readonly step: { readonly movedId: string; readonly destination: ThreadMoveDestination };
   readonly tierNextIds: string[];
@@ -197,7 +231,8 @@ function resolveActiveTierMove(
     before?.group?.id === movedRow.group?.id &&
     tierRows[tierIndex - 1]?.group?.id !== movedRow.group?.id &&
     movedAfterIndex > tierIndex &&
-    storedKey(nextMember, "active") === null;
+    storedKey(nextMember, "active") === null &&
+    isGroupOrigin(movedRow, ordered, allRows);
   const step =
     movesOriginPastKeyless && movedAfterIndex === tierIndex + 1
       ? { movedId: rowId(nextMember), destination: "up" as const }
@@ -256,7 +291,7 @@ export function createThreadMovePlanner(input: {
     if (!movedRow || !writableIds.has(movedId)) return null;
     const resolved =
       input.section === "active"
-        ? resolveActiveTierMove(input.ordered, orderedIds, movedRow, movedId, direction)
+        ? resolveActiveTierMove(input.ordered, orderedIds, movedRow, movedId, direction, allRows)
         : (() => {
             const step = resolveStep(input.ordered, movedId, direction);
             if (step === null) return null;
