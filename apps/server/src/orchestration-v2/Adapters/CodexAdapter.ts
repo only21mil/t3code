@@ -8045,59 +8045,51 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 message === undefined ||
                 firstQuestion === message ||
                 firstQuestion?.endsWith(`\n\n${message}`) === true;
-              const messageSuffix = message === undefined ? undefined : `\n\n${message}`;
               const schemaProperties =
                 payload.mode !== "url" &&
                 isRecord(payload.requestedSchema) &&
                 isRecord(payload.requestedSchema.properties)
                   ? payload.requestedSchema.properties
                   : undefined;
-              const hasSchemaText = (id: string, key: "title" | "description") => {
+              const schemaText = (id: string, key: "title" | "description") => {
                 const property =
                   schemaProperties !== undefined && Object.hasOwn(schemaProperties, id)
                     ? schemaProperties[id]
                     : undefined;
-                return (
-                  isRecord(property) &&
-                  typeof property[key] === "string" &&
-                  trimText(property[key]) !== undefined
-                );
-              };
-              // parseElicitationForm appends the form message to the first field without a description.
-              const firstWithoutDescriptionIndex =
-                schemaProperties === undefined
-                  ? -1
-                  : form.questions.findIndex(
-                      (question) => !hasSchemaText(question.id, "description"),
-                    );
-              const fallbackQuestion =
-                firstWithoutDescriptionIndex > 0
-                  ? form.questions[firstWithoutDescriptionIndex]
+                return isRecord(property) && typeof property[key] === "string"
+                  ? trimText(property[key])
                   : undefined;
-              const untitledFallbackShowsMessage =
-                fallbackQuestion !== undefined &&
-                message !== undefined &&
-                !hasSchemaText(fallbackQuestion.id, "title") &&
-                fallbackQuestion.question.trim() === message;
+              };
               const answers = yield* awaitUserInputAnswers({
                 ...artifacts,
                 turnItem: {
                   ...artifacts.turnItem,
                   // A field's own description replaces the form's message, which says what is asked.
-                  questions: form.questions.map((question, index) => ({
-                    ...question,
-                    question: nonEmptyText(
-                      index === 0 && !messageShownOnFirst && !untitledFallbackShowsMessage
-                        ? `${message}\n\n${question.question}`
-                        : index > 0 &&
-                            index === firstWithoutDescriptionIndex &&
-                            messageSuffix !== undefined &&
-                            question.question.endsWith(messageSuffix)
-                          ? question.question.slice(0, -messageSuffix.length)
-                          : question.question,
-                      question.header,
-                    ),
-                  })),
+                  questions: form.questions.map((question, index) => {
+                    if (index === 0 || schemaProperties === undefined) {
+                      return {
+                        ...question,
+                        question: nonEmptyText(
+                          index === 0 && !messageShownOnFirst
+                            ? `${message}\n\n${question.question}`
+                            : question.question,
+                          question.header,
+                        ),
+                      };
+                    }
+                    // Keep the form message on the first question only; later fields without a
+                    // description use their title or field name instead of parseElicitationForm's
+                    // message copy or suffix.
+                    const description = schemaText(question.id, "description");
+                    const title = schemaText(question.id, "title");
+                    return {
+                      ...question,
+                      question: nonEmptyText(
+                        description !== undefined ? question.question : (title ?? question.id),
+                        question.header,
+                      ),
+                    };
+                  }),
                 },
               });
               if (typeof answers === "string") return { action: answers };

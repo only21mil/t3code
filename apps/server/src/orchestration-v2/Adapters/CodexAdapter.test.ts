@@ -1479,7 +1479,88 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
               required: ["scope"],
             },
             answers: { scope: "prod" },
-            expectedQuestions: ["First description", "Audit summary"],
+            expectedQuestions: ["Audit summary\n\nFirst description", "notes"],
+          },
+          {
+            message: "Enter the replacement revision for production",
+            requestedSchema: {
+              type: "object",
+              properties: {
+                revision: {
+                  type: "string",
+                  title: "Revision",
+                  description: "Commit or tag",
+                },
+                notes: { type: "string" },
+              },
+              required: ["revision"],
+            },
+            answers: { revision: "abc123" },
+            expectedQuestions: [
+              "Enter the replacement revision for production\n\nCommit or tag",
+              "notes",
+            ],
+          },
+          {
+            message: "Enter the replacement revision for production",
+            requestedSchema: {
+              type: "object",
+              properties: {
+                revision: {
+                  type: "string",
+                  title: "Revision",
+                  description: "Commit or tag",
+                },
+                scope: { type: "string", title: "Scope" },
+                notes: { type: "string" },
+              },
+              required: ["revision"],
+            },
+            answers: { revision: "abc123" },
+            expectedQuestions: [
+              "Enter the replacement revision for production\n\nCommit or tag",
+              "Scope",
+              "notes",
+            ],
+          },
+          {
+            message: "\n\nAudit summary",
+            requestedSchema: {
+              type: "object",
+              properties: {
+                scope: { type: "string", title: "Scope", description: "First description" },
+                notes: { type: "string" },
+              },
+              required: ["scope"],
+            },
+            answers: { scope: "prod" },
+            expectedQuestions: ["Audit summary\n\nFirst description", "notes"],
+          },
+          {
+            message: "\n\nAudit summary",
+            requestedSchema: {
+              type: "object",
+              properties: {
+                scope: { type: "string", title: "Scope", description: "Audit summary" },
+                notes: { type: "string" },
+              },
+              required: ["scope"],
+            },
+            answers: { scope: "prod" },
+            expectedQuestions: ["Audit summary", "notes"],
+          },
+          {
+            message: "Audit summary",
+            requestedSchema: {
+              type: "object",
+              properties: {
+                summary: { type: "string" },
+                notes: { type: "string" },
+              },
+              required: ["summary"],
+            },
+            answers: { summary: "ok" },
+            expectedQuestions: ["Audit summary", "notes"],
           },
           {
             message: "  Audit summary  ",
