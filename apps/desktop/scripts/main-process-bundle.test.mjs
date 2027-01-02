@@ -1,5 +1,7 @@
 import * as NodeChildProcess from "node:child_process";
+import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
+import * as NodeNet from "node:net";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeVM from "node:vm";
@@ -177,3 +179,137 @@ it("loads the emitted packaged boot entry and backend cache preload", async () =
     await NodeFSP.rm(directory, { recursive: true, force: true });
   }
 });
+
+it.runIf(NodeFS.existsSync("/proc/self/task"))(
+  "exits and reports when the Wayland display socket accepts without replying or stalls",
+  async () => {
+    const directory = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "t3-wayland-worker-"));
+    const servers = [];
+    const children = [];
+    try {
+      const entry = "src/app/DesktopWaylandOutputWorker.ts";
+      assert.ok(Array.isArray(desktopConfig.pack));
+      const packConfig = desktopConfig.pack.find(
+        (config) => Array.isArray(config.entry) && config.entry.includes(entry),
+      );
+      assert.ok(packConfig);
+      await build({
+        ...packConfig,
+        entry: [NodeURL.fileURLToPath(new URL(`../${entry}`, import.meta.url))],
+        outDir: directory,
+        config: false,
+        cwd: directory,
+        tsconfig: false,
+        sourcemap: false,
+        onSuccess: undefined,
+        logLevel: "silent",
+      });
+
+      const workerFile = NodePath.join(directory, "DesktopWaylandOutputWorker.cjs");
+      const listDone = Buffer.from(Uint32Array.from([3, 12 << 16]).buffer);
+      const outputGlobal = Buffer.concat([
+        Buffer.from(Uint32Array.from([10]).buffer),
+        Buffer.from("wl_output\0"),
+      ]);
+      const cases = [
+        {
+          name: "silent",
+          reply: null,
+          expectedSignal: "SIGKILL",
+          expectedStderr:
+            "T3 Code cannot start on Wayland: the display connection failed. Start with --ozone-platform=x11 if an X server is available.",
+        },
+        {
+          name: "partial",
+          reply: Buffer.from("wl_shm"),
+          expectedSignal: "SIGKILL",
+          expectedStderr:
+            "T3 Code cannot start on Wayland: the display connection failed. Start with --ozone-platform=x11 if an X server is available.",
+        },
+        {
+          name: "no-output",
+          reply: listDone,
+          expectedSignal: "SIGKILL",
+          expectedStderr:
+            "T3 Code cannot start on Wayland: no display is connected. Connect one, or start with --ozone-platform=x11 if an X server is available.",
+        },
+        {
+          name: "output",
+          reply: outputGlobal,
+          expectedSignal: null,
+          expectedStderr: "",
+        },
+      ];
+
+      await Promise.all(
+        cases.map(async ({ name, reply, expectedSignal, expectedStderr }) => {
+          const socketName = `wayland-${name}`;
+          const server = NodeNet.createServer((connection) => {
+            if (reply !== null) {
+              connection.once("data", () => {
+                connection.write(reply);
+              });
+            }
+          });
+          servers.push(server);
+          await new Promise((resolve, reject) => {
+            server.once("error", reject);
+            server.listen(NodePath.join(directory, socketName), resolve);
+          });
+
+          const child = NodeChildProcess.spawn(
+            process.execPath,
+            [
+              "-e",
+              `const { Worker } = require("node:worker_threads");
+               const worker = new Worker(${JSON.stringify(workerFile)}, {
+                 workerData: { args: [], canRestart: false },
+               });
+               worker.on("exit", (code) => {
+                 process.exit(code);
+               });
+               worker.on("error", (error) => {
+                 console.error(error);
+                 process.exit(2);
+               });`,
+            ],
+            {
+              env: {
+                ...process.env,
+                XDG_RUNTIME_DIR: directory,
+                WAYLAND_DISPLAY: socketName,
+              },
+              stdio: ["ignore", "ignore", "pipe"],
+            },
+          );
+          children.push(child);
+
+          let stderr = "";
+          child.stderr.on("data", (chunk) => {
+            stderr += String(chunk);
+          });
+          const outcome = await new Promise((resolve) => {
+            child.once("close", (code, signal) => {
+              resolve({ code, signal });
+            });
+          });
+
+          assert.equal(outcome.signal, expectedSignal, `${name} stderr: ${stderr}`);
+          if (expectedSignal === null) {
+            assert.equal(outcome.code, 0, `${name} stderr: ${stderr}`);
+            assert.equal(stderr, expectedStderr);
+          } else {
+            assert.include(stderr, expectedStderr);
+          }
+        }),
+      );
+    } finally {
+      for (const child of children) child.kill("SIGKILL");
+      for (const server of servers) {
+        server.closeAllConnections?.();
+        server.close();
+      }
+      await NodeFSP.rm(directory, { recursive: true, force: true });
+    }
+  },
+);
