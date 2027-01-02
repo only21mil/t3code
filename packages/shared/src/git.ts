@@ -186,9 +186,9 @@ export function canonicalScpRepositoryPath(host: string, path: string): string {
 /** Git's `<helper>::<address>` remote form, which names a transport helper rather than a host. */
 const GIT_REMOTE_HELPER = /^\s*([a-z][a-z0-9+.-]*)::([\s\S]*)$/i;
 
-// Git decodes %2F before opening an ssh:// or git:// path. SCP-style paths keep it literal.
+// Git decodes %2F before opening an ssh://, git+ssh://, ssh+git://, or git:// path. SCP-style paths keep it literal.
 export function decodeGitRemotePathSeparators(remote: string): string {
-  const prefix = /^(?:ssh|git):\/\/[^/]+/i.exec(remote)?.[0];
+  const prefix = /^(?:ssh|git\+ssh|ssh\+git|git):\/\/[^/]+/i.exec(remote)?.[0];
   return prefix ? prefix + remote.slice(prefix.length).replace(/(?:%2f|\/)+/gi, "/") : remote;
 }
 

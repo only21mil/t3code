@@ -128,6 +128,12 @@ describe("cloneUrlForProtocol", () => {
       expect(cloneUrlForProtocol(sshUrl, "ssh")).toBe(sshUrl);
       expect(cloneUrlForProtocol(sshUrl, "https")).toBe("https://github.com/owner/repo.git");
       expect(
+        cloneUrlForProtocol(
+          `${scheme}://git@ssh.dev.azure.com/v3%2FFabrikam%2FProject1%2Ffab_repo`,
+          "https",
+        ),
+      ).toBe("https://dev.azure.com/Fabrikam/Project1/_git/fab_repo");
+      expect(
         cloneUrlProtocol(`${scheme.toUpperCase()}://git@github.com/owner/repo.git`),
       ).toBeNull();
     }
@@ -168,6 +174,10 @@ describe("cloneUrlForProtocol", () => {
     "git@git.sr.ht:../other/repo.git",
     "ssh://git@host.example/~git/repo.git",
     "ssh://git@host.example/%7Egit/repo.git",
+    "git+ssh://git@host.example/~%2Frepo",
+    "ssh+git://git@host.example/~%2Frepo",
+    "git+ssh://git@host.example/%7E%2Frepo",
+    "ssh+git://git@host.example/%7E%2Frepo",
   ])("does not rewrite the home-relative path of %s to HTTPS", (url) => {
     expect(cloneUrlForProtocol(url, "https")).toBeNull();
   });
