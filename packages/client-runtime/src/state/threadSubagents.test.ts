@@ -7,6 +7,7 @@ import type {
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
 
+import { threadKey } from "./entities.ts";
 import {
   deriveThreadSubagentsOverview,
   hasAnyThreadSubagents,
@@ -637,6 +638,68 @@ describe("partitionThreadSubagentRows", () => {
       "completed-parked-flag-root",
     ]);
     expect(partition.finishedRootCount).toBe(2);
+  });
+
+  it("keeps a completed remote delegation visible next to a running sibling when its environment and thread have a pending request", () => {
+    const remoteEnv = EnvironmentId.make("remote-a");
+    const otherEnv = EnvironmentId.make("remote-b");
+    const remoteThreadId = ThreadId.make("remote-child");
+    const remoteTask = subagent({
+      id: "remote-task",
+      childThreadId: null,
+      remoteChild: {
+        environmentId: remoteEnv,
+        threadId: remoteThreadId,
+        label: "Remote A",
+        title: "Remote worker",
+      },
+      status: "completed",
+      completedAt: at("2026-06-20T00:00:01.000Z"),
+    });
+    const runningSibling = row("running-sibling", {
+      status: "running",
+      active: true,
+      subtreeActive: true,
+    });
+    const completedRemoteRow = row(`remote:${remoteEnv}:${remoteThreadId}`, {
+      childThreadId: null,
+      subagent: remoteTask,
+      rawSubagent: remoteTask,
+      childShell: null,
+      status: "completed",
+      active: false,
+      subtreeActive: false,
+    });
+
+    const withMatchingRequest = partitionThreadSubagentRows([runningSibling, completedRemoteRow], {
+      remoteRequestThreadKeys: new Set([
+        threadKey({ environmentId: remoteEnv, threadId: remoteThreadId }),
+      ]),
+    });
+    expect(withMatchingRequest.active.map((entry) => entry.key)).toEqual([
+      "running-sibling",
+      completedRemoteRow.key,
+    ]);
+    expect(withMatchingRequest.active[1]?.status).toBe("completed");
+    expect(withMatchingRequest.active[1]?.active).toBe(false);
+    expect(withMatchingRequest.finished).toEqual([]);
+    expect(withMatchingRequest.finishedRootCount).toBe(0);
+
+    const withOtherEnvRequest = partitionThreadSubagentRows([runningSibling, completedRemoteRow], {
+      remoteRequestThreadKeys: new Set([
+        threadKey({ environmentId: otherEnv, threadId: remoteThreadId }),
+      ]),
+    });
+    expect(withOtherEnvRequest.active.map((entry) => entry.key)).toEqual(["running-sibling"]);
+    expect(withOtherEnvRequest.finished.map((entry) => entry.key)).toEqual([
+      completedRemoteRow.key,
+    ]);
+    expect(withOtherEnvRequest.finishedRootCount).toBe(1);
+
+    const withoutRequest = partitionThreadSubagentRows([runningSibling, completedRemoteRow]);
+    expect(withoutRequest.active.map((entry) => entry.key)).toEqual(["running-sibling"]);
+    expect(withoutRequest.finished.map((entry) => entry.key)).toEqual([completedRemoteRow.key]);
+    expect(withoutRequest.finishedRootCount).toBe(1);
   });
 });
 

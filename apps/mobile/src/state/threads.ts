@@ -9,6 +9,7 @@ import {
   createEnvironmentThreadDetailAtoms,
   createEnvironmentThreadShellAtoms,
   createEnvironmentThreadStateAtoms,
+  createRemoteSubagentRequestKeysAtom,
   createReopenedRemoteTasksAtom,
   createThreadActiveAgentCountAtom,
   startIdleThreadPageSaver,
@@ -186,6 +187,10 @@ export const threadActiveAgentCountAtom = createThreadActiveAgentCountAtom({
   excludedSubagentIdsAtom: environmentThreadShells.excludedSubagentIdsAtom,
 });
 export const reopenedRemoteTasksAtom = createReopenedRemoteTasksAtom({
+  subagentsSourceAtom: environmentThreadDetails.subagentsSourceAtom,
+  quietThreadShellAtom: environmentThreadShells.quietThreadShellAtom,
+});
+export const remoteSubagentRequestKeysAtom = createRemoteSubagentRequestKeysAtom({
   subagentsSourceAtom: environmentThreadDetails.subagentsSourceAtom,
   quietThreadShellAtom: environmentThreadShells.quietThreadShellAtom,
 });

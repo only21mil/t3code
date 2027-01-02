@@ -55,6 +55,7 @@ import {
   environmentProjects,
   environmentThreadDetails,
   environmentThreadShells,
+  remoteSubagentRequestKeysAtom,
   reopenedRemoteTasksAtom,
   threadFamilies,
 } from "../../state/threads.ts";
@@ -537,6 +538,7 @@ export function ThreadAgentsScreen(props?: { readonly inspector?: ThreadAgentsIn
   const subagentsSource = useAtomValue(environmentThreadDetails.subagentsSourceAtom(threadRef));
   const descendantShells = useAtomValue(environmentThreadShells.descendantSubagentsAtom(threadRef));
   const reopenedRemoteTasks = useAtomValue(reopenedRemoteTasksAtom(threadRef));
+  const remoteRequestThreadKeys = useAtomValue(remoteSubagentRequestKeysAtom(threadRef));
   const parent = useAtomValue(environmentThreadShells.quietThreadShellAtom(threadRef));
   const parentShell = parent?.source ?? null;
   const isCaptain = parent?.captain != null;
@@ -595,12 +597,13 @@ export function ThreadAgentsScreen(props?: { readonly inspector?: ThreadAgentsIn
       : overview.rows;
     const requestThreadKeys = isCaptain ? captainRequestThreadKeys(requestThreads) : null;
     return partitionThreadSubagentRows(orderedRows, {
+      remoteRequestThreadKeys,
       isRowActive:
         requestThreadKeys === null
           ? undefined
           : (row) => requestThreadKeys.has(captainRowThreadKey(row, threadRef.environmentId) ?? ""),
     });
-  }, [isCaptain, overview.rows, requestThreads, threadRef.environmentId]);
+  }, [isCaptain, overview.rows, remoteRequestThreadKeys, requestThreads, threadRef.environmentId]);
   const finishedOpen = isFinishedSubagentsExpanded({
     hasActive: partition.active.length > 0,
     userChoice: finishedExpandedChoice,

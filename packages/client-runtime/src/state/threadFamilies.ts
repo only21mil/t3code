@@ -22,7 +22,7 @@ import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import type * as EnvironmentRegistry from "../connection/registry.ts";
 import { EnvironmentRpcUnavailableError, request } from "../rpc/client.ts";
 import { arrayElementsEqual, parseThreadKey, threadKey } from "./entities.ts";
-import { delegatedChildIsWorking, type EnvironmentThreadShell } from "./models.ts";
+import { delegatedChildIsWorking, subagentRequest, type EnvironmentThreadShell } from "./models.ts";
 import { createEnvironmentQueryAtomFamily, selectEnvironmentQueryData } from "./runtime.ts";
 import type { EnvironmentShellState } from "./shell.ts";
 import { getShellArrayReplacementIndex, replaceShellArrayAt } from "./shellReducer.ts";
@@ -82,6 +82,14 @@ export function createThreadActiveAgentCountAtom(input: {
   return (ref: ScopedThreadRef | null) => (ref === null ? none : family(threadKey(ref)));
 }
 
+function sameSet<T>(previous: ReadonlySet<T>, next: ReadonlySet<T>): boolean {
+  if (previous.size !== next.size) return false;
+  for (const item of next) {
+    if (!previous.has(item)) return false;
+  }
+  return true;
+}
+
 /** Remote tasks that finished but whose thread on a connected environment is at work again. */
 export function createReopenedRemoteTasksAtom(input: {
   readonly subagentsSourceAtom: (
@@ -116,19 +124,54 @@ export function createReopenedRemoteTasksAtom(input: {
         }
       }
       const next = reopened.size === 0 ? empty : reopened;
-      if (previous.size === next.size) {
-        let same = true;
-        for (const id of next) {
-          if (!previous.has(id)) {
-            same = false;
-            break;
-          }
-        }
-        if (same) return previous;
-      }
+      if (sameSet(previous, next)) return previous;
       previous = next;
       return next;
     }).pipe(Atom.withLabel(`reopened-remote-tasks:${key}`));
+  });
+  return (ref: ScopedThreadRef | null) => (ref === null ? emptyAtom : family(threadKey(ref)));
+}
+
+/** Remote subagent thread keys on connected environments with a pending request. */
+export function createRemoteSubagentRequestKeysAtom(input: {
+  readonly subagentsSourceAtom: (
+    ref: ScopedThreadRef,
+  ) => Atom.Atom<Pick<OrchestrationV2ThreadProjection, "subagents"> | null>;
+  readonly quietThreadShellAtom: (ref: ScopedThreadRef) => Atom.Atom<
+    | (Pick<EnvironmentThreadShell, "connectionPhase" | "source"> & {
+        readonly pendingSubagentRequest?: EnvironmentThreadShell["pendingSubagentRequest"];
+      })
+    | null
+  >;
+}) {
+  const empty: ReadonlySet<string> = new Set();
+  const emptyAtom = Atom.make(empty);
+  const family = Atom.family((key: string) => {
+    const ref = parseThreadKey(key);
+    let previous: ReadonlySet<string> = empty;
+    return Atom.make((get) => {
+      const requesting = new Set<string>();
+      const seen = new Set<string>();
+      const tasks = get(input.subagentsSourceAtom(ref))?.subagents ?? [];
+      for (let i = tasks.length - 1; i >= 0; i -= 1) {
+        const child = tasks[i]!.remoteChild;
+        if (child === undefined) continue;
+        const childKey = threadKey(child);
+        if (seen.has(childKey)) continue;
+        seen.add(childKey);
+        const shell = get(input.quietThreadShellAtom(child));
+        if (
+          shell?.connectionPhase === "connected" &&
+          (subagentRequest(shell.source) !== null || shell.pendingSubagentRequest != null)
+        ) {
+          requesting.add(childKey);
+        }
+      }
+      const next = requesting.size === 0 ? empty : requesting;
+      if (sameSet(previous, next)) return previous;
+      previous = next;
+      return next;
+    }).pipe(Atom.withLabel(`remote-subagent-request-keys:${key}`));
   });
   return (ref: ScopedThreadRef | null) => (ref === null ? emptyAtom : family(threadKey(ref)));
 }

@@ -35,8 +35,10 @@ import {
   getShellArrayReplacementIndex,
   type ShellStreamEvent,
 } from "./shellReducer.ts";
+import { threadKey } from "./entities.ts";
 import type { EnvironmentThreadShell } from "./models.ts";
 import {
+  createRemoteSubagentRequestKeysAtom,
   createReopenedRemoteTasksAtom,
   createThreadFamilyAtoms,
   threadFamilyRead,
@@ -401,6 +403,143 @@ describe("createThreadFamilyAtoms", () => {
     registry.set(shellAtom, workingShell);
     registry.set(tasksAtom, { subagents: [makeTask("still-running", null)] });
     expect(registry.get(reopenedAtom(parentRef)).size).toBe(0);
+
+    registry.dispose();
+  });
+
+  it("tracks completed or idle remote subagents with pending requests separately from running status", () => {
+    const parentRef = {
+      environmentId: EnvironmentId.make("here"),
+      threadId: ThreadId.make("parent"),
+    };
+    const remoteEnv = EnvironmentId.make("remote");
+    const remoteThreadId = ThreadId.make("remote-child");
+    const remoteChild = {
+      environmentId: remoteEnv,
+      threadId: remoteThreadId,
+      label: "Remote",
+      title: "Remote worker",
+    };
+    const remoteChildKey = threadKey(remoteChild);
+    const makeTask = (id: string, completedAt: DateTime.Utc | null) =>
+      ({
+        id: NodeId.make(id),
+        completedAt,
+        remoteChild,
+      }) as Pick<OrchestrationV2Subagent, "id" | "completedAt" | "remoteChild">;
+    const baseSource = {
+      latestRunId: "run-2",
+      activeRunId: null,
+      status: "completed",
+      activityRunStatus: null,
+      lineage: { relationshipToParent: "root", parentThreadId: null },
+      delegatedFrom: parentRef,
+      pendingRuntimeRequest: null,
+      pendingBackgroundTasks: [],
+      providerInstanceId: "codex",
+      updatedAt: DateTime.makeUnsafe("2026-06-20T00:00:02.000Z"),
+    };
+    const baseShell = {
+      connectionPhase: "connected" as const,
+      pendingSubagentRequest: null,
+      source: baseSource,
+    } as unknown as EnvironmentThreadShell;
+
+    const tasksAtom = Atom.make<{
+      readonly subagents: ReadonlyArray<
+        Pick<OrchestrationV2Subagent, "id" | "completedAt" | "remoteChild">
+      >;
+    } | null>({
+      subagents: [makeTask("remote-task", DateTime.makeUnsafe("2026-06-20T00:00:01.000Z"))],
+    });
+    const shellAtom = Atom.make<EnvironmentThreadShell | null>(baseShell);
+    const reopenedAtom = createReopenedRemoteTasksAtom({
+      subagentsSourceAtom: () => tasksAtom as never,
+      quietThreadShellAtom: () => shellAtom,
+    });
+    const requestKeysAtom = createRemoteSubagentRequestKeysAtom({
+      subagentsSourceAtom: () => tasksAtom as never,
+      quietThreadShellAtom: () => shellAtom,
+    });
+    const registry = AtomRegistry.make();
+
+    // User-only link/input request after run ends stays in request keys, not reopened running set.
+    registry.set(shellAtom, {
+      ...baseShell,
+      source: {
+        ...baseSource,
+        pendingRuntimeRequest: {
+          requestId: "req-user-only",
+          kind: "user_input",
+          userOnly: true,
+          createdAt: DateTime.makeUnsafe("2026-06-20T00:00:02.000Z"),
+        },
+      },
+    } as unknown as EnvironmentThreadShell);
+    expect([...registry.get(requestKeysAtom(parentRef))]).toEqual([remoteChildKey]);
+    expect(registry.get(reopenedAtom(parentRef)).size).toBe(0);
+
+    // Awaited background task needing user action after run ends stays in request keys.
+    registry.set(shellAtom, {
+      ...baseShell,
+      source: {
+        ...baseSource,
+        pendingBackgroundTasks: [
+          { taskId: "login", kind: "command", awaited: true, needsUserAction: true },
+        ],
+      },
+    } as unknown as EnvironmentThreadShell);
+    expect([...registry.get(requestKeysAtom(parentRef))]).toEqual([remoteChildKey]);
+    expect(registry.get(reopenedAtom(parentRef)).size).toBe(0);
+
+    // Rolled-up request from a nested helper on the remote environment stays in request keys.
+    registry.set(shellAtom, {
+      ...baseShell,
+      pendingSubagentRequest: "user_input",
+    } as unknown as EnvironmentThreadShell);
+    expect([...registry.get(requestKeysAtom(parentRef))]).toEqual([remoteChildKey]);
+    expect(registry.get(reopenedAtom(parentRef)).size).toBe(0);
+
+    // Stale non-user-only request after run ends is ignored.
+    registry.set(shellAtom, {
+      ...baseShell,
+      source: {
+        ...baseSource,
+        pendingRuntimeRequest: {
+          requestId: "req-stale",
+          kind: "user_input",
+          createdAt: DateTime.makeUnsafe("2026-06-20T00:00:02.000Z"),
+        },
+      },
+    } as unknown as EnvironmentThreadShell);
+    expect(registry.get(requestKeysAtom(parentRef)).size).toBe(0);
+
+    // Offline environment drops the request key.
+    registry.set(shellAtom, {
+      ...baseShell,
+      connectionPhase: "offline",
+      pendingSubagentRequest: "user_input",
+      source: {
+        ...baseSource,
+        pendingBackgroundTasks: [
+          { taskId: "login", kind: "command", awaited: true, needsUserAction: true },
+        ],
+      },
+    } as unknown as EnvironmentThreadShell);
+    expect(registry.get(requestKeysAtom(parentRef)).size).toBe(0);
+
+    // Running child without a pending request belongs only in reopened running tasks.
+    registry.set(shellAtom, {
+      ...baseShell,
+      source: {
+        ...baseSource,
+        activeRunId: "run-3",
+        status: "running",
+        activityRunStatus: "running",
+      },
+    } as unknown as EnvironmentThreadShell);
+    expect(registry.get(requestKeysAtom(parentRef)).size).toBe(0);
+    expect([...registry.get(reopenedAtom(parentRef))]).toEqual([NodeId.make("remote-task")]);
 
     registry.dispose();
   });

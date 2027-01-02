@@ -51,6 +51,7 @@ import {
   hasSettledDelegatedChild,
 } from "@t3tools/client-runtime/state/thread-subagents";
 import {
+  createRemoteSubagentRequestKeysAtom,
   createReopenedRemoteTasksAtom,
   quietThreadShellList,
 } from "@t3tools/client-runtime/state/threads";
@@ -815,6 +816,16 @@ const reopenedRemoteTasksAtom = createReopenedRemoteTasksAtom({
 /** Remote tasks that finished but whose thread on a connected environment is at work again. */
 export function useReopenedRemoteTasks(ref: ScopedThreadRef | null): ReadonlySet<NodeId> {
   return useAtomValue(reopenedRemoteTasksAtom(ref));
+}
+
+const remoteSubagentRequestKeysAtom = createRemoteSubagentRequestKeysAtom({
+  subagentsSourceAtom: environmentThreadDetails.subagentsSourceAtom,
+  quietThreadShellAtom: environmentThreadShells.quietThreadShellAtom,
+});
+
+/** Remote subagent thread keys on connected environments with a pending request. */
+export function useRemoteSubagentRequestKeys(ref: ScopedThreadRef | null): ReadonlySet<string> {
+  return useAtomValue(remoteSubagentRequestKeysAtom(ref));
 }
 
 interface SubagentChild {
