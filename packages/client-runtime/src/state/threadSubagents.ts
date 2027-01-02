@@ -621,6 +621,20 @@ function resolveFocusSubagentRunId(
   return latestUpdated.runId;
 }
 
+const LINKED_THREAD_NODE_ID_PREFIX = "linked-thread:";
+
+/** Whether a subagent row was synthesized from a captain's `linkedThreads` claim with no task record. */
+export function isClaimOnlyLinkedThreadSubagent(
+  subagent: Pick<Subagent, "id" | "driver" | "remoteChild"> | null | undefined,
+): boolean {
+  const claimId = subagent?.remoteChild?.claimId;
+  return (
+    claimId !== undefined &&
+    subagent?.driver === "remote" &&
+    subagent.id === `${LINKED_THREAD_NODE_ID_PREFIX}${claimId}`
+  );
+}
+
 /**
  * The threads on other machines a captain took over are its own by its record, not by their
  * tasks: one that has done nothing for it yet has none, and one given back leaves its old ones.
@@ -647,10 +661,10 @@ function withLinkedThreads(
         ? []
         : [
             {
-              id: NodeId.make(`linked-thread:${claim.claimId}`),
+              id: NodeId.make(`${LINKED_THREAD_NODE_ID_PREFIX}${claim.claimId}`),
               threadId: thread.id,
               runId: null,
-              parentNodeId: NodeId.make(`linked-thread:${claim.claimId}`),
+              parentNodeId: NodeId.make(`${LINKED_THREAD_NODE_ID_PREFIX}${claim.claimId}`),
               origin: "app_owned",
               createdBy: "user",
               driver: ProviderDriverKind.make("remote"),

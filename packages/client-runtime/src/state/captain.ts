@@ -37,7 +37,10 @@ import { resolveSubagentMetadata } from "./subagentDisplay.ts";
 import { effectiveSnoozed, type ThreadSnoozeShell } from "./threadSettled.ts";
 import { isAnsweringChildQuestion } from "./threadShell.ts";
 import type { ThreadListStatus } from "./threadStatus.ts";
-import type { ThreadSubagentOverviewRow } from "./threadSubagents.ts";
+import {
+  isClaimOnlyLinkedThreadSubagent,
+  type ThreadSubagentOverviewRow,
+} from "./threadSubagents.ts";
 import * as ThreadUndo from "./threadUndo.ts";
 
 /**
@@ -1016,6 +1019,31 @@ function captainThreadGroup(
   if (row.status === "pending" || row.status === "waiting") return "waiting";
   if (row.active) return "working";
   return row.status === "completed" ? "done" : "stopped";
+}
+
+/** Whether a captain's Stop all threads button has active work its server can stop. */
+export function hasCaptainStoppableWork(input: {
+  readonly rows: ReadonlyArray<ThreadSubagentOverviewRow>;
+  readonly runs: ReadonlyArray<{ readonly status: string }> | undefined;
+  readonly supportsClaimOnlyThreadStop?: boolean | undefined;
+}): boolean {
+  if (
+    input.runs?.some((run) =>
+      ["preparing", "starting", "running", "waiting"].includes(run.status),
+    ) === true
+  ) {
+    return true;
+  }
+  let underClaimOnlyLead = false;
+  for (const row of input.rows) {
+    if (row.depth === 0) {
+      underClaimOnlyLead = isClaimOnlyLinkedThreadSubagent(row.rawSubagent ?? row.subagent);
+    }
+    if (!row.active) continue;
+    if (underClaimOnlyLead && input.supportsClaimOnlyThreadStop !== true) continue;
+    return true;
+  }
+  return false;
 }
 
 /**
