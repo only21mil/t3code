@@ -1,4 +1,5 @@
 import { useAtom, useAtomValue } from "@effect/atom-react";
+import { sameChangeRequestRoute } from "@t3tools/client-runtime/change-request-routes";
 import {
   distinctIgnoringCase,
   filterPullRequestList,
@@ -185,13 +186,9 @@ export function PullRequestsScreen() {
   const navigation = useNavigation<StackNavigationProp<DetailRoutes>>();
   const splitRole = useSplitRole();
   const selectedSplitDetail = useSelectedSplitDetail("PullRequests");
-  const selectedPrKey =
-    splitRole === "sidebar" &&
-    selectedSplitDetail?.name === "PullRequest" &&
-    typeof selectedSplitDetail.params.environmentId === "string" &&
-    typeof selectedSplitDetail.params.repository === "string" &&
-    typeof selectedSplitDetail.params.number === "number"
-      ? `${selectedSplitDetail.params.environmentId}:${selectedSplitDetail.params.repository.toLowerCase()}:${selectedSplitDetail.params.number}`
+  const selectedPr =
+    splitRole === "sidebar" && selectedSplitDetail?.name === "PullRequest"
+      ? selectedSplitDetail.params
       : null;
   const environments = useAtomValue(forgeEnvironmentsAtom);
   const allProjects = useAtomValue(environmentProjects.projectsAtom);
@@ -414,8 +411,14 @@ export function PullRequestsScreen() {
             data: {
               entry,
               selected:
-                selectedPrKey ===
-                `${entry.environmentId}:${entry.repository.toLowerCase()}:${entry.number}`,
+                selectedPr !== null &&
+                sameChangeRequestRoute("PullRequest", selectedPr, {
+                  environmentId: entry.environmentId,
+                  projectId: entry.projectId,
+                  host: entry.host,
+                  repository: entry.repository,
+                  number: entry.number,
+                }),
             },
           }))),
       // Filters can hide every row of a loaded page, so the footer follows the unfiltered listing.
@@ -454,7 +457,7 @@ export function PullRequestsScreen() {
     notices,
     rows,
     readFailed,
-    selectedPrKey,
+    selectedPr,
   ]);
 
   const { loadMore, onRefresh, refreshing } = list;
