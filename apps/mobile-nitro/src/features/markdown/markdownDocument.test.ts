@@ -457,6 +457,42 @@ describe("inline markdown image extraction and rewriting", () => {
       ),
     ).toBe("[![Preview](<https://env/signed-thumb>)](./thumb.png)");
 
+    // Valid CommonMark outer destinations: padded spaces, single-quoted/paren titles, balanced parens, angled paths.
+    const complexOuter = [
+      "[![Preview](./thumb.png)]( ./full.png )",
+      "[![Preview](./thumb.png)](./full.png 'Original')",
+      "[![Preview](./thumb.png)](./full(2).png)",
+      '[![Preview](./thumb.png)](./full.png "see ) ![fake](./thumb.png)")',
+      "[![Preview](./thumb.png)](<./full (2).png>)",
+    ];
+    for (const sample of complexOuter) {
+      expect(extractInlineMarkdownImageUrls(sample)).toEqual([]);
+      expect(extractInlineMarkdownImageUrls(sample, { includeLinked: true })).toEqual([
+        "./thumb.png",
+      ]);
+      expect(
+        rewriteInlineMarkdownImageUrls(
+          sample,
+          new Map([["./thumb.png", "https://env/signed-thumb"]]),
+          undefined,
+          { inlineOnly: true },
+        ),
+      ).toBe(sample.replace("](./thumb.png)", "](<https://env/signed-thumb>)"));
+      const trailing = " ![Trailing](./thumb.png)";
+      expect(
+        rewriteInlineMarkdownImageUrls(
+          sample + trailing,
+          new Map([["./thumb.png", "https://env/signed-thumb"]]),
+          undefined,
+          { inlineOnly: true },
+        ),
+      ).toBe(sample.replace("](./thumb.png)", "](<https://env/signed-thumb>)") + trailing);
+    }
+
+    // Invalid outer destination leaves the image unlinked rather than skipping it.
+    const invalidOuter = "[![Preview](./thumb.png)](./not valid)";
+    expect(extractInlineMarkdownImageUrls(invalidOuter)).toEqual(["./thumb.png"]);
+
     const mixed = [
       "[![Preview](./a.png)](./full.png)",
       "",

@@ -758,25 +758,25 @@ private constructor(
         "|(?<!(?<!\\\\)`)(`+)(?!`)[\\s\\S]+?(?<!`)\\2(?!`)" +
         // 3: image alt, 4/5: its destination
         "|!\\[([^\\]]*)\\]\\((?:<([^>\\n]+)>|([^)\\s]+))(?:\\s+\"[^\"]*\")?\\)" +
-        // 6: linked image alt, 7/8: its image destination, 9/10: its link destination
-        "|\\[!\\[([^\\]]*)\\]\\((?:<([^>\\n]+)>|([^)\\s]+))(?:\\s+\"[^\"]*\")?\\)\\]\\((?:<([^>\\n]+)>|([^)\\s]+))(?:\\s+\"[^\"]*\")?\\)" +
-        // 11: link label, 12/13: its destination
+        // 6: linked image alt (its inner and outer destinations are scanned below)
+        "|\\[!\\[([^\\]]*)\\](?=\\()" +
+        // 7: link label, 8/9: its destination
         "|\\[((?:\\\\.|[^\\]\\\\])+)\\]\\((?:<([^>\\n]+)>|([^)\\s]+))(?:\\s+\"[^\"]*\")?\\)" +
-        // 14/15: strong
+        // 10/11: strong
         "|\\*\\*([^*]+)\\*\\*" +
         "|(?<![A-Za-z0-9_])__([^_]+)__(?![A-Za-z0-9_])" +
-        // 16: strikethrough
+        // 12: strikethrough
         "|~~([^~]+)~~" +
-        // 17/18: emphasis; an underscore inside a word (snake_case) is text
+        // 13/14: emphasis; an underscore inside a word (snake_case) is text
         "|(?<!\\*)\\*([^*\\n]+)\\*(?!\\*)" +
         "|(?<![A-Za-z0-9_])_([^_\\n]+)_(?![A-Za-z0-9_])" +
-        // 19: <scheme:autolink>, 20: <mail@autolink>
+        // 15: <scheme:autolink>, 16: <mail@autolink>
         "|<([A-Za-z][A-Za-z0-9+.-]{1,31}:[^\\s<>]*)>" +
         "|<([^\\s<>@]+@[^\\s<>@]+\\.[^\\s<>@]+)>" +
-        // 21: bare URL
+        // 17: bare URL
         "|(https?://[^\\s<>()]+)" +
         "|<(?i:br)\\s*/?>" +
-        // 22: a character reference
+        // 18: a character reference
         "|&(#[0-9]{1,7}|#[xX][0-9a-fA-F]{1,6}|[A-Za-z][A-Za-z0-9]{1,31});"
 
     private val INLINE_RE = Regex(INLINE_PATTERN)
@@ -784,11 +784,11 @@ private constructor(
     // Used only by a document that defines link references, so no other pays for these.
     private val INLINE_REF_RE = Regex(
       INLINE_PATTERN +
-        // 23: image alt, 24: its reference (absent or empty: the alt)
+        // 19: image alt, 20: its reference (absent or empty: the alt)
         "|!\\[([^\\]]*)\\](?:\\[([^\\]]*)\\])?" +
-        // 25: link label, 26: its reference (empty: the label)
+        // 21: link label, 22: its reference (empty: the label)
         "|\\[((?:\\\\.|[^\\]\\\\])+)\\]\\[([^\\]]*)\\]" +
-        // 27: a label that is its own reference
+        // 23: a label that is its own reference
         "|\\[((?:\\\\.|[^\\]\\\\])+)\\]",
     )
 
@@ -1731,6 +1731,121 @@ private constructor(
       return if (spaced) code.substring(1, code.length - 1) else code
     }
 
+    private const val MAX_BARE_DESTINATION_PAREN_DEPTH = 32
+
+    private data class ScannedDestination(
+      val url: String,
+      val end: Int,
+    )
+
+    private fun skipLinkWhitespace(input: String, start: Int): Int {
+      var i = start
+      while (i < input.length) {
+        when (input[i]) {
+          ' ', '\t', '\r', '\u000c', '\u000b' -> i += 1
+          '\n' -> {
+            var j = i + 1
+            while (j < input.length && (input[j] == ' ' || input[j] == '\t' || input[j] == '\r')) j += 1
+            if (j < input.length && input[j] == '\n') return i
+            i += 1
+          }
+          else -> return i
+        }
+      }
+      return i
+    }
+
+    /** Matches CommonMark / `markdownLinkDestinationScanner` for inline `(dest "title")` tails. */
+    private fun scanLinkDestination(input: String, start: Int): ScannedDestination? {
+      if (start >= input.length || input[start] != '(') return null
+      val hrefStart = skipLinkWhitespace(input, start + 1)
+      if (hrefStart >= input.length) return null
+      val isAngled = input[hrefStart] == '<'
+      val hrefEnd: Int
+      val afterHref: Int
+      if (isAngled) {
+        var i = hrefStart + 1
+        while (i < input.length) {
+          val ch = input[i]
+          if (ch == '\\' && i + 1 < input.length && (input[i + 1] == '\\' || input[i + 1] == '<' || input[i + 1] == '>')) {
+            i += 2
+            continue
+          }
+          if (ch == '<' || ch == '\r' || ch == '\n') return null
+          if (ch == '>') break
+          i += 1
+        }
+        if (i >= input.length || input[i] != '>') return null
+        hrefEnd = i
+        afterHref = i + 1
+      } else {
+        var i = hrefStart
+        var depth = 0
+        while (i < input.length) {
+          val ch = input[i]
+          if (ch == '\\') {
+            if (i + 1 < input.length && (input[i + 1] == '(' || input[i + 1] == ')' || input[i + 1] == '\\')) {
+              i += 2
+              continue
+            }
+            i += 1
+            continue
+          }
+          if (ch == '(') {
+            if (depth == MAX_BARE_DESTINATION_PAREN_DEPTH) return null
+            depth += 1
+            i += 1
+            continue
+          }
+          if (ch == ')') {
+            if (depth > 0) {
+              depth -= 1
+              i += 1
+              continue
+            }
+            break
+          }
+          if (ch.code in 0x01..0x20 || ch.code == 0x7f) break
+          i += 1
+        }
+        if (depth != 0) return null
+        hrefEnd = i
+        afterHref = i
+      }
+      val url = input.substring(if (isAngled) hrefStart + 1 else hrefStart, hrefEnd)
+      val titleStart = skipLinkWhitespace(input, afterHref)
+      if (titleStart >= input.length) return null
+      if (input[titleStart] == ')') return ScannedDestination(url, titleStart + 1)
+      if (titleStart == afterHref) return null
+      val quote = input[titleStart]
+      val closeQuote = when (quote) {
+        '"' -> '"'
+        '\'' -> '\''
+        '(' -> ')'
+        else -> return null
+      }
+      var i = titleStart + 1
+      while (i < input.length) {
+        val ch = input[i]
+        if (ch == '\\' && i + 1 < input.length && (input[i + 1] == '\\' || input[i + 1] == quote || input[i + 1] == closeQuote)) {
+          i += 2
+          continue
+        }
+        if (ch == '\n') {
+          var j = i + 1
+          while (j < input.length && (input[j] == ' ' || input[j] == '\t' || input[j] == '\r')) j += 1
+          if (j < input.length && input[j] == '\n') return null
+        }
+        if (quote == '(' && ch == '(') return null
+        if (ch == closeQuote) break
+        i += 1
+      }
+      if (i >= input.length || input[i] != closeQuote) return null
+      val closePos = skipLinkWhitespace(input, i + 1)
+      if (closePos >= input.length || input[closePos] != ')') return null
+      return ScannedDestination(url, closePos + 1)
+    }
+
     /** `allowBlockImage`: an image that is all of `input` fills its line instead of sitting in it. */
     private fun appendInline(
       sb: SpannableStringBuilder,
@@ -1742,39 +1857,59 @@ private constructor(
       val style = context.style
       val density = context.density
       val withReferences = !inLinkLabel && context.references.isNotEmpty()
+      val regex = if (withReferences) INLINE_REF_RE else INLINE_RE
       var cursor = 0
-      for (match in (if (withReferences) INLINE_REF_RE else INLINE_RE).findAll(input)) {
+      while (true) {
+        val match = regex.find(input, cursor) ?: break
         if (match.range.first > cursor) appendText(sb, input, cursor, match.range.first, context, inLinkLabel)
+        var tokenEnd = match.range.last + 1
         val escaped = match.groups[1]?.value
         val codeText = match.groups[2]?.let { codeSpanText(match.value, it.value.length) }
-        var imgAlt = match.groups[3]?.value ?: match.groups[6]?.value
-        var imgUrl = match.groups[4]?.value
-          ?: match.groups[5]?.value
-          ?: match.groups[7]?.value
-          ?: match.groups[8]?.value
-        var linkLabel = match.groups[11]?.value
-        var linkUrl = match.groups[9]?.value
-          ?: match.groups[10]?.value
-          ?: match.groups[12]?.value
-          ?: match.groups[13]?.value
-        val bold = match.groups[14]?.value ?: match.groups[15]?.value
-        val strike = match.groups[16]?.value
-        val italic = match.groups[17]?.value ?: match.groups[18]?.value
-        val autolink = match.groups[19]?.value
-        val mailAutolink = match.groups[20]?.value
-        val bareUrl = match.groups[21]?.value
-        val entity = match.groups[22]?.value
+        var imgAlt = match.groups[3]?.value
+        var imgUrl = match.groups[4]?.value ?: match.groups[5]?.value
+        val linkedImgAlt = match.groups[6]?.value
+        var linkLabel = match.groups[7]?.value
+        var linkUrl = match.groups[8]?.value ?: match.groups[9]?.value
+        if (linkedImgAlt != null) {
+          val innerDest = scanLinkDestination(input, tokenEnd)
+          val outerDest =
+            if (innerDest != null && innerDest.url.isNotEmpty() &&
+              innerDest.end + 1 < input.length &&
+              input[innerDest.end] == ']' &&
+              input[innerDest.end + 1] == '('
+            ) {
+              scanLinkDestination(input, innerDest.end + 1)
+            } else {
+              null
+            }
+          if (innerDest == null || outerDest == null) {
+            sb.append('[')
+            cursor = match.range.first + 1
+            continue
+          }
+          imgAlt = linkedImgAlt
+          imgUrl = innerDest.url
+          linkUrl = outerDest.url
+          tokenEnd = outerDest.end
+        }
+        val bold = match.groups[10]?.value ?: match.groups[11]?.value
+        val strike = match.groups[12]?.value
+        val italic = match.groups[13]?.value ?: match.groups[14]?.value
+        val autolink = match.groups[15]?.value
+        val mailAutolink = match.groups[16]?.value
+        val bareUrl = match.groups[17]?.value
+        val entity = match.groups[18]?.value
         var unresolved = false
         if (withReferences) {
-          val refImageAlt = match.groups[23]?.value
-          val refLabel = match.groups[25]?.value ?: match.groups[27]?.value
+          val refImageAlt = match.groups[19]?.value
+          val refLabel = match.groups[21]?.value ?: match.groups[23]?.value
           if (refImageAlt != null) {
-            val reference = match.groups[24]?.value.orEmpty().ifEmpty { refImageAlt }
+            val reference = match.groups[20]?.value.orEmpty().ifEmpty { refImageAlt }
             imgUrl = context.reference(reference)
             imgAlt = refImageAlt
             unresolved = imgUrl == null
           } else if (refLabel != null) {
-            val reference = match.groups[26]?.value.orEmpty().ifEmpty { refLabel }
+            val reference = match.groups[22]?.value.orEmpty().ifEmpty { refLabel }
             linkUrl = context.reference(reference)
             linkLabel = refLabel
             unresolved = linkUrl == null
@@ -1784,7 +1919,7 @@ private constructor(
         val start = sb.length
         when {
           // A label with no definition is the text it was written as.
-          unresolved -> appendText(sb, input, match.range.first, match.range.last + 1, context, inLinkLabel)
+          unresolved -> appendText(sb, input, match.range.first, tokenEnd, context, inLinkLabel)
           escaped != null -> sb.append(escaped)
           codeText != null -> {
             val variant = if (inLinkLabel) null else context.links.byUrl[codeText]
@@ -1810,7 +1945,7 @@ private constructor(
           }
           // Formatting inside a label must not create a second tap target.
           inLinkLabel && (imgUrl != null || linkUrl != null || autolink != null ||
-            mailAutolink != null || bareUrl != null) -> sb.append(match.value)
+            mailAutolink != null || bareUrl != null) -> sb.append(input, match.range.first, tokenEnd)
           imgUrl != null -> {
             val bitmap = context.image(imgUrl)
             sb.append("\uFFFC")
@@ -1819,7 +1954,7 @@ private constructor(
                 url = imgUrl,
                 alt = imgAlt?.takeIf { it.isNotEmpty() } ?: "image",
                 bitmap = bitmap,
-                block = allowBlockImage && match.value.length == input.trim().length,
+                block = allowBlockImage && (tokenEnd - match.range.first) == input.trim().length,
                 maxHeightPx = style.imageMaxHeight * density,
                 inlineSizePx = style.inlineImageSize * density,
                 density = density,
@@ -1877,7 +2012,7 @@ private constructor(
           entity != null -> sb.append(decodeEntity(entity) ?: match.value)
           match.value.startsWith("<br", ignoreCase = true) -> sb.append('\n')
         }
-        cursor = match.range.last + 1
+        cursor = tokenEnd
       }
       if (cursor < input.length) appendText(sb, input, cursor, input.length, context, inLinkLabel)
     }

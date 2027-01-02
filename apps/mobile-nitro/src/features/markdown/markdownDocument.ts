@@ -844,6 +844,27 @@ interface LineImageToken {
   readonly image: MarkdownImage;
 }
 
+/** Parses `[![alt](img)](dest)` starting at `start` when both inner image and outer destination are valid. */
+function parseLinkedImageAt(
+  line: string,
+  pos: number,
+  definitions: ReadonlyMap<string, string>,
+  scanDestination: (start: number) => { readonly end: number } | null,
+): { readonly inner: ParsedImageToken; readonly end: number } | null {
+  if (
+    line[pos] !== "[" ||
+    line[pos + 1] !== "!" ||
+    line[pos + 2] !== "[" ||
+    isEscapedAt(line, pos)
+  ) {
+    return null;
+  }
+  const inner = parseMarkdownImageAt(line, pos + 1, definitions);
+  if (inner === null || line[inner.end] !== "]" || line[inner.end + 1] !== "(") return null;
+  const outer = scanDestination(inner.end + 1);
+  return outer === null ? null : { inner, end: outer.end };
+}
+
 /**
  * Finds all non-code bare markdown & HTML `<img>` tokens on a single paragraph line,
  * skipping inline code spans. Linked images stay inline even at the end of a paragraph.
@@ -853,6 +874,7 @@ function findLineImages(
   definitions: ReadonlyMap<string, string>,
   includeLinked = false,
 ): ReadonlyArray<LineImageToken> {
+  const scanDestination = line.includes("[![") ? markdownLinkDestinationScanner(line) : null;
   const tokens: LineImageToken[] = [];
   let pos = 0;
   while (pos < line.length) {
@@ -870,15 +892,12 @@ function findLineImages(
       continue;
     }
     // Skip linked images [![alt](img)](href): RN keeps linked images inline rather than block slots.
-    if (ch === "[" && line[pos + 1] === "!" && line[pos + 2] === "[" && !isEscapedAt(line, pos)) {
-      const inner = parseMarkdownImageAt(line, pos + 1, definitions);
-      if (inner !== null && line[inner.end] === "]" && line[inner.end + 1] === "(") {
-        const closeHref = line.indexOf(")", inner.end + 2);
-        if (closeHref > inner.end + 1) {
-          if (includeLinked) tokens.push(inner);
-          pos = closeHref + 1;
-          continue;
-        }
+    if (scanDestination !== null) {
+      const linked = parseLinkedImageAt(line, pos, definitions, scanDestination);
+      if (linked !== null) {
+        if (includeLinked) tokens.push(linked.inner);
+        pos = linked.end;
+        continue;
       }
     }
     if (ch === "!" && line[pos + 1] === "[") {
@@ -1211,9 +1230,24 @@ export function rewriteInlineMarkdownImageUrls(
       options?.inlineOnly && !(inContainer && line !== source)
         ? (splitParagraphLineImages(line, definitions)?.prefix.length ?? line.length)
         : line.length;
+    const scanDestination = line.includes("[![") ? markdownLinkDestinationScanner(line) : null;
     let out = "";
     let cursor = 0;
     let pos = 0;
+    const rewriteImage = (parsed: ParsedImageToken) => {
+      const replacement = replacements.get(parsed.image.url);
+      if (replacement === undefined) return;
+      if (parsed.destStart >= 0 && parsed.destEnd >= parsed.destStart) {
+        out += source.slice(cursor, parsed.destStart);
+        out += parsed.angled ? replacement : `<${replacement}>`;
+        cursor = parsed.destEnd;
+      } else {
+        const escapedAlt = parsed.image.alt.replace(/[\\[\]]/g, "\\$&");
+        out += source.slice(cursor, parsed.start);
+        out += `![${escapedAlt}](<${replacement}>)`;
+        cursor = parsed.end;
+      }
+    };
     while (pos < limit) {
       const ch = line[pos]!;
       if (ch === "`" && !isEscapedAt(line, pos)) {
@@ -1227,22 +1261,18 @@ export function rewriteInlineMarkdownImageUrls(
         pos += ticks;
         continue;
       }
+      if (scanDestination !== null) {
+        const linked = parseLinkedImageAt(line, pos, definitions, scanDestination);
+        if (linked !== null && linked.end <= limit) {
+          rewriteImage(linked.inner);
+          pos = linked.end;
+          continue;
+        }
+      }
       if (ch === "!" && line[pos + 1] === "[") {
         const parsed = parseMarkdownImageAt(line, pos, definitions);
         if (parsed !== null && parsed.end <= limit) {
-          const replacement = replacements.get(parsed.image.url);
-          if (replacement !== undefined) {
-            if (parsed.destStart >= 0 && parsed.destEnd >= parsed.destStart) {
-              out += source.slice(cursor, parsed.destStart);
-              out += parsed.angled ? replacement : `<${replacement}>`;
-              cursor = parsed.destEnd;
-            } else {
-              const escapedAlt = parsed.image.alt.replace(/[\\[\]]/g, "\\$&");
-              out += source.slice(cursor, parsed.start);
-              out += `![${escapedAlt}](<${replacement}>)`;
-              cursor = parsed.end;
-            }
-          }
+          rewriteImage(parsed);
           pos = parsed.end;
           continue;
         }
