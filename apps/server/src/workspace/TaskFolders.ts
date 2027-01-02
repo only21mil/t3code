@@ -65,6 +65,7 @@ import {
   removeEmptyDirectory,
   type RemoveEmptyDirectoryError,
 } from "../vcs/removeEmptyDirectory.ts";
+import { findStoppedRemovalAside, undoStoppedRemoval } from "../vcs/worktreeRemoval.ts";
 import { resolveWorktreesDirectory } from "../worktreesDirectory.ts";
 import { isWithinRoot } from "./KnownWorkspaces.ts";
 import * as LayoutCommandApprovals from "./LayoutCommandApprovals.ts";
@@ -2157,9 +2158,40 @@ const make = Effect.gen(function* () {
     recreate,
   }) {
     const restoreFailed = fail("create", "Could not restore the worktrees");
-    const unlinked = yield* Effect.filter(taskFolder.repositories, (repository) =>
+    const recoverStopped = (targetPath: string) =>
+      findStoppedRemovalAside(targetPath).pipe(
+        Effect.flatMap((stopped) =>
+          stopped === null
+            ? Effect.succeed(false)
+            : undoStoppedRemoval(targetPath, stopped.adminDir).pipe(Effect.as(true)),
+        ),
+        Effect.provideService(FileSystem.FileSystem, fileSystem),
+        Effect.provideService(Path.Path, path),
+        Effect.mapError(restoreFailed),
+      );
+    let projectPresent = yield* exists(taskFolder.projectPath);
+    if (taskFolder.projectIsWorktree && !projectPresent) {
+      if (yield* recoverStopped(taskFolder.projectPath)) {
+        projectPresent = yield* exists(taskFolder.projectPath);
+      }
+    }
+    const initialUnlinked = yield* Effect.filter(taskFolder.repositories, (repository) =>
       linkedGitDir(repository).pipe(Effect.map((gitDir) => gitDir === null)),
     );
+    const unlinked: Array<TaskFolder["repositories"][number]> = [];
+    if (initialUnlinked.length > 0) {
+      let recoveredAny = false;
+      for (const repository of initialUnlinked.toSorted(
+        (left, right) => depth(left.worktreePath) - depth(right.worktreePath),
+      )) {
+        if (recoveredAny && (yield* linkedGitDir(repository)) !== null) continue;
+        if (yield* recoverStopped(repository.worktreePath)) {
+          recoveredAny = true;
+          if ((yield* linkedGitDir(repository)) !== null) continue;
+        }
+        unlinked.push(repository);
+      }
+    }
     // A found repository can be deleted from the project, or a package manager can replace its
     // worktree with a clone. The thread resumes without it, unless the project tracks it by hand.
     const dead = yield* Effect.filter(
@@ -2203,10 +2235,13 @@ const make = Effect.gen(function* () {
     }
     // A project that lays its own folder out rebuilds it; whatever is still missing after that
     // comes back as a plain checkout below.
-    const present = yield* Effect.forEach(
-      [taskFolder.projectPath, ...repositories.map((entry) => entry.worktreePath)],
-      exists,
-    );
+    const present = [
+      projectPresent,
+      ...(yield* Effect.forEach(
+        repositories.map((entry) => entry.worktreePath),
+        exists,
+      )),
+    ];
     const layout = present.includes(false)
       ? yield* layoutCommand(taskFolder, "create", projectCommands)
       : null;

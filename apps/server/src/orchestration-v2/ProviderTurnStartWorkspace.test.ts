@@ -571,6 +571,39 @@ it.effect("recovers a stopped single-rename removal of a task-folder repository"
   }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect(
+  "refuses to merge a stopped removal aside into an unrelated clone at the original path",
+  () =>
+    Effect.gen(function* () {
+      const { fs, path, baseDir, workspaceRoot, worktreePath, git, restore, thread } =
+        yield* fixture;
+      yield* git(workspaceRoot, ["worktree", "add", "-b", thread.branch, worktreePath]);
+      const adminDir = yield* git(worktreePath, ["rev-parse", "--absolute-git-dir"]);
+      yield* fs.writeFileString(path.join(worktreePath, ".env"), "SECRET=1\n");
+      const aside = `${worktreePath}.removing-abc123`;
+      yield* fs.writeFileString(path.join(adminDir, "t3-removing"), aside);
+      yield* fs.rename(worktreePath, aside);
+
+      const otherRepo = path.join(baseDir, "other-repo");
+      yield* fs.makeDirectory(otherRepo, { recursive: true });
+      yield* git(otherRepo, ["init", "-b", "main"]);
+      yield* git(otherRepo, ["config", "user.email", "test@example.com"]);
+      yield* git(otherRepo, ["config", "user.name", "Test"]);
+      yield* fs.writeFileString(path.join(otherRepo, "other.txt"), "unrelated\n");
+      yield* git(otherRepo, ["add", "."]);
+      yield* git(otherRepo, ["commit", "-m", "other"]);
+      yield* git(baseDir, ["clone", "--quiet", otherRepo, worktreePath]);
+
+      const error = yield* Effect.flip(restore.restore(thread));
+      assert.equal(error._tag, "WorktreeRecreateError");
+      assert.isFalse(yield* fs.exists(path.join(worktreePath, ".env")));
+      assert.isTrue(yield* fs.exists(path.join(worktreePath, "other.txt")));
+      assert.isTrue(yield* fs.exists(path.join(aside, ".env")));
+      assert.isTrue(yield* fs.exists(path.join(aside, ".git")));
+      assert.isTrue(yield* fs.exists(path.join(adminDir, "t3-removing")));
+    }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("leaves setup pending when a task folder's own folder is recreated", () =>
   Effect.gen(function* () {
     const { fs, path, workspaceRoot, worktreePath, restore, thread } = yield* fixture;

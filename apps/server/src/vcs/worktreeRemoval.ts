@@ -6,7 +6,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
-import type * as PlatformError from "effect/PlatformError";
+import * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
@@ -140,58 +140,124 @@ export const hasPendingRemovalAside = Effect.fn("WorktreeRemoval.hasPendingRemov
   },
 );
 
+const gitdirMatchesWorktree = Effect.fnUntraced(function* (
+  adminDir: string,
+  expectedRoot: string,
+  normalize: (target: string) => string,
+) {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const gitdir = yield* fileSystem
+    .readFileString(path.join(adminDir, "gitdir"))
+    .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(null)));
+  if (gitdir === null) return false;
+  const backlink = path.resolve(adminDir, gitdir.trim());
+  if (path.basename(backlink) !== ".git") return false;
+  const backlinkRoot = path.dirname(backlink);
+  const backlinkParent = yield* fileSystem
+    .realPath(path.dirname(backlinkRoot))
+    .pipe(Effect.orElseSucceed(() => path.dirname(backlinkRoot)));
+  return (
+    normalize(path.join(backlinkParent, path.basename(backlinkRoot))) === normalize(expectedRoot)
+  );
+});
+
+const stoppedRemovalMatch = Effect.fnUntraced(function* (
+  adminDir: string,
+  aside: string,
+  expectedRoot: string,
+  normalize: (target: string) => string,
+) {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const mark = yield* fileSystem
+    .readFileString(path.join(adminDir, REMOVAL_MARK))
+    .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(null)));
+  if (mark === null || !path.isAbsolute(mark)) return null;
+  const markParent = yield* fileSystem
+    .realPath(path.dirname(mark))
+    .pipe(Effect.orElseSucceed(() => path.dirname(mark)));
+  if (normalize(path.join(markParent, path.basename(mark))) !== normalize(aside)) return null;
+  if (!(yield* gitdirMatchesWorktree(adminDir, expectedRoot, normalize))) return null;
+  return { adminDir, aside, root: expectedRoot };
+});
+
 /**
  * Finds a stopped single-rename removal sibling for `worktreePath`, verifying that the sibling's
  * admin directory marker names the sibling and its `gitdir` backlink points back to
  * `worktreePath/.git` so a sibling like `topic.removing-old` is never mistaken for `topic`.
  */
+const scanStoppedRemovalAside = Effect.fn("WorktreeRemoval.scanStoppedRemovalAside")(function* (
+  worktreePath: string,
+) {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const parent = yield* fileSystem.realPath(path.dirname(worktreePath));
+  const expectedRoot = path.join(parent, path.basename(worktreePath));
+  const prefix = `${path.basename(worktreePath)}.removing-`;
+  const isWindows = yield* HostProcess.isWindows;
+  const normalize = (target: string) => (isWindows ? target.toLowerCase() : target);
+  const names = yield* fileSystem.readDirectory(parent);
+  for (const name of names) {
+    if (!name.startsWith(prefix)) continue;
+    const aside = path.join(parent, name);
+    const stat = yield* fileSystem
+      .lstat(aside)
+      .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(null)));
+    if (stat?.type !== "Directory") continue;
+    const adminDir = Option.getOrNull(yield* linkedAdminDir(aside));
+    if (adminDir === null) continue;
+    const found = yield* stoppedRemovalMatch(adminDir, aside, expectedRoot, normalize);
+    if (found !== null) return found;
+  }
+  return null;
+});
+
 export const findStoppedRemovalAside = Effect.fn("WorktreeRemoval.findStoppedRemovalAside")(
-  function* (worktreePath: string) {
+  (worktreePath: string) =>
+    scanStoppedRemovalAside(worktreePath).pipe(Effect.orElseSucceed(() => null)),
+);
+
+/**
+ * Finds a stopped single-rename removal aside through `<commonDir>/worktrees/` when the
+ * worktree's parent directory allows search/rename (+wx) without listing (+r).
+ */
+const findStoppedRemovalInCommonDir = Effect.fn("WorktreeRemoval.findStoppedRemovalInCommonDir")(
+  function* (commonDir: string, worktreePath: string) {
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
-    const parent = yield* fileSystem.realPath(path.dirname(worktreePath));
+    const worktreesDir = path.join(commonDir, "worktrees");
+    const entries = yield* fileSystem
+      .readDirectory(worktreesDir)
+      .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(null)));
+    if (entries === null) return null;
+    const parent = yield* fileSystem
+      .realPath(path.dirname(worktreePath))
+      .pipe(Effect.orElseSucceed(() => path.dirname(worktreePath)));
     const expectedRoot = path.join(parent, path.basename(worktreePath));
-    const prefix = `${path.basename(worktreePath)}.removing-`;
     const isWindows = yield* HostProcess.isWindows;
     const normalize = (target: string) => (isWindows ? target.toLowerCase() : target);
-    for (const name of yield* fileSystem.readDirectory(parent)) {
-      if (!name.startsWith(prefix)) continue;
-      const aside = path.join(parent, name);
-      const stat = yield* fileSystem
-        .lstat(aside)
-        .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(null)));
-      if (stat?.type !== "Directory") continue;
-      const adminDir = Option.getOrNull(yield* linkedAdminDir(aside));
-      if (adminDir === null) continue;
+    for (const entry of entries) {
+      const adminDir = path.join(worktreesDir, entry);
+      if (!(yield* gitdirMatchesWorktree(adminDir, expectedRoot, normalize))) continue;
       const mark = yield* fileSystem
         .readFileString(path.join(adminDir, REMOVAL_MARK))
         .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(null)));
-      if (mark === null || !path.isAbsolute(mark)) continue;
+      if (mark === null || !isRemovalAsideFor(path, mark, expectedRoot)) continue;
       const markParent = yield* fileSystem
         .realPath(path.dirname(mark))
         .pipe(Effect.orElseSucceed(() => path.dirname(mark)));
-      if (normalize(path.join(markParent, path.basename(mark))) !== normalize(aside)) continue;
-      const gitdir = yield* fileSystem
-        .readFileString(path.join(adminDir, "gitdir"))
+      const normalizedAside = path.join(markParent, path.basename(mark));
+      if (normalize(markParent) !== normalize(parent)) continue;
+      const stat = yield* fileSystem
+        .lstat(normalizedAside)
         .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(null)));
-      if (gitdir === null) continue;
-      const backlink = path.resolve(adminDir, gitdir.trim());
-      if (path.basename(backlink) !== ".git") continue;
-      const backlinkRoot = path.dirname(backlink);
-      const backlinkParent = yield* fileSystem
-        .realPath(path.dirname(backlinkRoot))
-        .pipe(Effect.orElseSucceed(() => path.dirname(backlinkRoot)));
-      if (
-        normalize(path.join(backlinkParent, path.basename(backlinkRoot))) !==
-        normalize(expectedRoot)
-      ) {
-        continue;
+      if (stat?.type === "Directory") {
+        return { adminDir, aside: normalizedAside, root: expectedRoot };
       }
-      return { adminDir, aside, root: expectedRoot };
     }
     return null;
   },
-  Effect.orElseSucceed(() => null),
 );
 
 /**
@@ -223,6 +289,34 @@ export const undoStoppedRemoval = Effect.fn("WorktreeRemoval.undoStoppedRemoval"
       );
   // A mark cut short while it was written names no such folder, and nothing had moved yet.
   if (root !== null && isRemovalAsideFor(path, aside, root) && (yield* fileSystem.exists(aside))) {
+    if (rootExists) {
+      const hasGitEntry = yield* fileSystem.lstat(path.join(root, ".git")).pipe(
+        Effect.as(true),
+        Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(false)),
+      );
+      if (hasGitEntry) {
+        const isWindows = yield* HostProcess.isWindows;
+        const currentAdmin = Option.getOrNull(yield* linkedAdminDir(root));
+        const sameAdmin =
+          currentAdmin !== null &&
+          (yield* Effect.all([
+            fileSystem.realPath(currentAdmin),
+            fileSystem.realPath(adminDir),
+          ]).pipe(
+            Effect.map(([a, b]) => (isWindows ? a.toLowerCase() === b.toLowerCase() : a === b)),
+            Effect.orElseSucceed(() => false),
+          ));
+        if (!sameAdmin) {
+          return yield* PlatformError.systemError({
+            _tag: "AlreadyExists",
+            module: "FileSystem",
+            method: "rename",
+            pathOrDescriptor: root,
+            description: `another repository or worktree exists at '${root}'`,
+          });
+        }
+      }
+    }
     yield* Effect.logWarning("undoing a stopped worktree removal", { worktreePath, aside });
     if (!rootExists) yield* fileSystem.rename(aside, root);
     else if (!(yield* putBack(aside, root)))
@@ -484,7 +578,32 @@ export const removeLinkedWorktree = Effect.fn("WorktreeRemoval.removeLinkedWorkt
     Effect.orElseSucceed(() => false),
   );
   if (!linked) {
-    const stopped = yield* findStoppedRemovalAside(worktreePath);
+    const scanResult = yield* Effect.result(scanStoppedRemovalAside(worktreePath));
+    let stopped = scanResult._tag === "Success" ? scanResult.success : null;
+    if (stopped === null) {
+      const repoCommonDir = yield* gitOutput(input.cwd, ["rev-parse", "--git-common-dir"]).pipe(
+        Effect.map((stdout) => path.resolve(input.cwd, stdout.replace(/\n$/, ""))),
+        Effect.orElseSucceed(() => null),
+      );
+      if (repoCommonDir !== null) {
+        const commonLookup = yield* Effect.result(
+          findStoppedRemovalInCommonDir(repoCommonDir, worktreePath),
+        );
+        if (commonLookup._tag === "Success") {
+          stopped = commonLookup.success;
+        } else if (scanResult._tag === "Failure" && scanResult.failure.reason._tag !== "NotFound") {
+          return yield* refuse(
+            `failed to check for an earlier removal of '${worktreePath}'`,
+            commonLookup.failure,
+          );
+        }
+      } else if (scanResult._tag === "Failure" && scanResult.failure.reason._tag !== "NotFound") {
+        return yield* refuse(
+          `failed to check for an earlier removal of '${worktreePath}'`,
+          scanResult.failure,
+        );
+      }
+    }
     if (stopped !== null) {
       const commonDir = yield* fileSystem
         .readFileString(path.join(stopped.adminDir, "commondir"))
@@ -604,6 +723,7 @@ export const removeLinkedWorktree = Effect.fn("WorktreeRemoval.removeLinkedWorkt
   const failedToDelete = (cause: unknown) => refuse(`failed to delete '${worktreePath}'`, cause);
   const folderFailure = yield* runRemovalWorker([
     "__remove-worktree-contents",
+    ...(input.force ? ["--force"] : []),
     worktreePath,
     path.join(adminDir, REMOVAL_MARK),
     String(process.pid),

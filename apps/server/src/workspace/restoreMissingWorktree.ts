@@ -418,24 +418,8 @@ export const makeRestoreMissingWorktree = Effect.fn("makeRestoreMissingWorktree"
     const taskFolder = yield* taskFolders.find(worktreePath).pipe(Effect.orElseSucceed(() => null));
     if (taskFolder !== null) {
       if (branch === null) return;
-      // Recover any stopped single-rename removal before checking removed state or calling
-      // taskFolders.restore, which would otherwise prune the admin dir and strand the aside.
-      const taskCheckouts = [
-        ...(taskFolder.projectIsWorktree ? [taskFolder.projectPath] : []),
-        ...taskFolder.repositories.map((repository) => repository.worktreePath),
-      ].toSorted((left, right) => left.split(path.sep).length - right.split(path.sep).length);
-      for (const checkoutPath of taskCheckouts) {
-        const hasGit = yield* fileSystem
-          .exists(path.join(checkoutPath, ".git"))
-          .pipe(Effect.orElseSucceed(() => true));
-        if (!hasGit) {
-          yield* recoverStoppedRemoval(checkoutPath, false).pipe(
-            Effect.mapError(
-              (cause) => new WorktreeRecreateError({ worktreePath: checkoutPath, branch, cause }),
-            ),
-          );
-        }
-      }
+      // Recover the task folder's own checkout only when it is missing or leftover; TaskFolders.restore
+      // recovers unlinked repository checkouts after its existing linkedGitDir pass.
       // An empty plain project folder lost only its repositories, so it counts only when gone.
       const folderRemoved = taskFolder.projectIsWorktree
         ? isRemovedWorktree(fileSystem, path, worktreePath)
@@ -444,7 +428,20 @@ export const makeRestoreMissingWorktree = Effect.fn("makeRestoreMissingWorktree"
             Effect.orElseSucceed(() => true),
           );
       // Setup ran in the thread's own folder, so only that folder coming back needs it again.
-      const removed = yield* folderRemoved;
+      let removed = yield* folderRemoved;
+      if (removed && taskFolder.projectIsWorktree) {
+        const recoveredProject = yield* recoverStoppedRemoval(taskFolder.projectPath, false).pipe(
+          Effect.mapError(
+            (cause) =>
+              new WorktreeRecreateError({
+                worktreePath: taskFolder.projectPath,
+                branch,
+                cause,
+              }),
+          ),
+        );
+        if (recoveredProject) removed = yield* folderRemoved;
+      }
       yield* taskFolders
         .restore({
           taskFolder,
@@ -532,7 +529,17 @@ export const makeRestoreMissingWorktree = Effect.fn("makeRestoreMissingWorktree"
       recoveredRemoval = true;
     } else if (interrupted === null) {
       recoveredRemoval = yield* recoverStoppedRemoval(worktreePath, true).pipe(
-        Effect.mapError((cause) => new WorktreeRecreateError({ worktreePath, branch, cause })),
+        Effect.mapError((cause) =>
+          cause._tag === "PlatformError" && cause.reason._tag === "AlreadyExists"
+            ? new WorktreeRecreateError({
+                worktreePath,
+                branch,
+                keptFolder: worktreePath,
+                hasFiles: true,
+                cause,
+              })
+            : new WorktreeRecreateError({ worktreePath, branch, cause }),
+        ),
       );
     }
     const present =

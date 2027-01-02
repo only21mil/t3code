@@ -392,14 +392,11 @@ export const layer: Layer.Layer<
       });
       if (taskFolder !== null && branch != null) {
         yield* ensureProviderCanOpen;
-        const checkouts = [
-          ...(taskFolder.projectIsWorktree ? [taskFolder.projectPath] : []),
-          ...taskFolder.repositories.map((repository) => repository.worktreePath),
-        ].toSorted((left, right) => left.split(path.sep).length - right.split(path.sep).length);
-        for (const checkoutPath of checkouts) {
-          if (!(yield* fileSystem.exists(path.join(checkoutPath, ".git")))) {
-            yield* recoverStoppedCheckout(checkoutPath);
-          }
+        if (
+          taskFolder.projectIsWorktree &&
+          !(yield* fileSystem.exists(path.join(taskFolder.projectPath, ".git")))
+        ) {
+          yield* recoverStoppedCheckout(taskFolder.projectPath);
         }
         // Cleanup can remove any of the folder's checkouts; the linked project folder has none.
         yield* taskFolders.restore({

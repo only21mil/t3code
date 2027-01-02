@@ -11516,6 +11516,212 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         }),
     );
 
+    it.effect.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
+      "removes a worktree with an idle open writable fd when lsattr is unavailable or rejects ioctl",
+      () =>
+        Effect.gen(function* () {
+          const pathService = yield* Path.Path;
+          const childProcess = process.getBuiltinModule("node:child_process");
+          const fs = process.getBuiltinModule("node:fs");
+          const root = yield* makeTmpDir("git-worktrees-");
+          const mark = pathService.join(yield* makeTmpDir("git-worktree-admin-"), "t3-removing");
+          const { spawnSync } = childProcess;
+          const spawn = vi.spyOn(childProcess, "spawnSync");
+          yield* Effect.addFinalizer(() => Effect.sync(() => spawn.mockRestore()));
+
+          for (const mode of ["missing", "unsupported-ioctl"] as const) {
+            const worktreePath = pathService.join(root, `idle-fallback-${mode}`);
+            yield* writeTextFile(worktreePath, ".git", "gitdir: elsewhere\n");
+            yield* writeTextFile(worktreePath, "dev.log", "started\n");
+            const logPath = pathService.join(worktreePath, "dev.log");
+            const holder = childProcess.spawn(
+              process.execPath,
+              [
+                "-e",
+                "const fs = require('node:fs'); const fd = fs.openSync(process.argv[1], 'a'); console.log('ready'); setInterval(() => { void fd; }, 10_000);",
+                logPath,
+              ],
+              { cwd: root, stdio: ["ignore", "pipe", "ignore"] },
+            );
+            yield* Effect.addFinalizer(() =>
+              Effect.sync(() => {
+                holder.kill("SIGKILL");
+              }),
+            );
+            yield* Effect.promise(
+              () =>
+                new Promise<void>((resolve, reject) => {
+                  holder.stdout.once("data", () => resolve());
+                  holder.once("error", reject);
+                  holder.once("exit", () => reject(new Error("holder exited early")));
+                }),
+            );
+            spawn.mockImplementation((cmd, args, opts) => {
+              if (cmd === "lsattr") {
+                return mode === "missing"
+                  ? ({
+                      pid: 0,
+                      output: [null, "", ""],
+                      stdout: "",
+                      stderr: "",
+                      status: null,
+                      signal: null,
+                      error: Object.assign(new Error("spawnSync lsattr ENOENT"), {
+                        code: "ENOENT",
+                      }),
+                    } as ReturnType<typeof spawnSync>)
+                  : ({
+                      pid: 1,
+                      output: [null, "", ""],
+                      stdout: "",
+                      stderr: `lsattr: Operation not supported While reading flags on ${logPath}\n`,
+                      status: 0,
+                      signal: null,
+                    } as ReturnType<typeof spawnSync>);
+              }
+              return spawnSync(cmd, args, opts);
+            });
+
+            removeWorktreeContents(worktreePath, mark, process.pid);
+            assert.isFalse(fs.existsSync(worktreePath));
+            assert.isFalse(fs.existsSync(mark));
+          }
+        }),
+    );
+
+    it.effect.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
+      "removes a worktree with an active ignored-log writer on force or non-forced clean removal",
+      () =>
+        Effect.gen(function* () {
+          const pathService = yield* Path.Path;
+          const childProcess = process.getBuiltinModule("node:child_process");
+          const fs = process.getBuiltinModule("node:fs");
+          const root = yield* makeTmpDir("git-worktrees-");
+          const { initialBranch } = yield* initRepoWithCommit(root);
+          yield* writeTextFile(root, ".gitignore", "dev.log\n");
+          yield* git(root, ["add", ".gitignore"]);
+          yield* git(root, ["commit", "-m", "ignore dev.log"]);
+          const startAppender = (logPath: string) =>
+            Effect.acquireRelease(
+              Effect.promise(
+                () =>
+                  new Promise<ReturnType<typeof childProcess.spawn>>((resolve, reject) => {
+                    const writer = childProcess.spawn(
+                      process.execPath,
+                      [
+                        "-e",
+                        "const fs = require('node:fs'); const fd = fs.openSync(process.argv[1], 'a'); console.log('ready'); setInterval(() => { try { fs.writeSync(fd, 'tick\\n'); } catch {} }, 15);",
+                        logPath,
+                      ],
+                      { cwd: root, stdio: ["ignore", "pipe", "ignore"] },
+                    );
+                    writer.stdout.once("data", () => resolve(writer));
+                    writer.once("error", reject);
+                    writer.once("exit", () => reject(new Error("writer exited early")));
+                  }),
+              ),
+              (writer) => Effect.sync(() => writer.kill("SIGKILL")),
+            );
+
+          // Force removal passes --force to the worker and succeeds even while dev.log is written.
+          const forcedPath = pathService.join(root, "forced-log-writer");
+          yield* git(root, [
+            "worktree",
+            "add",
+            "-b",
+            "feature/forced-log",
+            forcedPath,
+            initialBranch,
+          ]);
+          const forcedLog = pathService.join(forcedPath, "dev.log");
+          yield* writeTextFile(forcedPath, "dev.log", "started\n");
+          yield* startAppender(forcedLog);
+          const forcedMark = pathService.join(
+            yield* makeTmpDir("git-worktree-admin-"),
+            "t3-removing",
+          );
+          removeWorktreeContents(forcedPath, forcedMark, process.pid, undefined, true);
+          assert.isFalse(fs.existsSync(forcedPath));
+          assert.isFalse(fs.existsSync(forcedMark));
+
+          // Non-forced removal ignores writes to gitignored dev.log while keeping tracked checks.
+          const cleanPath = pathService.join(root, "clean-ignored-writer");
+          yield* git(root, [
+            "worktree",
+            "add",
+            "-b",
+            "feature/clean-log",
+            cleanPath,
+            initialBranch,
+          ]);
+          const cleanLog = pathService.join(cleanPath, "dev.log");
+          yield* writeTextFile(cleanPath, "dev.log", "started\n");
+          yield* startAppender(cleanLog);
+          const cleanMark = pathService.join(
+            yield* makeTmpDir("git-worktree-admin-"),
+            "t3-removing",
+          );
+          removeWorktreeContents(cleanPath, cleanMark, process.pid, undefined, false);
+          assert.isFalse(fs.existsSync(cleanPath));
+          assert.isFalse(fs.existsSync(cleanMark));
+        }),
+    );
+
+    it.effect.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
+      "refuses non-forced removal when a tracked file is overwritten and closed during settling",
+      () =>
+        Effect.gen(function* () {
+          const pathService = yield* Path.Path;
+          const childProcess = process.getBuiltinModule("node:child_process");
+          const fs = process.getBuiltinModule("node:fs");
+          const root = yield* makeTmpDir("git-worktrees-");
+          const worktreePath = pathService.join(root, "closed-inplace-writer");
+          const mark = pathService.join(yield* makeTmpDir("git-worktree-admin-"), "t3-removing");
+          yield* writeTextFile(worktreePath, ".git", "gitdir: elsewhere\n");
+          yield* writeTextFile(worktreePath, "tracked.txt", "clean\n");
+          const filePath = pathService.join(worktreePath, "tracked.txt");
+          // Hold cwd inside the worktree so removal enters settling, then open, overwrite, and close.
+          const holder = childProcess.spawn(
+            process.execPath,
+            ["-e", "console.log('ready'); setInterval(() => {}, 10_000);"],
+            { cwd: worktreePath, stdio: ["ignore", "pipe", "ignore"] },
+          );
+          yield* Effect.addFinalizer(() =>
+            Effect.sync(() => {
+              holder.kill("SIGKILL");
+            }),
+          );
+          yield* Effect.promise(
+            () =>
+              new Promise<void>((resolve, reject) => {
+                holder.stdout.once("data", () => resolve());
+                holder.once("error", reject);
+                holder.once("exit", () => reject(new Error("holder exited early")));
+              }),
+          );
+          const { wait } = Atomics;
+          let wrote = false;
+          const waitSpy = vi.spyOn(Atomics, "wait").mockImplementation((buf, idx, val, timeout) => {
+            if (!wrote) {
+              wrote = true;
+              const fd = fs.openSync(filePath, "r+");
+              fs.writeSync(fd, "dirty!", 0, "utf8");
+              fs.closeSync(fd);
+            }
+            return wait(buf, idx, val, timeout);
+          });
+          yield* Effect.addFinalizer(() => Effect.sync(() => waitSpy.mockRestore()));
+
+          assert.throws(
+            () => removeWorktreeContents(worktreePath, mark, process.pid),
+            /EBUSY: resource busy or locked/,
+          );
+          assert.isTrue(wrote);
+          assert.equal(fs.readFileSync(filePath, "utf8"), "dirty!");
+          assert.isFalse(fs.existsSync(mark));
+        }),
+    );
+
     it.effect("falls back to moveTree on Windows when root rename throws EPERM", () =>
       Effect.gen(function* () {
         const pathService = yield* Path.Path;
@@ -12004,7 +12210,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           const adminDir = yield* makeTmpDir("git-worktree-admin-");
           const worktreePath = pathService.join(root, "my tree");
           const aside = pathService.join(root, "my tree.removing-stopped");
-          yield* writeTextFile(worktreePath, ".git", "gitdir: elsewhere\n");
+          yield* writeTextFile(worktreePath, ".git", `gitdir: ${adminDir}\n`);
           yield* writeTextFile(worktreePath, "app/node_modules/fresh.js", "newer");
           yield* writeTextFile(aside, "a/work.ts", "not committed");
           yield* writeTextFile(aside, "app/node_modules/old.js", "older");
@@ -12374,6 +12580,45 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         );
         assert.isFalse(NodeFS.existsSync(stoppedAside));
         assert.isFalse(NodeFS.existsSync(pathService.join(stoppedAdminDir, REMOVAL_MARK)));
+
+        // Even when the parent directory lacks list permission (+wx only, no +r), recovery locates
+        // the aside through <commonDir>/worktrees/ and preserves the untracked-file refusal.
+        if (HostProcess.Platform.defaultValue() === "linux" && process.geteuid?.() !== 0) {
+          const unlistableParent = pathService.join(worktreesRoot, "unlistable");
+          yield* fileSystem.makeDirectory(unlistableParent, { recursive: true });
+          yield* Effect.addFinalizer(() =>
+            fileSystem.chmod(unlistableParent, 0o755).pipe(Effect.ignore),
+          );
+          const hiddenPath = pathService.join(unlistableParent, "stopped-hidden");
+          yield* driver.createWorktree({
+            cwd,
+            path: hiddenPath,
+            refName: initialBranch,
+            newRefName: "feature/stopped-hidden",
+          });
+          const hiddenAdminDir = pathService.resolve(
+            hiddenPath,
+            (yield* git(hiddenPath, ["rev-parse", "--absolute-git-dir"])).trim(),
+          );
+          yield* writeTextFile(hiddenPath, "untracked.txt", "secret\n");
+          const hiddenAside = `${hiddenPath}.removing-def456`;
+          yield* writeTextFile(hiddenAdminDir, REMOVAL_MARK, hiddenAside);
+          yield* fileSystem.rename(hiddenPath, hiddenAside);
+          yield* fileSystem.chmod(unlistableParent, 0o300);
+
+          const hiddenError = yield* Effect.flip(
+            driver.removeWorktree({ cwd, path: hiddenPath, force: false }),
+          );
+          assert.include(hiddenError.detail, "contains modified or untracked files");
+          assert.isTrue(NodeFS.existsSync(pathService.join(hiddenPath, ".git")));
+          assert.equal(
+            yield* fileSystem.readFileString(pathService.join(hiddenPath, "untracked.txt")),
+            "secret\n",
+          );
+          assert.isFalse(NodeFS.existsSync(hiddenAside));
+          assert.isFalse(NodeFS.existsSync(pathService.join(hiddenAdminDir, REMOVAL_MARK)));
+          yield* fileSystem.chmod(unlistableParent, 0o755);
+        }
       }),
     );
 

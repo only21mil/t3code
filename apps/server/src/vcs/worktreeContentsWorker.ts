@@ -91,6 +91,7 @@ function refuseImmutableFlags(
   knownLinks: ReadonlySet<string>,
   directoryFlagsOnly: ReadonlyArray<string> = [],
   allowMoveTreeFallback = false,
+  onChmod?: (target: string) => void,
 ): ImmutableFlagResult {
   if (targets.length === 0 && directoryFlagsOnly.length === 0) return "ok";
   const childProcess = process.getBuiltinModule("node:child_process");
@@ -139,6 +140,7 @@ function refuseImmutableFlags(
           if (stat && !stat.isSymbolicLink()) {
             if (allowMoveTreeFallback && isForeignOwned(stat)) return "fallback-move-tree";
             fs.chmodSync(deniedPath, stat.mode);
+            onChmod?.(deniedPath);
           }
           continue;
         }
@@ -154,6 +156,7 @@ function refuseImmutableFlags(
           if (stat && (stat.isFile() || stat.isDirectory())) {
             if (allowMoveTreeFallback && isForeignOwned(stat)) return "fallback-move-tree";
             fs.chmodSync(unsupportedPath, stat.mode);
+            onChmod?.(unsupportedPath);
           }
           continue;
         }
@@ -221,6 +224,7 @@ function chmodFallback(
   target: string,
   stopOnForeign = false,
   parentDev?: number,
+  onChmod?: (target: string) => void,
 ): boolean {
   const stat = fs.lstatSync(target, { throwIfNoEntry: false });
   if (!stat || stat.isSymbolicLink()) return true;
@@ -236,13 +240,16 @@ function chmodFallback(
     return !stopOnForeign;
   }
   fs.chmodSync(target, stat.mode);
+  onChmod?.(target);
   if (stat.isDirectory()) {
     const dev =
       parentDev !== undefined && isSubvolumeOrMount(fs, stat, parentDev)
         ? stat.dev
         : (parentDev ?? stat.dev);
     for (const name of fs.readdirSync(target)) {
-      if (!chmodFallback(fs, NodePath.join(target, name), stopOnForeign, dev)) return false;
+      if (!chmodFallback(fs, NodePath.join(target, name), stopOnForeign, dev, onChmod)) {
+        return false;
+      }
     }
   }
   return true;
@@ -454,6 +461,7 @@ export function removeWorktreeContents(
   mark: string,
   serverPid: number,
   headState?: string,
+  force = false,
 ) {
   const fs = unpatchedFs();
   // A crashed server does not take this process with it, and its successor may already be undoing
@@ -539,19 +547,57 @@ export function removeWorktreeContents(
       ([rel, mtimeMs]) =>
         fs.lstatSync(NodePath.join(baseDir, rel), { throwIfNoEntry: false })?.mtimeMs !== mtimeMs,
     );
-  const fileStats = fs.existsSync("/proc/self/mountinfo")
-    ? new Map<string, readonly [ino: number, mtimeMs: number, ctimeMs: number, size: number]>()
-    : undefined;
+  const hasProc = fs.existsSync("/proc/self/mountinfo");
+  const fileStats =
+    !force && hasProc
+      ? new Map<string, readonly [ino: number, mtimeMs: number, ctimeMs: number, size: number]>()
+      : undefined;
   const seenWritableRels = new Set<string>();
+  const knownIgnoredRels = new Set<string>();
+  let sawLiveWriter = false;
   const recordWritableRels = (rels: ReadonlyArray<string>) => {
     if (fileStats === undefined) return;
     for (const rel of rels) {
       if (fileStats.has(rel)) seenWritableRels.add(rel);
     }
   };
-  const hasWritableFileChanged = (baseDir: string) => {
-    if (fileStats === undefined || seenWritableRels.size === 0) return false;
-    for (const rel of seenWritableRels) {
+  const refreshCtimeAfterChmod = (target: string) => {
+    if (fileStats === undefined) return;
+    const rel = NodePath.relative(worktreePath, target);
+    const baseline = fileStats.get(rel);
+    if (baseline === undefined) return;
+    const updated = fs.lstatSync(target, { throwIfNoEntry: false });
+    if (updated === undefined) return;
+    fileStats.set(rel, [baseline[0], baseline[1], updated.ctimeMs, baseline[3]]);
+  };
+  const filterNonIgnored = (baseDir: string, rels: ReadonlyArray<string>): string[] => {
+    const unknown = rels.filter((rel) => !knownIgnoredRels.has(rel));
+    if (unknown.length === 0) return [];
+    const result = process
+      .getBuiltinModule("node:child_process")
+      .spawnSync("git", ["check-ignore", "-z", "--stdin"], {
+        cwd: baseDir,
+        input: `${unknown.join("\0")}\0`,
+        encoding: "utf8",
+        maxBuffer: MAX_BUFFER_BYTES,
+        env: {
+          ...process.env,
+          LC_ALL: "C",
+          GIT_DIR: NodePath.join(baseDir, ".git"),
+          GIT_WORK_TREE: baseDir,
+        },
+      });
+    // Exit 1 means none ignored, 128 or spawn error means not a real repo: refuse conservatively.
+    if (result.error || result.status !== 0) return unknown;
+    const ignored = new Set(result.stdout.split("\0").filter((entry) => entry !== ""));
+    for (const rel of ignored) knownIgnoredRels.add(rel);
+    return unknown.filter((rel) => !ignored.has(rel));
+  };
+  const hasNonIgnoredFileChanged = (baseDir: string, rels: Iterable<string>) => {
+    if (fileStats === undefined) return false;
+    const changed: string[] = [];
+    for (const rel of rels) {
+      if (knownIgnoredRels.has(rel)) continue;
       const baseline = fileStats.get(rel);
       if (baseline === undefined) continue;
       const current = fs.lstatSync(NodePath.join(baseDir, rel), { throwIfNoEntry: false });
@@ -562,10 +608,10 @@ export function removeWorktreeContents(
         current.ctimeMs !== baseline[2] ||
         current.size !== baseline[3]
       ) {
-        return true;
+        changed.push(rel);
       }
     }
-    return false;
+    return changed.length > 0 && filterNonIgnored(baseDir, changed).length > 0;
   };
   const moveWhole = (from: string, to: string, beforeLock?: () => void) => {
     const isRootMove = from === worktreePath;
@@ -579,7 +625,8 @@ export function removeWorktreeContents(
           ? folder.dev
           : parentDev;
       refuseProtected(fs, directory, dev, folder, parentStickyOwner);
-      if (isRootMove) dirMtimes.push([NodePath.relative(from, directory), folder.mtimeMs]);
+      if (isRootMove && !force)
+        dirMtimes.push([NodePath.relative(from, directory), folder.mtimeMs]);
       const entries = fs.readdirSync(directory, { withFileTypes: true });
       if (entries.length > 0) fs.accessSync(directory, fs.constants.W_OK | fs.constants.X_OK);
       const stickyOwner = stickyForeignEuid(folder);
@@ -609,28 +656,36 @@ export function removeWorktreeContents(
       }
     };
     inspect(from);
-    const flagCheck = refuseImmutableFlags(fs, [from], knownLinks, [], isRootMove);
+    const onChmod = isRootMove ? refreshCtimeAfterChmod : undefined;
+    const flagCheck = refuseImmutableFlags(fs, [from], knownLinks, [], isRootMove, onChmod);
     if (flagCheck === "fallback-move-tree") {
       wholeFallbackMoveTree = true;
       throw fallbackMoveTreeSentinel;
     }
-    if (flagCheck === "fallback-chmod" && !chmodFallback(fs, from, isRootMove)) {
+    if (
+      flagCheck === "fallback-chmod" &&
+      !chmodFallback(fs, from, isRootMove, undefined, onChmod)
+    ) {
       wholeFallbackMoveTree = true;
       throw fallbackMoveTreeSentinel;
     }
     // Check `/proc` before writing the mark, locking HEAD, or renaming so killing the worker
     // during the scan leaves the checkout and `.git` untouched.
-    if (isRootMove) {
+    if (isRootMove && !force) {
       const live = findLiveWriters(fs, [worktreePath], ignoredPids);
       if (live.active) {
+        sawLiveWriter = true;
         // An idle shell, editor, stopping terminal, or process with an open log or database may
         // hold cwd or a writable descriptor without writing. Settle briefly and refuse only if a
-        // directory mtime moves, an open file changes in place, or the path is recreated.
+        // directory mtime moves, a non-ignored file changes in place, or the path is recreated.
         recordWritableRels(live.writableRels);
         const sleepBuf = new Int32Array(new SharedArrayBuffer(4));
         for (let attempt = 0; attempt < LIVE_WRITER_SETTLE_STEPS; attempt++) {
           stopWithServer();
-          if (hasDirMtimeChanged(worktreePath) || hasWritableFileChanged(worktreePath)) {
+          if (
+            hasDirMtimeChanged(worktreePath) ||
+            hasNonIgnoredFileChanged(worktreePath, seenWritableRels)
+          ) {
             throw ebusyError(worktreePath);
           }
           Atomics.wait(sleepBuf, 0, 0, LIVE_WRITER_POLL_MS);
@@ -638,7 +693,11 @@ export function removeWorktreeContents(
           recordWritableRels(recheck.writableRels);
           if (!recheck.active) break;
         }
-        if (hasDirMtimeChanged(worktreePath) || hasWritableFileChanged(worktreePath)) {
+        // Scan all recorded files so an open-write-close between descriptor polls is caught too.
+        if (
+          hasDirMtimeChanged(worktreePath) ||
+          (fileStats !== undefined && hasNonIgnoredFileChanged(worktreePath, fileStats.keys()))
+        ) {
           throw ebusyError(worktreePath);
         }
       }
@@ -683,11 +742,14 @@ export function removeWorktreeContents(
       asides.push(wholeAside);
       movedWhole = true;
       // Refuse before deleting anything if a writer recreated the path, changed directory mtimes,
-      // or wrote to an open file during the rename. `/proc` was already scanned before moving.
+      // or wrote to a non-ignored file during settling or the rename.
       if (
         fs.lstatSync(worktreePath, { throwIfNoEntry: false }) !== undefined ||
-        hasDirMtimeChanged(wholeAside) ||
-        hasWritableFileChanged(wholeAside)
+        (!force &&
+          (hasDirMtimeChanged(wholeAside) ||
+            (sawLiveWriter &&
+              fileStats !== undefined &&
+              hasNonIgnoredFileChanged(wholeAside, fileStats.keys()))))
       ) {
         throw ebusyError(worktreePath);
       }
