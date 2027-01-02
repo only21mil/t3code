@@ -27,6 +27,7 @@ import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import type * as ServerConfig from "../config.ts";
 import type * as ServerSettings from "../serverSettings.ts";
 import { makeIsManagedWorktreePath } from "../worktreesDirectory.ts";
+import { findStoppedRemovalAside, undoStoppedRemoval } from "../vcs/worktreeRemoval.ts";
 import { addSavedCheckout } from "../workspace/restoreMissingWorktree.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
 import {
@@ -376,8 +377,30 @@ export const layer: Layer.Layer<
         else yield* gitWorkflow.createWorktree({ cwd, refName, path: checkoutPath }, options);
       });
 
+      const recoverStoppedCheckout = Effect.fnUntraced(function* (targetPath: string) {
+        const stopped = yield* findStoppedRemovalAside(targetPath).pipe(
+          Effect.provideService(FileSystem.FileSystem, fileSystem),
+          Effect.provideService(Path.Path, path),
+        );
+        if (stopped === null) return false;
+        yield* ensureProviderCanOpen;
+        yield* undoStoppedRemoval(targetPath, stopped.adminDir).pipe(
+          Effect.provideService(FileSystem.FileSystem, fileSystem),
+          Effect.provideService(Path.Path, path),
+        );
+        return true;
+      });
       if (taskFolder !== null && branch != null) {
         yield* ensureProviderCanOpen;
+        const checkouts = [
+          ...(taskFolder.projectIsWorktree ? [taskFolder.projectPath] : []),
+          ...taskFolder.repositories.map((repository) => repository.worktreePath),
+        ].toSorted((left, right) => left.split(path.sep).length - right.split(path.sep).length);
+        for (const checkoutPath of checkouts) {
+          if (!(yield* fileSystem.exists(path.join(checkoutPath, ".git")))) {
+            yield* recoverStoppedCheckout(checkoutPath);
+          }
+        }
         // Cleanup can remove any of the folder's checkouts; the linked project folder has none.
         yield* taskFolders.restore({
           taskFolder,
@@ -387,16 +410,16 @@ export const layer: Layer.Layer<
             recreateCheckout({ cwd: repositoryPath, worktreePath: checkoutPath, branch }),
         });
       } else if (worktreePath != null && branch != null) {
+        const managed = yield* isManagedWorktreePath(worktreePath);
+        if (managed && !(yield* fileSystem.exists(path.join(worktreePath, ".git")))) {
+          yield* recoverStoppedCheckout(worktreePath);
+        }
+        const exists = yield* fileSystem.exists(worktreePath);
         // Recreated only where the server would have made it, as turn start does.
         // A failed removal can leave the folder without its checkout; only a file restore replaces it.
         const leftover =
-          restoreFiles &&
-          (yield* fileSystem.exists(worktreePath)) &&
-          !(yield* fileSystem.exists(path.join(worktreePath, ".git")));
-        if (
-          (leftover || !(yield* fileSystem.exists(worktreePath))) &&
-          (yield* isManagedWorktreePath(worktreePath))
-        ) {
+          restoreFiles && exists && !(yield* fileSystem.exists(path.join(worktreePath, ".git")));
+        if ((leftover || !exists) && managed) {
           yield* ensureProviderCanOpen;
           const project = yield* projects.get(context.thread.projectId);
           if (Option.isSome(project)) {

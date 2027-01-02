@@ -1036,3 +1036,36 @@ it.live("a plain worktree's rewind is refused while a submodule it would restore
     }),
   ),
 );
+
+it.live(
+  "recovers a stopped single-rename removal of a task-folder repository before rewinding",
+  () =>
+    withThread({ projectIsRepository: true }, (thread) =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const { path, folders, write, read } = thread;
+        yield* thread.turn(
+          1,
+          Effect.all([
+            write(path.join(folders.api, ".gitignore"), ".env\n"),
+            write(path.join(folders.api, "a.txt"), "1"),
+          ]),
+        );
+        const apiAdminDir = path.resolve(
+          folders.api,
+          (yield* thread.run(folders.api, "rev-parse", "--absolute-git-dir")).trim(),
+        );
+        yield* write(path.join(folders.api, ".env"), "KEEP=1\n");
+        const aside = `${folders.api}.removing-abc123`;
+        yield* write(path.join(apiAdminDir, "t3-removing"), aside);
+        yield* fileSystem.rename(folders.api, aside);
+
+        yield* thread.rewind(1);
+
+        assert.isTrue(yield* fileSystem.exists(path.join(folders.api, ".git")));
+        assert.equal(yield* read(path.join(folders.api, ".env")), "KEEP=1\n");
+        assert.isFalse(yield* fileSystem.exists(aside));
+        assert.isFalse(yield* fileSystem.exists(path.join(apiAdminDir, "t3-removing")));
+      }),
+    ),
+);

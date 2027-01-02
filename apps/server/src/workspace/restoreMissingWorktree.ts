@@ -16,7 +16,12 @@ import * as Schema from "effect/Schema";
 import * as ServerConfig from "../config.ts";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
-import { linkedAdminDir, REMOVAL_MARK, undoStoppedRemoval } from "../vcs/worktreeRemoval.ts";
+import {
+  findStoppedRemovalAside,
+  linkedAdminDir,
+  REMOVAL_MARK,
+  undoStoppedRemoval,
+} from "../vcs/worktreeRemoval.ts";
 import { scratchFolderRoot } from "../project/ManagedProjectFolders.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import { makeIsManagedWorktreePath } from "../worktreesDirectory.ts";
@@ -274,31 +279,20 @@ export const makeRestoreMissingWorktree = Effect.fn("makeRestoreMissingWorktree"
     Effect.provideService(Path.Path, path),
     Effect.orElseSucceed(() => null),
   );
-  const findStoppedRemovalForMissing = Effect.fn(
-    "restoreMissingWorktree.findStoppedRemovalForMissing",
-  )(
-    function* (worktreePath: string) {
-      const parent = yield* fileSystem.realPath(path.dirname(worktreePath));
-      const prefix = `${path.basename(worktreePath)}.removing-`;
-      for (const name of yield* fileSystem.readDirectory(parent)) {
-        if (!name.startsWith(prefix)) continue;
-        const aside = path.join(parent, name);
-        const stat = yield* fileSystem
-          .lstat(aside)
-          .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(null)));
-        if (stat?.type !== "Directory") continue;
-        const adminDir = Option.getOrNull(yield* linkedAdminDir(aside));
-        if (adminDir === null) continue;
-        const mark = yield* fileSystem
-          .readFileString(path.join(adminDir, REMOVAL_MARK))
-          .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(null)));
-        if (mark === aside) return { adminDir, removal: true, submodules: false };
-      }
-      return null;
+  const recoverStoppedRemoval = Effect.fn("restoreMissingWorktree.recoverStoppedRemoval")(
+    function* (worktreePath: string, requireManaged: boolean) {
+      if (requireManaged && !(yield* isManagedWorktreePath(worktreePath))) return false;
+      const stopped = yield* findStoppedRemovalAside(worktreePath).pipe(
+        Effect.provideService(FileSystem.FileSystem, fileSystem),
+        Effect.provideService(Path.Path, path),
+      );
+      if (stopped === null) return false;
+      yield* undoStoppedRemoval(worktreePath, stopped.adminDir).pipe(
+        Effect.provideService(FileSystem.FileSystem, fileSystem),
+        Effect.provideService(Path.Path, path),
+      );
+      return true;
     },
-    Effect.provideService(FileSystem.FileSystem, fileSystem),
-    Effect.provideService(Path.Path, path),
-    Effect.orElseSucceed(() => null),
   );
   const finishInterrupted = Effect.fn("restoreMissingWorktree.finishInterrupted")(
     function* (checkout: { readonly cwd: string; readonly worktreePath: string }) {
@@ -424,6 +418,24 @@ export const makeRestoreMissingWorktree = Effect.fn("makeRestoreMissingWorktree"
     const taskFolder = yield* taskFolders.find(worktreePath).pipe(Effect.orElseSucceed(() => null));
     if (taskFolder !== null) {
       if (branch === null) return;
+      // Recover any stopped single-rename removal before checking removed state or calling
+      // taskFolders.restore, which would otherwise prune the admin dir and strand the aside.
+      const taskCheckouts = [
+        ...(taskFolder.projectIsWorktree ? [taskFolder.projectPath] : []),
+        ...taskFolder.repositories.map((repository) => repository.worktreePath),
+      ].toSorted((left, right) => left.split(path.sep).length - right.split(path.sep).length);
+      for (const checkoutPath of taskCheckouts) {
+        const hasGit = yield* fileSystem
+          .exists(path.join(checkoutPath, ".git"))
+          .pipe(Effect.orElseSucceed(() => true));
+        if (!hasGit) {
+          yield* recoverStoppedRemoval(checkoutPath, false).pipe(
+            Effect.mapError(
+              (cause) => new WorktreeRecreateError({ worktreePath: checkoutPath, branch, cause }),
+            ),
+          );
+        }
+      }
       // An empty plain project folder lost only its repositories, so it counts only when gone.
       const folderRemoved = taskFolder.projectIsWorktree
         ? isRemovedWorktree(fileSystem, path, worktreePath)
@@ -508,25 +520,28 @@ export const makeRestoreMissingWorktree = Effect.fn("makeRestoreMissingWorktree"
           )
         : fileSystem.exists(worktreePath)
     ).pipe(Effect.orElseSucceed(() => true));
-    const leftover = exists && (yield* isLeftoverFolder(worktreePath));
-    const interrupted = exists
-      ? !leftover
-        ? yield* findInterrupted(worktreePath)
-        : null
-      : (yield* isManagedWorktreePath(worktreePath))
-        ? yield* findStoppedRemovalForMissing(worktreePath)
-        : null;
+    let leftover = exists && (yield* isLeftoverFolder(worktreePath));
+    const interrupted = exists && !leftover ? yield* findInterrupted(worktreePath) : null;
+    let recoveredRemoval = false;
     if (interrupted?.removal) {
       yield* undoStoppedRemoval(worktreePath, interrupted.adminDir).pipe(
         Effect.provideService(FileSystem.FileSystem, fileSystem),
         Effect.provideService(Path.Path, path),
         Effect.mapError((cause) => new WorktreeRecreateError({ worktreePath, branch, cause })),
       );
+      recoveredRemoval = true;
+    } else if (interrupted === null) {
+      recoveredRemoval = yield* recoverStoppedRemoval(worktreePath, true).pipe(
+        Effect.mapError((cause) => new WorktreeRecreateError({ worktreePath, branch, cause })),
+      );
     }
     const present =
       exists ||
-      (interrupted?.removal === true &&
+      (recoveredRemoval &&
         (yield* fileSystem.exists(worktreePath).pipe(Effect.orElseSucceed(() => true))));
+    if (recoveredRemoval) {
+      leftover = present && (yield* isLeftoverFolder(worktreePath));
+    }
     const pending = branch !== null && interrupted?.submodules === true;
     const hasGit = fileSystem.exists(path.join(worktreePath, ".git"));
     const noCheckout =

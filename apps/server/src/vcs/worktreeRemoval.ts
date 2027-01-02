@@ -141,6 +141,60 @@ export const hasPendingRemovalAside = Effect.fn("WorktreeRemoval.hasPendingRemov
 );
 
 /**
+ * Finds a stopped single-rename removal sibling for `worktreePath`, verifying that the sibling's
+ * admin directory marker names the sibling and its `gitdir` backlink points back to
+ * `worktreePath/.git` so a sibling like `topic.removing-old` is never mistaken for `topic`.
+ */
+export const findStoppedRemovalAside = Effect.fn("WorktreeRemoval.findStoppedRemovalAside")(
+  function* (worktreePath: string) {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const parent = yield* fileSystem.realPath(path.dirname(worktreePath));
+    const expectedRoot = path.join(parent, path.basename(worktreePath));
+    const prefix = `${path.basename(worktreePath)}.removing-`;
+    const isWindows = yield* HostProcess.isWindows;
+    const normalize = (target: string) => (isWindows ? target.toLowerCase() : target);
+    for (const name of yield* fileSystem.readDirectory(parent)) {
+      if (!name.startsWith(prefix)) continue;
+      const aside = path.join(parent, name);
+      const stat = yield* fileSystem
+        .lstat(aside)
+        .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(null)));
+      if (stat?.type !== "Directory") continue;
+      const adminDir = Option.getOrNull(yield* linkedAdminDir(aside));
+      if (adminDir === null) continue;
+      const mark = yield* fileSystem
+        .readFileString(path.join(adminDir, REMOVAL_MARK))
+        .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(null)));
+      if (mark === null || !path.isAbsolute(mark)) continue;
+      const markParent = yield* fileSystem
+        .realPath(path.dirname(mark))
+        .pipe(Effect.orElseSucceed(() => path.dirname(mark)));
+      if (normalize(path.join(markParent, path.basename(mark))) !== normalize(aside)) continue;
+      const gitdir = yield* fileSystem
+        .readFileString(path.join(adminDir, "gitdir"))
+        .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(null)));
+      if (gitdir === null) continue;
+      const backlink = path.resolve(adminDir, gitdir.trim());
+      if (path.basename(backlink) !== ".git") continue;
+      const backlinkRoot = path.dirname(backlink);
+      const backlinkParent = yield* fileSystem
+        .realPath(path.dirname(backlinkRoot))
+        .pipe(Effect.orElseSucceed(() => path.dirname(backlinkRoot)));
+      if (
+        normalize(path.join(backlinkParent, path.basename(backlinkRoot))) !==
+        normalize(expectedRoot)
+      ) {
+        continue;
+      }
+      return { adminDir, aside, root: expectedRoot };
+    }
+    return null;
+  },
+  Effect.orElseSucceed(() => null),
+);
+
+/**
  * Puts back the files of a removal that was killed while it moved them (see
  * `worktreeContentsWorker.ts`). Hold the worktree's workspace lease: a running removal has the
  * same mark. The worker finishes one folder before the next, so only the folders on one path are
@@ -350,26 +404,6 @@ export const removeLinkedWorktree = Effect.fn("WorktreeRemoval.removeLinkedWorkt
       Effect.mapError((cause) => refuse(`failed to replace '${gitFile}'`, cause)),
     );
   }
-  const linked = yield* fileSystem.stat(gitFile).pipe(
-    Effect.map((info) => info.type === "File"),
-    Effect.orElseSucceed(() => false),
-  );
-  if (!linked) {
-    return yield* input.run(
-      [
-        // Git's own check honors status.showUntrackedFiles=no and would delete untracked files.
-        "-c",
-        "status.showUntrackedFiles=normal",
-        "worktree",
-        "remove",
-        ...(input.force ? ["--force"] : []),
-        "--",
-        worktreePath,
-      ],
-      input.cwd,
-    );
-  }
-
   const gitOutput = (cwd: string, args: ReadonlyArray<string>, env?: NodeJS.ProcessEnv) =>
     input
       .execute({
@@ -399,6 +433,103 @@ export const removeLinkedWorktree = Effect.fn("WorktreeRemoval.removeLinkedWorkt
           ),
           Effect.orElseSucceed(() => false),
         );
+  // Git counts the file's existence as a lock. T3 passes at most one
+  // `--force`, which never removes a locked worktree. Anything but a
+  // confirmed absence refuses.
+  const refuseIfLocked = Effect.fn("WorktreeRemoval.refuseIfLocked")(function* (
+    targetPath: string,
+    targetAdminDir: string,
+  ) {
+    const lockFile = path.join(targetAdminDir, "locked");
+    const locked = yield* fileSystem.stat(lockFile).pipe(
+      Effect.as(true),
+      Effect.catch((error) =>
+        error.reason._tag === "NotFound"
+          ? Effect.succeed(false)
+          : Effect.fail(refuse(`cannot inspect the lock of '${targetPath}'`, error)),
+      ),
+    );
+    if (!locked) return;
+    const reason = (yield* fileSystem.readFileString(lockFile).pipe(Effect.option)).pipe(
+      Option.map((text) => text.trim()),
+      Option.getOrElse(() => ""),
+    );
+    // Storage cleanup reports only the first line. The reason alone cannot prove the lock is stale.
+    if (CREATION_LOCK_REASON.test(reason)) {
+      return yield* refuse(
+        `cannot remove a locked working tree (${reason}). If T3 worktree creation was interrupted, confirm this is still your lock and that Git and all hooks have stopped. Save any local work, run 'git worktree unlock -- .' from the worktree root, then retry cleanup.`,
+      );
+    }
+    return yield* refuse(
+      reason === ""
+        ? "cannot remove a locked working tree;\nuse 'remove -f -f' to override or unlock first"
+        : `cannot remove a locked working tree, lock reason: ${reason}\nuse 'remove -f -f' to override or unlock first`,
+    );
+  });
+  const belongsToRepository = (commonDir: string) =>
+    samePath(input.cwd, commonDir).pipe(
+      Effect.flatMap((same) =>
+        same
+          ? Effect.succeed(true)
+          : gitOutput(input.cwd, ["rev-parse", "--git-common-dir"]).pipe(
+              Effect.flatMap((stdout) =>
+                samePath(path.resolve(input.cwd, stdout.replace(/\n$/, "")), commonDir),
+              ),
+              Effect.orElseSucceed(() => false),
+            ),
+      ),
+    );
+  let linked = yield* fileSystem.stat(gitFile).pipe(
+    Effect.map((info) => info.type === "File"),
+    Effect.orElseSucceed(() => false),
+  );
+  if (!linked) {
+    const stopped = yield* findStoppedRemovalAside(worktreePath);
+    if (stopped !== null) {
+      const commonDir = yield* fileSystem
+        .readFileString(path.join(stopped.adminDir, "commondir"))
+        .pipe(
+          Effect.map((text) => path.resolve(stopped.adminDir, text.trim())),
+          Effect.catch(() =>
+            gitOutput(stopped.aside, ["rev-parse", "--git-common-dir"]).pipe(
+              Effect.map((stdout) => path.resolve(stopped.aside, stdout.replace(/\n$/, ""))),
+            ),
+          ),
+          Effect.option,
+        );
+      const ownsStopped =
+        Option.isSome(commonDir) &&
+        (yield* belongsToRepository(commonDir.value)) &&
+        (yield* samePath(path.dirname(stopped.adminDir), path.join(commonDir.value, "worktrees")));
+      if (ownsStopped) {
+        yield* refuseIfLocked(worktreePath, stopped.adminDir);
+        yield* undoStoppedRemoval(worktreePath, stopped.adminDir).pipe(
+          Effect.mapError((cause) =>
+            refuse(`failed to undo an earlier removal of '${worktreePath}'`, cause),
+          ),
+        );
+        linked = yield* fileSystem.stat(gitFile).pipe(
+          Effect.map((info) => info.type === "File"),
+          Effect.orElseSucceed(() => false),
+        );
+      }
+    }
+  }
+  if (!linked) {
+    return yield* input.run(
+      [
+        // Git's own check honors status.showUntrackedFiles=no and would delete untracked files.
+        "-c",
+        "status.showUntrackedFiles=normal",
+        "worktree",
+        "remove",
+        ...(input.force ? ["--force"] : []),
+        "--",
+        worktreePath,
+      ],
+      input.cwd,
+    );
+  }
 
   // A registered worktree of this repository: its `.git` file names an admin
   // directory under the common `worktrees/`, whose `gitdir` points back.
@@ -415,13 +546,7 @@ export const removeLinkedWorktree = Effect.fn("WorktreeRemoval.removeLinkedWorkt
     worktreePath,
     (yield* gitOutput(worktreePath, ["rev-parse", "--git-common-dir"])).replace(/\n$/, ""),
   );
-  if (!(yield* samePath(input.cwd, commonDir))) {
-    const cwdCommonDir = path.resolve(
-      input.cwd,
-      (yield* gitOutput(input.cwd, ["rev-parse", "--git-common-dir"])).replace(/\n$/, ""),
-    );
-    if (!(yield* samePath(cwdCommonDir, commonDir))) return yield* notAWorktree;
-  }
+  if (!(yield* belongsToRepository(commonDir))) return yield* notAWorktree;
   const pointsBack = yield* fileSystem.readFileString(path.join(adminDir, "gitdir")).pipe(
     // Folders, not `.git` files: a hard-linked copy of the checkout shares its `.git` file.
     Effect.flatMap((gitdir) => {
@@ -434,35 +559,7 @@ export const removeLinkedWorktree = Effect.fn("WorktreeRemoval.removeLinkedWorkt
   );
   if (!pointsBack || !(yield* samePath(path.dirname(adminDir), path.join(commonDir, "worktrees"))))
     return yield* notAWorktree;
-  // Git counts the file's existence as a lock. T3 passes at most one
-  // `--force`, which never removes a locked worktree. Anything but a
-  // confirmed absence refuses.
-  const lockFile = path.join(adminDir, "locked");
-  const locked = yield* fileSystem.stat(lockFile).pipe(
-    Effect.as(true),
-    Effect.catch((error) =>
-      error.reason._tag === "NotFound"
-        ? Effect.succeed(false)
-        : Effect.fail(refuse(`cannot inspect the lock of '${worktreePath}'`, error)),
-    ),
-  );
-  if (locked) {
-    const reason = (yield* fileSystem.readFileString(lockFile).pipe(Effect.option)).pipe(
-      Option.map((text) => text.trim()),
-      Option.getOrElse(() => ""),
-    );
-    // Storage cleanup reports only the first line. The reason alone cannot prove the lock is stale.
-    if (CREATION_LOCK_REASON.test(reason)) {
-      return yield* refuse(
-        `cannot remove a locked working tree (${reason}). If T3 worktree creation was interrupted, confirm this is still your lock and that Git and all hooks have stopped. Save any local work, run 'git worktree unlock -- .' from the worktree root, then retry cleanup.`,
-      );
-    }
-    return yield* refuse(
-      reason === ""
-        ? "cannot remove a locked working tree;\nuse 'remove -f -f' to override or unlock first"
-        : `cannot remove a locked working tree, lock reason: ${reason}\nuse 'remove -f -f' to override or unlock first`,
-    );
-  }
+  yield* refuseIfLocked(worktreePath, adminDir);
   // Moving the rest aside as well would leave the first removal's files behind for good.
   yield* undoStoppedRemoval(worktreePath, adminDir).pipe(
     Effect.mapError((cause) =>
