@@ -134,7 +134,11 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 
-import { CAPTAIN_CLAIM_RELEASED_CAUSE, originalTaskId } from "../orchestration-v2/captain.ts";
+import {
+  isCaptainClaimReleasedError,
+  originalTaskId,
+  stoppedClaimIdsFromEvents,
+} from "../orchestration-v2/captain.ts";
 import * as ServerConfig from "../config.ts";
 import { withVisibleDel } from "../orchestration-v2/ContextHandoffDelivery.ts";
 import * as ContextHandoffService from "../orchestration-v2/ContextHandoffService.ts";
@@ -5228,6 +5232,15 @@ const make = Effect.gen(function* () {
             commandId,
             reason,
             stoppedBy,
+            claimStopIds: stoppedClaimIdsFromEvents(input.threadId, stopped.storedEvents),
+            ...(scope.captainClaimId === undefined
+              ? {}
+              : {
+                  expectedCaptainClaim: {
+                    threadId: input.threadId,
+                    claimId: scope.captainClaimId,
+                  },
+                }),
           });
           return stopped;
         }).pipe(
@@ -5244,11 +5257,7 @@ const make = Effect.gen(function* () {
                   ),
                 );
               }
-              if (
-                scope.captainClaimId !== undefined &&
-                error._tag === "OrchestratorDispatchError" &&
-                error.cause === CAPTAIN_CLAIM_RELEASED_CAUSE
-              ) {
+              if (scope.captainClaimId !== undefined && isCaptainClaimReleasedError(error)) {
                 return Ref.set(claimReleased, true).pipe(Effect.as(undefined));
               }
               return stopFailed(error);

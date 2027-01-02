@@ -1165,11 +1165,14 @@ function hasTitleSetBeforeFirstMessage(
   );
 }
 
-function delegatedTasksStopEffect(command: {
-  readonly commandId: CommandId;
-  readonly threadId: ThreadId;
-  readonly reason?: string | undefined;
-}): PendingOrchestrationEffectV2 {
+function delegatedTasksStopEffect(
+  command: {
+    readonly commandId: CommandId;
+    readonly threadId: ThreadId;
+    readonly reason?: string | undefined;
+  },
+  claimStopIds: ReadonlyArray<string>,
+): PendingOrchestrationEffectV2 {
   return {
     id: `effect:${command.commandId}:delegated-tasks.stop`,
     commandId: command.commandId,
@@ -1177,6 +1180,7 @@ function delegatedTasksStopEffect(command: {
     request: {
       type: "delegated-tasks.stop",
       ...(command.reason === undefined ? {} : { reason: command.reason }),
+      claimStopIds,
     },
   };
 }
@@ -18886,7 +18890,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...input.projection,
       },
     ).thread;
-    if (!isCaptainHere(latestThread) || !latestThread.linkedThreads?.length) return;
+    if (!isCaptainHere(latestThread) || !latestThread.linkedThreads?.length) return [];
     const now = yield* DateTime.now;
     const linkedThreads = latestThread.linkedThreads.map((claim) => {
       const { stopReason: _previousReason, ...rest } = claim;
@@ -18907,6 +18911,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       occurredAt: now,
       payload: { ...latestThread, linkedThreads },
     });
+    return linkedThreads.map((claim) => claim.claimId);
   });
 
   const dispatchInterruptUnresponsive = Effect.fn("Orchestrator.dispatchInterruptUnresponsive")(
@@ -19978,18 +19983,22 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const projection = { ...records, turnItems };
     if (projection.thread.deletedAt !== null) return undefined;
     yield* checkExpectedParent(command, projection.thread);
-    if (
-      command.expectedCaptainClaimId !== undefined &&
-      projection.thread.delegatedFrom?.claimId !== command.expectedCaptainClaimId
-    ) {
-      return yield* new OrchestratorDispatchError({
-        commandId: command.commandId,
-        commandType: command.type,
-        cause: CAPTAIN_CLAIM_RELEASED_CAUSE,
-      });
+    if (command.expectedCaptainClaimId !== undefined) {
+      const claimThread =
+        command.expectedCaptainClaimThreadId === undefined ||
+        command.expectedCaptainClaimThreadId === command.threadId
+          ? projection.thread
+          : yield* findThread(command.expectedCaptainClaimThreadId);
+      if (claimThread?.delegatedFrom?.claimId !== command.expectedCaptainClaimId) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: CAPTAIN_CLAIM_RELEASED_CAUSE,
+        });
+      }
     }
     // Queued after the interrupt, since a thread's effects run in order.
-    const stopDelegatedTasks =
+    const enqueueStopDelegatedTasks = (claimStopIds: ReadonlyArray<string>) =>
       command.stopDelegatedTasks === false ||
       // A captain has no record of a thread that was idle when it took it over.
       (projection.thread.captain == null &&
@@ -19999,7 +20008,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             (task.childThreadId !== null || task.remoteChild !== undefined),
         ))
         ? Effect.void
-        : Ref.update(effects, (existing) => [...existing, delegatedTasksStopEffect(command)]);
+        : Ref.update(effects, (existing) => [
+            ...existing,
+            delegatedTasksStopEffect(command, claimStopIds),
+          ]);
     const latestRun = projection.runs.findLast((run) => run.status !== "queued");
     const target =
       projection.runs.findLast(
@@ -20040,8 +20052,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         yield* Ref.update(events, (existing) => [...existing, ...written]);
         yield* Ref.update(effects, (existing) => [...existing, ...enqueued]);
         yield* cancelIdleOrphans({ command, events, projection });
-        yield* stopDelegatedTasks;
-        yield* markClaimedStopsOwed({ command, events, projection });
+        const claimStopIds = yield* markClaimedStopsOwed({ command, events, projection });
+        yield* enqueueStopDelegatedTasks(claimStopIds);
         return interrupted.value;
       }
       yield* Effect.logWarning("thread.stop could not interrupt the running turn", {
@@ -20107,8 +20119,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
     yield* holdStoppedThread({ command, events, projection, cohortRunIds: [], now });
     yield* cancelIdleOrphans({ command, events, projection });
-    yield* stopDelegatedTasks;
-    yield* markClaimedStopsOwed({ command, events, projection });
+    const claimStopIds = yield* markClaimedStopsOwed({ command, events, projection });
+    yield* enqueueStopDelegatedTasks(claimStopIds);
     return undefined;
   });
 
@@ -22708,10 +22720,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                   .getThread(command.threadId)
                   .pipe(mapDispatchError(command)),
               };
-          yield* markClaimedStopsOwed({ command, events, projection: claimProjection });
+          const claimStopIds = yield* markClaimedStopsOwed({
+            command,
+            events,
+            projection: claimProjection,
+          });
           yield* Ref.update(effects, (existing) => [
             ...existing,
-            delegatedTasksStopEffect(command),
+            delegatedTasksStopEffect(command, claimStopIds),
           ]);
         }
         break;
@@ -23755,6 +23771,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const result = yield* dispatch;
       yield* endCaptainThreadWatches(command);
       return result;
+    }
+    if (
+      command.type === "thread.stop" &&
+      command.expectedCaptainClaimThreadId !== undefined &&
+      command.expectedCaptainClaimThreadId !== command.threadId
+    ) {
+      // Lock the claimed lead before the descendant so takeover serializes with stopping workers.
+      return yield* threadDispatch.withLock(command.expectedCaptainClaimThreadId, dispatch);
     }
     const dispatchWithFamily = withFamilyLocks(commandThreadId(command), (familyIds) =>
       dispatchWithReceiptEffect(command, familyIds),

@@ -34,7 +34,10 @@ import * as McpHttpServer from "../mcp/McpHttpServer.ts";
 import { CodexProviderCapabilities } from "../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
-import { CAPTAIN_CLAIM_RELEASED_CAUSE } from "../orchestration-v2/captain.ts";
+import {
+  CAPTAIN_CLAIM_RELEASED_CAUSE,
+  stoppedClaimIdsFromEvents,
+} from "../orchestration-v2/captain.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
@@ -1424,6 +1427,154 @@ live(
   Effect.gen(function* () {
     const { here } = yield* setup({ access: "auto" });
     assert.strictEqual((yield* move(here, "take").pipe(Effect.flip)).reason, "link_access");
+  }),
+);
+
+live(
+  "replaying a legacy delegated-tasks.stop without claimStopIds still stops a recorded claimed run",
+  Effect.gen(function* () {
+    const { here, there } = yield* setup();
+    yield* here.remote.start();
+    yield* there.startActiveRun(loginId);
+    yield* move(here, "take");
+    assert.lengthOf(yield* tasks(here), 1);
+    // Simulate a pre-upgrade delegated-tasks.stop effect: no markClaimedStopsOwed ran
+    // and claimStopIds is undefined.
+    yield* here.threads.stopDelegatedTasks({
+      threadId: captainId,
+      commandId: CommandId.make("command:legacy-stop-replay"),
+      reason: undefined,
+      stoppedBy: undefined,
+    });
+    const [afterLocalStop] = yield* tasks(here);
+    assert.strictEqual(afterLocalStop?.status, "interrupted");
+    assert.isUndefined((yield* here.read(captainId)).linkedThreads?.[0]?.stoppedThere);
+    yield* until(
+      there,
+      loginId,
+      there.threads.getThreadRecords(loginId, ["turnItems"]),
+      ({ turnItems }) => turnItems.some((item) => item.type === "run_interrupt_request"),
+    );
+    yield* until(
+      here,
+      captainId,
+      tasks(here),
+      ([current]) => current?.remoteChild?.stoppedThere === true,
+    );
+  }),
+);
+
+live(
+  "stopDelegatedTasks stops interrupting workers once the claimed lead is taken back",
+  Effect.gen(function* () {
+    const { here, there } = yield* setup();
+    yield* move(here, "take");
+    const [claim] = (yield* here.read(captainId)).linkedThreads!;
+    assert.isDefined(claim);
+    const worker1 = ThreadId.make("thread:worker-1");
+    const worker2 = ThreadId.make("thread:worker-2");
+    const lead = yield* there.read(loginId);
+    const now = yield* DateTime.now;
+    const sink = Context.get(there.context, EventSink.EventSinkV2);
+    for (const workerId of [worker1, worker2]) {
+      yield* sink.write({
+        commandId: CommandId.make(`command:create:${workerId}`),
+        events: [
+          {
+            id: EventId.make(`event:create:${workerId}`),
+            type: "thread.created",
+            threadId: workerId,
+            providerInstanceId: instanceId,
+            occurredAt: now,
+            payload: {
+              ...lead,
+              id: workerId,
+              title: workerId,
+              delegatedFrom: undefined,
+              lineage: {
+                rootThreadId: loginId,
+                parentThreadId: loginId,
+                relationshipToParent: "subagent",
+              },
+            },
+          },
+        ],
+      });
+      yield* there.startActiveRun(workerId);
+    }
+    yield* there.threads.dispatch({
+      type: "thread.captain.assign",
+      commandId: CommandId.make("command:take-back-before-worker-stops"),
+      threadId: loginId,
+      captainThreadId: null,
+    });
+    const error = yield* there.threads
+      .stopDelegatedTasks({
+        threadId: loginId,
+        commandId: CommandId.make("command:stop-after-takeback"),
+        expectedCaptainClaim: { threadId: loginId, claimId: claim!.claimId },
+      })
+      .pipe(Effect.flip);
+    assert.strictEqual(error._tag, "OrchestratorDispatchError");
+    assert.strictEqual(error.cause, CAPTAIN_CLAIM_RELEASED_CAUSE);
+    for (const workerId of [worker1, worker2]) {
+      const records = yield* there.threads.getThreadRecords(workerId, ["runs", "turnItems"]);
+      assert.isFalse(records.turnItems.some((item) => item.type === "run_interrupt_request"));
+      assert.strictEqual(records.runs[0]?.status, "running");
+    }
+  }),
+);
+
+live(
+  "retrying a stop does not interrupt a recorded remote task claimed after the original stop",
+  Effect.gen(function* () {
+    const { here, there } = yield* setup();
+    yield* here.remote.start();
+    yield* move(here, "take");
+    const stopCommandId = CommandId.make("command:stop-captain-before-recorded-claim");
+    yield* here.threads.dispatch({
+      type: "thread.stop",
+      commandId: stopCommandId,
+      threadId: captainId,
+      stopDelegatedTasks: false,
+    });
+    const laterId = ThreadId.make("thread:later-recorded");
+    yield* there.addThread(laterId);
+    yield* there.startActiveRun(laterId);
+    yield* here.claims.move({
+      captainThreadId: captainId,
+      environmentId: box.environmentId,
+      threadId: laterId,
+      move: "take",
+    });
+    const laterTaskBefore = (yield* tasks(here)).find(
+      (task) => task.remoteChild?.threadId === laterId,
+    );
+    assert.strictEqual(laterTaskBefore?.status, "running");
+    // Replay the original stop receipt and run stopDelegatedTasks with the claims it covered.
+    const replayed = yield* here.threads.dispatch({
+      type: "thread.stop",
+      commandId: stopCommandId,
+      threadId: captainId,
+      stopDelegatedTasks: false,
+    });
+    yield* here.threads.stopDelegatedTasks({
+      threadId: captainId,
+      commandId: stopCommandId,
+      claimStopIds: stoppedClaimIdsFromEvents(captainId, replayed.storedEvents),
+    });
+    const laterTaskAfter = (yield* tasks(here)).find(
+      (task) => task.remoteChild?.threadId === laterId,
+    );
+    assert.strictEqual(laterTaskAfter?.status, "running");
+    assert.isNull(laterTaskAfter?.result ?? null);
+    assert.isUndefined(laterTaskAfter?.remoteChild?.stoppedThere);
+    const { runs, turnItems } = yield* there.threads.getThreadRecords(laterId, [
+      "runs",
+      "turnItems",
+    ]);
+    assert.isFalse(turnItems.some((item) => item.type === "run_interrupt_request"));
+    assert.strictEqual(runs[0]?.status, "running");
   }),
 );
 

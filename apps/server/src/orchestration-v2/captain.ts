@@ -10,6 +10,7 @@ import {
   type OrchestrationV2AppThread,
   type OrchestrationV2Command,
   type OrchestrationV2ConversationMessage,
+  type OrchestrationV2DomainEvent,
   type OrchestrationV2ProjectedTurnItem,
   type OrchestrationV2ThreadShell,
   type OrchestrationV2TurnItem,
@@ -386,6 +387,30 @@ export const isRunBy = (
 
 /** Failure cause when a linked captain's stop races with the user taking the thread back. */
 export const CAPTAIN_CLAIM_RELEASED_CAUSE = "Another captain, or the user, runs this thread now.";
+
+export const isCaptainClaimReleasedError = (error: unknown): boolean =>
+  typeof error === "object" &&
+  error !== null &&
+  "_tag" in error &&
+  error._tag === "OrchestratorDispatchError" &&
+  "cause" in error &&
+  error.cause === CAPTAIN_CLAIM_RELEASED_CAUSE;
+
+/** Claims whose whole-thread stop was committed by this `thread.stop` or `run.interrupt`. */
+export const stoppedClaimIdsFromEvents = (
+  threadId: ThreadId,
+  storedEvents: ReadonlyArray<{ readonly event: OrchestrationV2DomainEvent }>,
+): ReadonlyArray<string> => {
+  const lastTags = storedEvents.findLast(
+    ({ event }) => event.threadId === threadId && event.type === "thread.tags-updated",
+  );
+  if (lastTags?.event.type !== "thread.tags-updated" || !isCaptainHere(lastTags.event.payload)) {
+    return [];
+  }
+  return (lastTags.event.payload.linkedThreads ?? []).flatMap((claim) =>
+    claim.stoppedThere === false ? [claim.claimId] : [],
+  );
+};
 
 /** Whether this captain runs the thread it took over from a linked environment under this claim. */
 export const holdsClaim = (
