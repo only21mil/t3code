@@ -737,7 +737,8 @@ private constructor(
     private val UL_RE = Regex("^(\\s*)[-*+]\\s+(.*)$")
     private val OL_RE = Regex("^(\\s*)(\\d+)[.)]\\s+(.*)$")
     private val TASK_RE = Regex("^\\[([ xX])]\\s+(.*)$")
-    private val TABLE_SEP_RE = Regex("^\\|?(\\s*:?-+:?\\s*\\|)+(\\s*:?-+:?\\s*)?\\|?$")
+    // Reject unordered list items like `- | -`, which interrupt a paragraph in GFM.
+    private val TABLE_SEP_RE = Regex("^(?!\\s*-\\s)\\|?(\\s*:?-+:?\\s*\\|)+(\\s*:?-+:?\\s*)?\\|?$")
     private val ESCAPE_RE = Regex("\\\\([!-/:-@\\[-`{-~])")
     private val SETEXT_RE = Regex("^ {0,3}(=+|-+)[ \\t]*$")
     // `[label]: destination`, with an optional title that is not shown.
