@@ -8,12 +8,14 @@ import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/provi
 import * as DateTime from "effect/DateTime";
 
 import {
+  collectDisplayedSubagentThreadIds,
   deriveThreadSubagentsOverview,
   hasAnyThreadSubagents,
   resolveSubagentStopTarget,
 } from "./threadSubagents.ts";
 import { indexActiveBackgroundWorkflowsByThread } from "../workflows.ts";
 import {
+  captainHasStoppableWork,
   groupBackgroundWorkflowsByParent,
   groupCaptainThreads,
   orderCaptainRows,
@@ -787,11 +789,72 @@ describe("deriveThreadSubagentsOverview", () => {
     expect(workingKeys).toContain("thread:lead-b");
     expect(grouped.get("done")?.map((row) => row.key)).toContain("thread:lead-c");
 
-    // member-run attaches to the Claude workflow member instead of depth 0, and wakes the group.
+    // An idle captain with only a background workflow row is not stoppable via thread.stop.
+    expect(captainHasStoppableWork(overview.rows, [])).toBe(false);
+    expect(
+      captainHasStoppableWork(
+        overview.rows.filter((row) => row.backgroundWorkflow !== undefined),
+        [{ status: "completed" }],
+      ),
+    ).toBe(false);
+    expect(captainHasStoppableWork(overview.rows, [{ status: "running" }])).toBe(true);
+
+    // member-run attaches to the Claude workflow member in the full tree, and in captain grouping
+    // it surfaces once under the visible Claude workflow row (which moves to working).
     expect(overview.rows.some((row) => row.key === `workflow:${env}:member-run`)).toBe(false);
     expect(overview.workflowMemberDescendants.get(memberId)?.map((row) => row.key)).toEqual([
       `workflow:${env}:member-run`,
     ]);
     expect(overview.rows.find((row) => row.key === "subagent:claude-wf")?.subtreeActive).toBe(true);
+    const captainByParent = groupBackgroundWorkflowsByParent(
+      overview.rows,
+      overview.workflowMemberDescendants,
+    );
+    expect(captainByParent.get("subagent:claude-wf")?.map((entry) => entry.node.run.runId)).toEqual(
+      ["member-run"],
+    );
+    const captainGrouped = groupCaptainThreads(
+      overview.rows,
+      [],
+      env,
+      overview.workflowMemberDescendants,
+    );
+    expect(captainGrouped.get("working")?.map((row) => row.key)).toContain("subagent:claude-wf");
+    expect(captainGrouped.get("done")?.map((row) => row.key) ?? []).not.toContain(
+      "subagent:claude-wf",
+    );
+    const captainOrdered = orderCaptainRows(
+      overview.rows,
+      [],
+      env,
+      overview.workflowMemberDescendants,
+    ).map((row) => row.key);
+    expect(captainOrdered.indexOf("subagent:claude-wf")).toBeLessThan(
+      captainOrdered.indexOf("thread:lead-c"),
+    );
+    expect(
+      collectDisplayedSubagentThreadIds({
+        currentThreadId: captainId,
+        projection: {
+          runs: [],
+          subagents: [
+            subagent({
+              id: "claude-wf",
+              threadId: captainId,
+              childThreadId: null,
+              driver: ProviderDriverKind.make("claudeAgent"),
+              status: "completed",
+              workflow: {
+                phases: [],
+                agents: [
+                  { index: 0, childThreadId: memberId, label: "Reviewer", state: "completed" },
+                ],
+              },
+            }),
+          ],
+        },
+        shells: [workerShell],
+      }),
+    ).toEqual([captainId, memberId, workerId].sort());
   });
 });

@@ -1556,29 +1556,51 @@ export function createServerEnvironmentAtoms<R, E>(
       sources.map(({ environmentId, atom }) => ({ environmentId, result: get(atom) })),
     ).pipe(Atom.withLabel(`environment-data:server:workflows:live-across:${environmentIdsKey}`));
   });
+  const workflowsActiveForThreads = createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+    label: "environment-data:server:workflows:active-for-threads",
+    tag: WS_METHODS.workflowsActiveForThreads,
+  });
   const emptyActiveBackgroundWorkflows: ReadonlyMap<
     string,
     ReadonlyArray<ThreadBackgroundWorkflow>
   > = new Map();
-  const activeBackgroundWorkflowsAcross = Atom.family((environmentIdsKey: string) => {
-    const sources = (JSON.parse(environmentIdsKey) as EnvironmentId[]).map((environmentId) => ({
-      environmentId,
-      atom: workflowsLive({ environmentId, input: {} }),
-    }));
+  const activeBackgroundWorkflowsForThreadsFamily = Atom.family((key: string) => {
+    const [environmentIds, threadIds] = JSON.parse(key) as [EnvironmentId[], string[]];
+    if (environmentIds.length === 0 || threadIds.length === 0) {
+      return Atom.make(emptyActiveBackgroundWorkflows);
+    }
     return Atom.make((get) => {
-      if (sources.length === 0) return emptyActiveBackgroundWorkflows;
       const snapshots: WorkflowRunSnapshotSource[] = [];
-      for (const { environmentId, atom } of sources) {
-        const snapshot = Option.getOrUndefined(AsyncResult.value(get(atom)));
-        if (snapshot !== undefined) snapshots.push({ environmentId, snapshot });
+      for (const environmentId of environmentIds) {
+        const activeResult = get(
+          workflowsActiveForThreads({ environmentId, input: { threadIds } }),
+        );
+        if (activeResult._tag === "Success") {
+          snapshots.push({
+            environmentId,
+            snapshot: {
+              workflows: [],
+              runs: activeResult.value.runs,
+              questions: activeResult.value.questions,
+            },
+          });
+          continue;
+        }
+        // Fall back to the bounded live list while loading or against an older server.
+        const fallback = Option.getOrUndefined(
+          AsyncResult.value(get(workflowsLive({ environmentId, input: {} }))),
+        );
+        if (fallback !== undefined) snapshots.push({ environmentId, snapshot: fallback });
       }
       return snapshots.length === 0
         ? emptyActiveBackgroundWorkflows
         : indexActiveBackgroundWorkflowsByThread(snapshots);
-    }).pipe(
-      Atom.withLabel(`environment-data:server:workflows:active-by-thread:${environmentIdsKey}`),
-    );
+    }).pipe(Atom.withLabel(`environment-data:server:workflows:active-for-threads:${key}`));
   });
+  const activeBackgroundWorkflowsForThreads = (environmentIdsKey: string, threadIdsKey: string) =>
+    activeBackgroundWorkflowsForThreadsFamily(
+      JSON.stringify([JSON.parse(environmentIdsKey), JSON.parse(threadIdsKey)]),
+    );
   // One change of a run or file at a time per target, so a double click does not act twice.
   const workflowRunConcurrency = {
     mode: "singleFlight" as const,
@@ -1867,7 +1889,7 @@ export function createServerEnvironmentAtoms<R, E>(
     }),
     workflowsLive,
     workflowsLiveAcross,
-    activeBackgroundWorkflowsAcross,
+    activeBackgroundWorkflowsForThreads,
     workflowRun: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:server:workflows:run",
       tag: WS_METHODS.workflowsGet,

@@ -1289,6 +1289,66 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     }),
   );
 
+  const watchActiveForThreads: Workflows["Service"]["watchActiveForThreads"] = (threadIds) => {
+    const normalizedIds = [
+      ...new Set(threadIds.map((id) => id.trim()).filter((id) => id.length > 0)),
+    ].toSorted();
+    if (normalizedIds.length === 0) {
+      return Stream.concat(Stream.make({ runs: [], questions: [] }), Stream.never);
+    }
+    return Stream.unwrap(
+      Effect.gen(function* () {
+        // Subscribed before the first look, so a change in between is not missed.
+        const changes = yield* PubSub.subscribe(store.changes);
+        const dirtyRuns = new Set<string>();
+        let progressByRun = new Map<string, WorkflowRunProgress | undefined>();
+        let threadIdsByRun = new Map<string, ReadonlyArray<string> | undefined>();
+        const snapshot = Effect.gen(function* () {
+          for (const runId of dirtyRuns) {
+            progressByRun.delete(runId);
+            threadIdsByRun.delete(runId);
+          }
+          dirtyRuns.clear();
+          const rows = yield* store.activeForThreads(normalizedIds);
+          const missing = rows
+            .filter((row) => !progressByRun.has(row.run_id))
+            .map((row) => row.run_id);
+          const [fetched, fetchedThreads] =
+            missing.length > 0
+              ? yield* Effect.all([store.progress(missing), store.threadReferences(missing)])
+              : [undefined, undefined];
+          const nextProgress = new Map<string, WorkflowRunProgress | undefined>();
+          const nextThreads = new Map<string, ReadonlyArray<string> | undefined>();
+          const runs = rows.map((row) => {
+            const linkedThreadIds =
+              threadIdsByRun.get(row.run_id) ?? fetchedThreads?.get(row.run_id);
+            nextThreads.set(row.run_id, linkedThreadIds);
+            const run = toRun(row, linkedThreadIds);
+            const progress = progressByRun.get(row.run_id) ?? fetched?.get(row.run_id);
+            nextProgress.set(row.run_id, progress);
+            return progress === undefined ? run : { ...run, progress };
+          });
+          progressByRun = nextProgress;
+          threadIdsByRun = nextThreads;
+          const open = yield* questionsOf(yield* store.requestsOf(rows.map((row) => row.run_id)));
+          return { runs, questions: open };
+        });
+        return Stream.concat(
+          Stream.fromEffect(snapshot),
+          Stream.fromSubscription(changes).pipe(
+            Stream.tap((runId) =>
+              Effect.sync(() => {
+                if (progressByRun.has(runId)) dirtyRuns.add(runId);
+              }),
+            ),
+            Stream.debounce(WATCH_SETTLE),
+            Stream.mapEffect(() => snapshot),
+          ),
+        ).pipe(Stream.changesWith((left, right) => JSON.stringify(left) === JSON.stringify(right)));
+      }),
+    );
+  };
+
   const counts: Workflows["Service"]["counts"] = Stream.unwrap(
     Effect.gen(function* () {
       const changes = yield* PubSub.subscribe(store.changes);
@@ -1828,6 +1888,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       yield* keyValues.delete(key);
     }),
     watch,
+    watchActiveForThreads,
     sweep: Effect.all([sweep, recoverCancels], { concurrency: 2, discard: true }),
   });
 });

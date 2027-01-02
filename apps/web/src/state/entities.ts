@@ -786,6 +786,7 @@ export function useExcludedSubagentIds(ref: ScopedThreadRef | null) {
 const threadHasActiveBackgroundWorkflowAtomFamily = Atom.family((key: string) => {
   const ref = parseThreadKey(key);
   const envKey = JSON.stringify([ref.environmentId]);
+  const threadIdsKey = JSON.stringify([ref.threadId]);
   return Atom.make((get) => {
     const presentation = get(environmentPresentations.presentationAtom(ref.environmentId));
     if (
@@ -795,7 +796,8 @@ const threadHasActiveBackgroundWorkflowAtomFamily = Atom.family((key: string) =>
       return false;
     }
     return (
-      (get(serverEnvironment.activeBackgroundWorkflowsAcross(envKey)).get(key)?.length ?? 0) > 0
+      (get(serverEnvironment.activeBackgroundWorkflowsForThreads(envKey, threadIdsKey)).get(key)
+        ?.length ?? 0) > 0
     );
   }).pipe(Atom.withLabel(`web-thread-has-background-workflow:${key}`));
 });
