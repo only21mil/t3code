@@ -172,7 +172,9 @@ const GITHUB_DOT_COM_SSH_ALIAS = /^github\.com-[a-z0-9_-]+$/u;
 
 function apiHostForSshAlias(host: string): string | null | undefined {
   if (!host.includes(".")) return host.includes("github") ? "github.com" : null;
-  return GITHUB_DOT_COM_SSH_ALIAS.test(host) ? "github.com" : undefined;
+  return host === "ssh.github.com" || GITHUB_DOT_COM_SSH_ALIAS.test(host)
+    ? "github.com"
+    : undefined;
 }
 
 /** Recognized GitHub SSH aliases use github.com for API requests. */
@@ -186,7 +188,8 @@ export function gitHubApiHostForRemote(remoteUrl: string): string | null {
     const aliased = apiHostForSshAlias(host);
     if (aliased !== undefined) return aliased;
   }
-  return definition.recognizeRemote(remote) === null ? null : host;
+  const recognized = definition.recognizeRemote(remote);
+  return recognized === null ? null : new URL(recognized.baseUrl).host;
 }
 
 function apiHostForHint(host: string, remotes: ReadonlyArray<{ readonly url: string }>): string {

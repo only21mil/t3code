@@ -36,6 +36,26 @@ describe("findProjectOnChangeRequestHost", () => {
       }),
     ).toBe(backend);
   });
+
+  it("matches a github.com link to a project saved under ssh.github.com", () => {
+    const sshProject = project("ssh", {
+      canonicalKey: "ssh.github.com/acme/app",
+      provider: "github",
+      displayName: "acme/app",
+      locator: {
+        source: "git-remote",
+        remoteName: "origin",
+        remoteUrl: "ssh://git@ssh.github.com:443/acme/app.git",
+      },
+    });
+    expect(
+      findProjectOnChangeRequestHost([frontend, sshProject], {
+        host: "github.com",
+        repository: "acme/app",
+        number: 5,
+      }),
+    ).toBe(sshProject);
+  });
 });
 
 describe("resolveChangeRequestLinkTarget", () => {

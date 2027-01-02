@@ -98,10 +98,56 @@ describe("gitHubApiHostForRemote", () => {
   it("reads an SSH alias through github.com and a real host as itself", () => {
     assert.strictEqual(gitHubApiHostForRemote("git@github:acme/web.git"), "github.com");
     assert.strictEqual(
+      gitHubApiHostForRemote("ssh://git@ssh.github.com:443/acme/web.git"),
+      "github.com",
+    );
+    assert.strictEqual(gitHubApiHostForRemote("git@ssh.github.com:acme/web.git"), "github.com");
+    assert.strictEqual(gitHubApiHostForRemote("https://ssh.github.com/acme/web.git"), "github.com");
+    assert.strictEqual(
+      gitHubApiHostForRemote("git@ssh.github.com.evil.example:acme/web.git"),
+      "ssh.github.com.evil.example",
+    );
+    assert.strictEqual(
       gitHubApiHostForRemote("git@github.example.com:a/b.git"),
       "github.example.com",
     );
     assert.strictEqual(gitHubApiHostForRemote("git@gitlab.com:a/b.git"), null);
+  });
+});
+
+describe("ssh.github.com fork remotes", () => {
+  it("resolves upstream and gh-resolved marks on github.com", () => {
+    const remotes = [
+      "origin\tssh://git@ssh.github.com:443/me/app.git (fetch)",
+      "origin\tssh://git@ssh.github.com:443/me/app.git (push)",
+      "upstream\tssh://git@ssh.github.com:443/acme/app.git (fetch)",
+      "upstream\tssh://git@ssh.github.com:443/acme/app.git (push)",
+    ].join("\n");
+    for (const hostHint of ["github.com", "ssh.github.com", undefined]) {
+      assert.deepStrictEqual(
+        resolveGitHubRepository({ remotes, resolved: "", hostHint, defaultHost: "github.com" }),
+        {
+          host: "github.com",
+          locator: { host: "github.com", owner: "acme", name: "app" },
+        },
+      );
+    }
+    assert.deepStrictEqual(
+      selectGitHubBaseRepository({
+        remotes,
+        resolved: "remote.upstream.gh-resolved base",
+        host: "github.com",
+      }),
+      { owner: "acme", name: "app" },
+    );
+    assert.deepStrictEqual(
+      selectGitHubBaseRepository({
+        remotes,
+        resolved: "remote.origin.gh-resolved base",
+        host: "github.com",
+      }),
+      { owner: "me", name: "app" },
+    );
   });
 });
 

@@ -634,6 +634,39 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
       }),
     );
 
+    it.effect("unlinks a PR named by number alone in an ssh.github.com checkout", () =>
+      Effect.gen(function* () {
+        const project = makeProject({
+          canonicalKey: "ssh.github.com/acme/one",
+          locator: {
+            source: "git-remote",
+            remoteName: "origin",
+            remoteUrl: "ssh://git@ssh.github.com:443/acme/one.git",
+          },
+          provider: SourceControlProviderKind.make("github"),
+          displayName: "acme/one",
+        });
+        const harness = yield* makeHarness({
+          project,
+          thread: makeThread([
+            {
+              ...makeLink(42),
+              host: "github.com",
+              repository: "acme/one",
+              url: "https://github.com/acme/one/pull/42",
+            },
+          ]),
+        });
+        expect(yield* harness.call("unlink_pull_request", { number: 42 })).toEqual({
+          host: "github.com",
+          repository: "acme/one",
+          number: 42,
+          wasLinked: true,
+          next: expect.stringContaining("settleThread:false"),
+        });
+      }),
+    );
+
     it.effect("unlinks a PR linked by URL when named by its Bitbucket web path", () =>
       Effect.gen(function* () {
         const url = "https://acme.test/bitbucket/projects/WEB/repos/shop/pull-requests/7";

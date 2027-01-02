@@ -329,46 +329,47 @@ describe("GitHubSourceControlProvider repository resolution", () => {
     }).pipe(Effect.provide(layer));
   });
 
-  it.effect.each([["github.com-scale", "git@github.com-scale:acme/web.git"]] as const)(
-    "reads an SSH alias on %s through github.com (%s)",
-    ([host, remoteUrl]) => {
-      const hosts: string[] = [];
-      const { layer } = harness({
-        remotes: remotesOutput(["origin", remoteUrl]),
-        api: {
-          rest: (input) =>
-            Effect.sync(() => {
-              hosts.push(`${input.host} ${input.path}`);
-              return restResponse({
-                full_name: "acme/web",
-                html_url: "https://github.com/acme/web",
-                ssh_url: "git@github.com:acme/web.git",
-                default_branch: "main",
-              });
-            }),
-        },
-      });
-      return Effect.gen(function* () {
-        const gh = yield* GitHubSourceControlProvider.make;
-        const resolveWebHost = gh.resolveRemoteWebHost;
-        assert.ok(resolveWebHost);
-        assert.strictEqual(
-          yield* resolveWebHost({
-            cwd: "/repo",
-            context: { ...githubContext(host), remoteUrl },
-            resolveContext: () => Effect.succeed(null),
+  it.effect.each([
+    ["github.com-scale", "git@github.com-scale:acme/web.git"],
+    ["ssh.github.com", "ssh://git@ssh.github.com:443/acme/web.git"],
+    ["github.com", "ssh://git@ssh.github.com:443/acme/web.git"],
+  ] as const)("reads an SSH alias on %s through github.com (%s)", ([host, remoteUrl]) => {
+    const hosts: string[] = [];
+    const { layer } = harness({
+      remotes: remotesOutput(["origin", remoteUrl]),
+      api: {
+        rest: (input) =>
+          Effect.sync(() => {
+            hosts.push(`${input.host} ${input.path}`);
+            return restResponse({
+              full_name: "acme/web",
+              html_url: "https://github.com/acme/web",
+              ssh_url: "git@github.com:acme/web.git",
+              default_branch: "main",
+            });
           }),
-          "github.com",
-        );
-        yield* gh.getDefaultBranch({ cwd: "/repo" });
-        yield* gh.getDefaultBranch({
+      },
+    });
+    return Effect.gen(function* () {
+      const gh = yield* GitHubSourceControlProvider.make;
+      const resolveWebHost = gh.resolveRemoteWebHost;
+      assert.ok(resolveWebHost);
+      assert.strictEqual(
+        yield* resolveWebHost({
           cwd: "/repo",
           context: { ...githubContext(host), remoteUrl },
-        });
-        assert.deepStrictEqual(hosts, ["github.com repos/acme/web", "github.com repos/acme/web"]);
-      }).pipe(Effect.provide(layer));
-    },
-  );
+          resolveContext: () => Effect.succeed(null),
+        }),
+        "github.com",
+      );
+      yield* gh.getDefaultBranch({ cwd: "/repo" });
+      yield* gh.getDefaultBranch({
+        cwd: "/repo",
+        context: { ...githubContext(host), remoteUrl },
+      });
+      assert.deepStrictEqual(hosts, ["github.com repos/acme/web", "github.com repos/acme/web"]);
+    }).pipe(Effect.provide(layer));
+  });
 });
 
 const restNode = (number: number, mergedAt: string | null) => ({

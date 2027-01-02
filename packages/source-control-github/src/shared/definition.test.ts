@@ -1,4 +1,7 @@
-import { recognizeRemoteWith } from "@t3tools/source-control-core/shared/definition";
+import {
+  makeSourceControlDefinitionRegistry,
+  recognizeRemoteWith,
+} from "@t3tools/source-control-core/shared/definition";
 import { describe, expect, it } from "vite-plus/test";
 
 import { definition } from "./definition.ts";
@@ -141,6 +144,64 @@ describe("GitHub remotes", () => {
     expect(recognize("https://github.example.com:8443/owner/repo.git")?.baseUrl).toBe(
       "https://github.example.com:8443",
     );
+  });
+});
+
+describe("GitHub repository keys", () => {
+  const registry = makeSourceControlDefinitionRegistry([definition]);
+
+  it.each([
+    "git@github.com:Acme/App.git",
+    "ssh://git@ssh.github.com:443/Acme/App.git",
+    "git@ssh.github.com:Acme/App.git",
+    "https://github.com/Acme/App.git",
+  ])("names %s on github.com, where its pull requests live", (remoteUrl) => {
+    const canonicalKey = registry.repositoryKeyFromRemote(remoteUrl);
+    expect(canonicalKey).toBe("github.com/acme/app");
+    const link = parse("https://github.com/acme/app/pull/5")!;
+    expect(
+      definition.isChangeRequestInRepository(
+        {
+          canonicalKey,
+          displayName: "acme/app",
+          locator: { source: "git-remote", remoteName: "origin", remoteUrl },
+        },
+        link,
+      ),
+    ).toBe(true);
+    expect(registry.changeRequestHost({ canonicalKey }, "github")).toBe("github.com");
+  });
+
+  it("matches pull requests for a key saved under ssh.github.com", () => {
+    const canonicalKey = "ssh.github.com/acme/app";
+    expect(registry.canonicalRepositoryKey(canonicalKey)).toBe("github.com/acme/app");
+    const identity = {
+      canonicalKey,
+      displayName: "acme/app",
+      locator: {
+        source: "git-remote" as const,
+        remoteName: "origin",
+        remoteUrl: "ssh://git@ssh.github.com:443/acme/app.git",
+      },
+    };
+    const link = parse("https://github.com/acme/app/pull/5")!;
+    expect(definition.isChangeRequestInRepository(identity, link)).toBe(true);
+    expect(definition.canReadChangeRequestOnHost(identity, link)).toBe(true);
+    expect(definition.checkoutChangeRequestHost(identity)).toBe("github.com");
+  });
+
+  it.each([
+    [
+      "ssh://git@ssh.github.example.com:443/team/project.git",
+      "ssh.github.example.com/team/project",
+    ],
+    [
+      "git@ssh.github.com.evil.example:team/project.git",
+      "ssh.github.com.evil.example/team/project",
+    ],
+  ])("leaves the key of %s alone", (remoteUrl, key) => {
+    expect(registry.repositoryKeyFromRemote(remoteUrl)).toBe(key);
+    expect(registry.canonicalRepositoryKey(key)).toBe(key);
   });
 });
 

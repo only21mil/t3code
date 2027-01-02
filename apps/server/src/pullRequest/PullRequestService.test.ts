@@ -26,6 +26,8 @@ import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 
 import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
 import { driver as bitbucketDriver } from "@t3tools/source-control-bitbucket/server/driver";
+import { driver as githubDriver } from "@t3tools/source-control-github/server/driver";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as SourceControlRateLimit from "@t3tools/source-control-core/server/SourceControlRateLimit";
 import * as TestSourceControlHost from "@t3tools/source-control-testing/TestSourceControlHost";
 import {
@@ -4580,4 +4582,71 @@ it.effect("pauses anonymous Bitbucket reads and resumes background reads after c
       ),
     ),
   ),
+);
+
+it.effect.each([false, true] as const)(
+  "lists both ssh.github.com and github.com projects under github.com (reversed=%s)",
+  (reversed) =>
+    Effect.gen(function* () {
+      const rateLimits = yield* SourceControlRateLimit.make;
+      const { sourceControl, discovery } = yield* githubDriver.make.pipe(
+        Effect.provideService(SourceControlRateLimit.SourceControlRateLimit, rateLimits),
+        Effect.provideService(HostProcess.Environment, {}),
+        Effect.provideService(
+          HttpClient.HttpClient,
+          HttpClient.make((request) => Effect.die(`unexpected request: ${request.url}`)),
+        ),
+      );
+      const sshProject = project({
+        id: "p1",
+        title: "one",
+        workspaceRoot: "/one",
+        repository: "acme/one",
+        host: "ssh.github.com",
+        remoteUrl: "ssh://git@ssh.github.com:443/acme/one.git",
+      });
+      const githubProject = project({
+        id: "p2",
+        title: "two",
+        workspaceRoot: "/two",
+        repository: "acme/two",
+        host: "github.com",
+        remoteUrl: "git@github.com:acme/two.git",
+      });
+      const projects = reversed ? [githubProject, sshProject] : [sshProject, githubProject];
+      const requested: Array<string> = [];
+      const service = yield* makeService({
+        projects,
+        providers: [
+          fakePullRequestProvider(SourceControlProviderKind.make("github"), {
+            listChangeRequests: ({ repository }) =>
+              Effect.sync(() => {
+                requested.push(repository);
+                return { items: [], truncated: false, continues: false };
+              }),
+          }),
+        ],
+        sourceControlRegistrations: [
+          {
+            kind: SourceControlProviderKind.make("github"),
+            provider: sourceControl,
+            discovery,
+          },
+        ],
+        rateLimits,
+      });
+      const result = yield* service.list({ state: "open", host: "github.com" });
+      assert.deepStrictEqual(result.errors, []);
+      assert.deepStrictEqual(requested.toSorted(), ["acme/one", "acme/two"]);
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          TestSourceControlHost.layer(),
+          NodeServices.layer,
+          NodeCrypto.layer,
+          FeatureFlags.layerTest(),
+          ConfigProvider.layer(ConfigProvider.fromUnknown({})),
+        ),
+      ),
+    ),
 );
