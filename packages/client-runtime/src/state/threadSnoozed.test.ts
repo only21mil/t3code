@@ -299,6 +299,34 @@ describe("resolveSnoozePresets", () => {
       vi.unstubAllEnvs();
     }
   });
+
+  it("formats snooze times in the new time zone after a zone change", () => {
+    const presets: ReadonlyArray<SnoozePresetSetting> = [
+      { kind: "at", day: "tomorrow", time: "09:00" },
+    ];
+    const now = new Date("2027-01-10T18:00:00.000Z");
+    const freshTime = (iso: string) =>
+      new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" }).format(
+        new Date(iso),
+      );
+    vi.stubEnv("TZ", "America/Chicago");
+    try {
+      const chicago = resolveSnoozePresets(now, { presets }).find(
+        (preset) => preset.id === "at:tomorrow:09:00",
+      )!;
+      expect(chicago.snoozedUntil).toBe("2027-01-11T15:00:00.000Z");
+      expect(chicago.whenLabel).toBe(freshTime(chicago.snoozedUntil));
+
+      vi.stubEnv("TZ", "America/Los_Angeles");
+      const losAngeles = resolveSnoozePresets(now, { presets }).find(
+        (preset) => preset.id === "at:tomorrow:09:00",
+      )!;
+      expect(losAngeles.snoozedUntil).toBe("2027-01-11T17:00:00.000Z");
+      expect(losAngeles.whenLabel).toBe(freshTime(losAngeles.snoozedUntil));
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
 });
 
 it("dismisses a wake at its timestamp without hiding a later wake", () => {

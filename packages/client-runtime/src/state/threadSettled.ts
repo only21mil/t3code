@@ -243,14 +243,24 @@ function snoozeTimeOfDayLabel(date: Date): string {
   if (timeOfDayFormat?.clock !== clock) {
     timeOfDayFormat = {
       clock,
+      // Format local components in UTC so the cached formatter outlives a time zone change.
       intl: new Intl.DateTimeFormat(undefined, {
         hour: "numeric",
         minute: "2-digit",
+        timeZone: "UTC",
         ...clockOptions(clock),
       }),
     };
   }
-  return timeOfDayFormat.intl.format(date);
+  return timeOfDayFormat.intl.format(
+    Date.UTC(
+      date.getFullYear(),
+      date.getMonth(),
+      date.getDate(),
+      date.getHours(),
+      date.getMinutes(),
+    ),
+  );
 }
 
 const isSameLocalDay = (a: Date, b: Date) =>
