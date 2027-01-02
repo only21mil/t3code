@@ -1620,6 +1620,7 @@ export const layerWithOptions = (
                         (item.type !== "subagent" || item.origin === "provider_native"),
                     )
                   : [],
+                noteLostWork,
               });
             }
           }
@@ -1638,6 +1639,11 @@ export const layerWithOptions = (
       type ReleasedProviderThread = Effect.Success<
         ReturnType<typeof readReleasedProviderThreads>
       >[number];
+      type ReleaseWorkTracker = {
+        readonly lock: Semaphore.Semaphore;
+        readonly recordedWorkByThread: Map<ProviderThreadId, ReadonlyArray<Work>>;
+        readonly recordedTaskIdsByThread: Map<ProviderThreadId, Set<string>>;
+      };
 
       // Dead processes cannot report task endings; stale rosters keep threads Waiting.
       const writeReleasedRosterEvents = Effect.fn(
@@ -1715,6 +1721,7 @@ export const layerWithOptions = (
         // One write per item: a late completion from the dead session's queued events rejects
         // only the interrupt of its own item, and that item then is no longer open. Read again
         // after each pass: queued events can also store more cut-off items.
+        const interruptedItemIds = new Set<OrchestrationV2TurnItem["id"]>();
         let pending = yield* readCutOff;
         for (let pass = 0; pass < 3 && pending.length > 0; pass++) {
           const { nodes } = yield* projectionStore.getThreadRecords(threadId, ["nodes"], {
@@ -1746,16 +1753,22 @@ export const layerWithOptions = (
               occurredAt: now,
               payload: { ...item, status: "interrupted", completedAt: now, updatedAt: now },
             });
-            yield* eventSink.writeIfTurnItemUnchanged({ expected: item, events });
+            const { committed } = yield* eventSink.writeIfTurnItemUnchanged({
+              expected: item,
+              events,
+            });
+            if (committed) interruptedItemIds.add(item.id);
           }
           pending = yield* readCutOff;
         }
-        if (pending.length === 0) return;
-        yield* Effect.logWarning("orchestration-v2.provider-session-release-tool-call-conflict", {
-          providerSessionId,
-          providerThreadId,
-          openToolCalls: pending.length,
-        });
+        if (pending.length > 0) {
+          yield* Effect.logWarning("orchestration-v2.provider-session-release-tool-call-conflict", {
+            providerSessionId,
+            providerThreadId,
+            openToolCalls: pending.length,
+          });
+        }
+        return interruptedItemIds;
       });
 
       // Background native subagents die with the process too, often after their run completed,
@@ -1818,6 +1831,7 @@ export const layerWithOptions = (
           );
           return { subagents: owned, turnItems, nodes };
         });
+        const interruptedItemIds = new Set<OrchestrationV2TurnItem["id"]>();
         let pending = yield* readCutOff;
         for (let pass = 0; pass < 3 && pending.subagents.length > 0; pass++) {
           for (const subagent of pending.subagents) {
@@ -1871,16 +1885,33 @@ export const layerWithOptions = (
               }
             }
             // A late update from the dead session's queued events or a resume rejects only this write.
-            yield* eventSink.writeIfSubagentUnchanged({ expected: subagent, events });
+            const { committed } = yield* eventSink.writeIfSubagentUnchanged({
+              expected: subagent,
+              events,
+            });
+            if (committed && ended === undefined) {
+              for (const event of events) {
+                if (
+                  event.type === "turn-item.updated" &&
+                  event.payload.status === "interrupted" &&
+                  event.payload.type === "subagent" &&
+                  event.payload.origin === "provider_native"
+                ) {
+                  interruptedItemIds.add(event.payload.id);
+                }
+              }
+            }
           }
           pending = yield* readCutOff;
         }
-        if (pending.subagents.length === 0) return;
-        yield* Effect.logWarning("orchestration-v2.provider-session-release-subagent-conflict", {
-          providerSessionId,
-          providerThreadId,
-          openSubagents: pending.subagents.length,
-        });
+        if (pending.subagents.length > 0) {
+          yield* Effect.logWarning("orchestration-v2.provider-session-release-subagent-conflict", {
+            providerSessionId,
+            providerThreadId,
+            openSubagents: pending.subagents.length,
+          });
+        }
+        return interruptedItemIds;
       });
 
       // A subagent can outlive the session that watched it. Its end is asked for once its thread
@@ -1954,9 +1985,21 @@ export const layerWithOptions = (
             "threadId" | "providerSessionId" | "providerThreadId" | "lostTasks" | "lostItems"
           >,
           runOrdinalOfTask?: (taskId: string) => number | undefined,
+          options?: {
+            readonly interruptedItemIds?: ReadonlySet<OrchestrationV2TurnItem["id"]>;
+            readonly alreadyRecorded?: ReadonlyArray<Work>;
+            readonly recordedTaskIds?: ReadonlySet<string>;
+          },
         ) {
           const { threadId, providerSessionId, lostItems } = released;
-          if (released.lostTasks.length === 0 && lostItems.length === 0) return;
+          // Either this release or the run's consumer ended it; a late completion means it finished.
+          const lostItemIds = new Set(lostItems.map((item) => item.id));
+          if (options?.interruptedItemIds !== undefined) {
+            for (const id of options.interruptedItemIds) lostItemIds.add(id);
+          }
+          if (released.lostTasks.length === 0 && lostItemIds.size === 0) {
+            return { work: [] as ReadonlyArray<Work>, taskIds: [] as ReadonlyArray<string> };
+          }
           const { runs, turnItems } = yield* projectionStore.getThreadRecords(
             threadId,
             ["runs", "turnItems"],
@@ -1968,43 +2011,61 @@ export const layerWithOptions = (
               ordinal === undefined ? undefined : runs.find((run) => run.ordinal === ordinal);
             return owner === undefined ? task : { ...task, runId: owner.id };
           });
-          // Either this release or the run's consumer ended it; a late completion means it finished.
-          const lostItemIds = new Set(lostItems.map((item) => item.id));
+          const recordedTaskIds = options?.recordedTaskIds;
           const coveredTasks = new Set<OrchestrationV2PendingBackgroundTask>();
           const lostItemWork = turnItems.flatMap((item) => {
             const work = lostItemIds.has(item.id) ? cancelledTurnItemWork(item) : undefined;
             const providerThreadId = awaitingProviderThreadId(item, runs);
             if (work === undefined || providerThreadId == null) return [];
             const task = rosterTaskOfItem(item, lostTasks);
+            let taskId: string | undefined;
             // A subagent's shell also stands for the subagent that waits on it.
-            if (task !== undefined && task.parentTaskId === undefined) coveredTasks.add(task);
-            return [{ providerThreadId, work: withRosterTask(work, task) }];
+            if (task !== undefined && task.parentTaskId === undefined) {
+              coveredTasks.add(task);
+              if (recordedTaskIds?.has(task.taskId)) return [];
+              taskId = task.taskId;
+            }
+            return [{ providerThreadId, work: withRosterTask(work, task), taskId }];
           });
           const lost = [
             ...lostTasks
-              .filter((task) => !coveredTasks.has(task))
+              .filter((task) => !coveredTasks.has(task) && !recordedTaskIds?.has(task.taskId))
               .map((task) => ({
                 providerThreadId: released.providerThreadId,
                 work: cancelledRosterTaskWork(task),
+                taskId: task.taskId,
               })),
             ...lostItemWork,
           ];
-          const workByRun = new Map<RunId, { run: OrchestrationV2Run; work: Array<Work> }>();
-          for (const { providerThreadId, work } of lost) {
+          const workByRun = new Map<
+            RunId,
+            { run: OrchestrationV2Run; work: Array<Work>; taskIds: Array<string> }
+          >();
+          for (const { providerThreadId, work, taskId } of lost) {
             const run = latestStartedRun(runs, providerThreadId);
             if (run === undefined) continue;
-            const entry = workByRun.get(run.id) ?? { run, work: [] };
+            const entry = workByRun.get(run.id) ?? { run, work: [], taskIds: [] };
             entry.work.push(work);
+            if (taskId !== undefined) entry.taskIds.push(taskId);
             workByRun.set(run.id, entry);
           }
-          if (workByRun.size === 0) return;
+          if (workByRun.size === 0) {
+            return { work: [] as ReadonlyArray<Work>, taskIds: [] as ReadonlyArray<string> };
+          }
           const now = yield* DateTime.now;
           const events: Array<OrchestrationV2DomainEvent> = [];
           const effects: Array<EffectOutbox.PendingOrchestrationEffectV2> = [];
-          for (const { run, work } of workByRun.values()) {
+          const alreadyRecorded = options?.alreadyRecorded ?? [];
+          const satisfied: Array<Work> = [];
+          const satisfiedTaskIds: Array<string> = [];
+          for (const { run, work, taskIds } of workByRun.values()) {
             const existing = run.restartCancelledBackgroundWork ?? [];
-            const merged = mergeRestartCancelledBackgroundWork(existing, work);
-            if (merged.length === existing.length) continue;
+            const prior = mergeRestartCancelledBackgroundWork(alreadyRecorded, existing);
+            const combined = mergeRestartCancelledBackgroundWork(prior, work);
+            satisfied.push(...work);
+            satisfiedTaskIds.push(...taskIds);
+            if (combined.length === prior.length) continue;
+            const added = combined.slice(prior.length);
             events.push({
               id: yield* idAllocator.allocate.event({ threadId, providerSessionId }),
               type: "run.background-work-cancelled",
@@ -2014,7 +2075,10 @@ export const layerWithOptions = (
               occurredAt: now,
               payload: {
                 runId: run.id,
-                restartCancelledBackgroundWork: merged,
+                restartCancelledBackgroundWork: mergeRestartCancelledBackgroundWork(
+                  existing,
+                  added,
+                ),
               },
             });
             effects.push({
@@ -2028,26 +2092,67 @@ export const layerWithOptions = (
               },
             });
           }
-          if (events.length === 0) return;
-          yield* eventSink.writeWithEffects({ events, effects });
+          if (events.length > 0) {
+            yield* eventSink.writeWithEffects({ events, effects });
+          }
+          return { work: satisfied, taskIds: satisfiedTaskIds };
         },
       );
 
       const writeReleasedBackgroundWorkEvents = (
         released: ReadonlyArray<ReleasedProviderThread>,
         releasedAt: DateTime.Utc,
+        tracker: ReleaseWorkTracker,
       ) =>
         Effect.forEach(
           released,
           (providerThread) =>
-            // Publish the interruption, cancellation note, and cleared roster together so
-            // subscribers cannot see an empty roster or ended subagent before the continuation.
-            eventSink.withProviderBatch(
-              writeReleasedToolCallEvents(providerThread, releasedAt).pipe(
-                Effect.andThen(writeReleasedSubagentEvents(providerThread, releasedAt)),
-                Effect.andThen(writeReleasedWorkNote(providerThread)),
-                Effect.andThen(writeReleasedRosterEvents(providerThread)),
-              ),
+            tracker.lock.withPermits(1)(
+              Effect.gen(function* () {
+                const alreadyRecorded = tracker.recordedWorkByThread.get(
+                  providerThread.providerThreadId,
+                );
+                const recordedTaskIds = tracker.recordedTaskIdsByThread.get(
+                  providerThread.providerThreadId,
+                );
+                // Publish the interruption, cancellation note, and cleared roster together so
+                // subscribers cannot see an empty roster or ended subagent before the continuation.
+                const recorded = yield* eventSink.withProviderBatch(
+                  Effect.gen(function* () {
+                    const interruptedToolCalls = yield* writeReleasedToolCallEvents(
+                      providerThread,
+                      releasedAt,
+                    );
+                    const interruptedSubagents = yield* writeReleasedSubagentEvents(
+                      providerThread,
+                      releasedAt,
+                    );
+                    let interruptedItemIds: Set<OrchestrationV2TurnItem["id"]> | undefined;
+                    if (providerThread.noteLostWork) {
+                      interruptedItemIds = new Set(interruptedToolCalls);
+                      for (const id of interruptedSubagents) interruptedItemIds.add(id);
+                    }
+                    const satisfied = yield* writeReleasedWorkNote(providerThread, undefined, {
+                      ...(interruptedItemIds === undefined ? {} : { interruptedItemIds }),
+                      ...(alreadyRecorded === undefined ? {} : { alreadyRecorded }),
+                      ...(recordedTaskIds === undefined ? {} : { recordedTaskIds }),
+                    });
+                    yield* writeReleasedRosterEvents(providerThread);
+                    return satisfied;
+                  }),
+                );
+                if (recorded.work.length > 0) {
+                  tracker.recordedWorkByThread.set(
+                    providerThread.providerThreadId,
+                    mergeRestartCancelledBackgroundWork(alreadyRecorded ?? [], recorded.work),
+                  );
+                }
+                if (recorded.taskIds.length > 0) {
+                  const nextTaskIds = recordedTaskIds ?? new Set<string>();
+                  for (const taskId of recorded.taskIds) nextTaskIds.add(taskId);
+                  tracker.recordedTaskIdsByThread.set(providerThread.providerThreadId, nextTaskIds);
+                }
+              }),
             ),
           { discard: true },
         );
@@ -2058,6 +2163,7 @@ export const layerWithOptions = (
         readonly detail?: string;
         readonly releasedProviderThreads: ReadonlyArray<ReleasedProviderThread>;
         readonly releasedAt: DateTime.Utc;
+        readonly releaseWorkTracker: ReleaseWorkTracker;
         readonly detachedThreadId?: ThreadId;
       }) =>
         Effect.all(
@@ -2069,7 +2175,11 @@ export const layerWithOptions = (
               ),
             ),
             Effect.exit(
-              writeReleasedBackgroundWorkEvents(input.releasedProviderThreads, input.releasedAt),
+              writeReleasedBackgroundWorkEvents(
+                input.releasedProviderThreads,
+                input.releasedAt,
+                input.releaseWorkTracker,
+              ),
             ),
           ],
           { concurrency: 1 },
@@ -2252,9 +2362,15 @@ export const layerWithOptions = (
                   if (input.cancelIdleFiber !== false) {
                     yield* cancelIdleFiber(entry.idleFiber);
                   }
+                  const releaseWorkTracker: ReleaseWorkTracker = {
+                    lock: yield* Semaphore.make(1),
+                    recordedWorkByThread: new Map(),
+                    recordedTaskIdsByThread: new Map(),
+                  };
                   const afterDrain = writeReleasedBackgroundWorkEvents(
                     releasedProviderThreads,
                     releasedAt,
+                    releaseWorkTracker,
                   ).pipe(logReleaseFailure(input.providerSessionId));
                   let interrupted: ReadonlyArray<SessionSubscriber> = [];
                   if (input.gracefulSubscribers === true) {
@@ -2286,6 +2402,7 @@ export const layerWithOptions = (
                     ...(input.detail === undefined ? {} : { detail: input.detail }),
                     releasedProviderThreads,
                     releasedAt,
+                    releaseWorkTracker,
                     ...detachedThread,
                   };
                   const recorded = yield* Effect.exit(writeReleaseRecords(records));
