@@ -15,6 +15,7 @@ import {
   pullRequestListInput,
   scopedPullRequestListKey,
 } from "./pullRequestList";
+import { selectedPullRequestKey, selectedPullRequestKeyOf } from "./pullRequestSelection";
 
 function entry(number: number, patch: Partial<PullRequestListEntry> = {}): PullRequestListEntry {
   const host = patch.host ?? "github.com";
@@ -332,5 +333,67 @@ describe("mobile PR scan and filters", () => {
         covered,
       ).map((row) => row.number),
     ).toEqual([11]);
+  });
+});
+
+describe("selectedPullRequestKeyOf", () => {
+  const env = EnvironmentId.make("env-1");
+  const row = {
+    ...entry(42, { host: "github.com", repository: "PingDotGG/T3Code" }),
+    environmentId: env,
+  };
+
+  it("matches scopedPullRequestListKey regardless of host or repository case", () => {
+    const key = selectedPullRequestKeyOf({
+      environmentId: env,
+      host: "GitHub.com",
+      repository: "pingdotgg/t3code",
+      number: 42,
+    });
+    expect(key).toBe(scopedPullRequestListKey(row));
+    expect(
+      selectedPullRequestKey({
+        index: 0,
+        routes: [
+          {
+            key: "pr-1",
+            name: "PullRequest",
+            params: {
+              environmentId: env,
+              host: "GitHub.com",
+              repository: "PingDotGG/T3Code",
+              number: 42,
+            },
+          },
+        ],
+      }),
+    ).toBe(scopedPullRequestListKey(row));
+  });
+
+  it("returns null when required route fields are missing or mismatched", () => {
+    expect(selectedPullRequestKeyOf(undefined)).toBeNull();
+    expect(
+      selectedPullRequestKeyOf({
+        environmentId: env,
+        repository: "PingDotGG/T3Code",
+        number: 42,
+      }),
+    ).toBeNull();
+    expect(
+      selectedPullRequestKeyOf({
+        environmentId: EnvironmentId.make("env-2"),
+        host: "github.com",
+        repository: "PingDotGG/T3Code",
+        number: 42,
+      }),
+    ).not.toBe(scopedPullRequestListKey(row));
+    expect(
+      selectedPullRequestKeyOf({
+        environmentId: env,
+        host: "ghe.example.com",
+        repository: "PingDotGG/T3Code",
+        number: 42,
+      }),
+    ).not.toBe(scopedPullRequestListKey(row));
   });
 });

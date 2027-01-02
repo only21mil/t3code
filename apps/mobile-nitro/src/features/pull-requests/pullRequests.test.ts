@@ -17,6 +17,7 @@ import { mSource } from "gt-i18n";
 import {
   appendPullRequestListPage,
   EMPTY_PULL_REQUEST_STATS_CACHE,
+  isPullRequestListRowSelected,
   mergeEnvironmentPullRequestPages,
   nextPullRequestListInput,
   pullRequestListHead,
@@ -24,6 +25,7 @@ import {
   pullRequestListNotices,
   pullRequestStatKey,
   readPullRequestStat,
+  selectedPullRequestKey,
   withAnsweredPullRequestStats,
   withListedPullRequests,
   withShownPullRequestStats,
@@ -358,5 +360,87 @@ describe("pull request merge method", () => {
     expect(resolveMergeMethod(detail, null, "rebase", "merge")).toBe("rebase");
     expect(resolveMergeMethod(detail, null, "squash", "rebase")).toBe("rebase");
     expect(resolveMergeMethod(detail, null, null, null)).toBe("merge");
+  });
+});
+
+describe("pull request row selection", () => {
+  const env = EnvironmentId.make("env-1");
+  const row = {
+    environmentId: env,
+    host: "github.com",
+    repository: "PingDotGG/T3Code",
+    number: 42,
+  };
+
+  it("matches host and repository case-insensitively and allows a missing route host", () => {
+    expect(
+      isPullRequestListRowSelected(
+        selectedPullRequestKey({
+          environmentId: env,
+          host: "GitHub.com",
+          repository: "pingdotgg/t3code",
+          number: 42,
+        }),
+        row,
+      ),
+    ).toBe(true);
+    expect(
+      isPullRequestListRowSelected(
+        selectedPullRequestKey({
+          environmentId: env,
+          repository: "pingdotgg/t3code",
+          number: 42,
+        }),
+        row,
+      ),
+    ).toBe(true);
+  });
+
+  it("rejects mismatched environment, host, repository, number, or incomplete params", () => {
+    expect(isPullRequestListRowSelected(selectedPullRequestKey(undefined), row)).toBe(false);
+    expect(
+      isPullRequestListRowSelected(
+        selectedPullRequestKey({
+          environmentId: EnvironmentId.make("env-2"),
+          host: "github.com",
+          repository: "PingDotGG/T3Code",
+          number: 42,
+        }),
+        row,
+      ),
+    ).toBe(false);
+    expect(
+      isPullRequestListRowSelected(
+        selectedPullRequestKey({
+          environmentId: env,
+          host: "ghe.example.com",
+          repository: "PingDotGG/T3Code",
+          number: 42,
+        }),
+        row,
+      ),
+    ).toBe(false);
+    expect(
+      isPullRequestListRowSelected(
+        selectedPullRequestKey({
+          environmentId: env,
+          host: "github.com",
+          repository: "other/repo",
+          number: 42,
+        }),
+        row,
+      ),
+    ).toBe(false);
+    expect(
+      isPullRequestListRowSelected(
+        selectedPullRequestKey({
+          environmentId: env,
+          host: "github.com",
+          repository: "PingDotGG/T3Code",
+          number: 43,
+        }),
+        row,
+      ),
+    ).toBe(false);
   });
 });

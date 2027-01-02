@@ -33,6 +33,41 @@ export type EnvironmentPullRequestListEntry = PullRequestListEntry & {
 export const scopedPullRequestListKey = (entry: EnvironmentPullRequestListEntry) =>
   `${entry.environmentId}:${pullRequestListKey(entry)}`;
 
+export function selectedPullRequestKey(params: object | undefined): string | null {
+  if (
+    params &&
+    "environmentId" in params &&
+    "repository" in params &&
+    "number" in params &&
+    typeof params.environmentId === "string" &&
+    typeof params.repository === "string" &&
+    typeof params.number === "number"
+  ) {
+    return `${params.environmentId}:${pullRequestListKey({
+      host: "host" in params && typeof params.host === "string" ? params.host : "",
+      repository: params.repository,
+      number: params.number,
+    })}`;
+  }
+  return null;
+}
+
+export function isPullRequestListRowSelected(
+  selectedKey: string | null | undefined,
+  entry: Pick<EnvironmentPullRequestListEntry, "environmentId" | "host" | "repository" | "number">,
+): boolean {
+  if (!selectedKey) return false;
+  return (
+    selectedKey === `${entry.environmentId}:${pullRequestListKey(entry)}` ||
+    selectedKey ===
+      `${entry.environmentId}:${pullRequestListKey({
+        host: "",
+        repository: entry.repository,
+        number: entry.number,
+      })}`
+  );
+}
+
 export const pullRequestStatKey = (
   row: Pick<PullRequestDiffStat, "projectId" | "host" | "repository" | "number">,
 ) =>

@@ -61,10 +61,12 @@ import { SavedViewsChip } from "../forge/SavedViews.tsx";
 import { useForgeListTitle } from "../forge/forgeList.tsx";
 import {
   type EnvironmentPullRequestListEntry,
+  isPullRequestListRowSelected,
   pullRequestListInput,
-  pullRequestListKey,
   pullRequestListNotices,
   pullRequestListQueryAtom,
+  scopedPullRequestListKey,
+  selectedPullRequestKey,
 } from "./pullRequestList.ts";
 import { PullRequestListFilters, usePullRequestListFilters } from "./PullRequestListFilters.tsx";
 import {
@@ -186,12 +188,8 @@ export function PullRequestsScreen() {
   const splitRole = useSplitRole();
   const selectedSplitDetail = useSelectedSplitDetail("PullRequests");
   const selectedPrKey =
-    splitRole === "sidebar" &&
-    selectedSplitDetail?.name === "PullRequest" &&
-    typeof selectedSplitDetail.params.environmentId === "string" &&
-    typeof selectedSplitDetail.params.repository === "string" &&
-    typeof selectedSplitDetail.params.number === "number"
-      ? `${selectedSplitDetail.params.environmentId}:${selectedSplitDetail.params.repository}:${selectedSplitDetail.params.number}`
+    splitRole === "sidebar" && selectedSplitDetail?.name === "PullRequest"
+      ? selectedPullRequestKey(selectedSplitDetail.params)
       : null;
   const environments = useAtomValue(forgeEnvironmentsAtom);
   const allProjects = useAtomValue(environmentProjects.projectsAtom);
@@ -410,11 +408,10 @@ export function PullRequestsScreen() {
             : [{ type: "message" as const, key: "message", data: emptyMessage }]
         : entries.map((entry) => ({
             type: "pullRequest" as const,
-            key: `${entry.environmentId}:${pullRequestListKey(entry)}`,
+            key: scopedPullRequestListKey(entry),
             data: {
               entry,
-              selected:
-                selectedPrKey === `${entry.environmentId}:${entry.repository}:${entry.number}`,
+              selected: isPullRequestListRowSelected(selectedPrKey, entry),
             },
           }))),
       // Filters can hide every row of a loaded page, so the footer follows the unfiltered listing.
