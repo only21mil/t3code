@@ -107,4 +107,61 @@ describe("reviewerCandidateView", () => {
       truncation: view.truncation,
     }).toEqual(expected);
   });
+
+  it("queries the host for an unloaded qualified org/team on a complete user page, and keeps plain or loaded queries local", () => {
+    const completePage = {
+      candidates: [
+        reviewer("ada"),
+        reviewer("acme/requested", { kind: "team", isRequested: true }),
+      ],
+      truncated: false,
+    };
+
+    const teamPending = {
+      loaded: completePage,
+      searchable: true,
+      query: "acme/core",
+      debouncedQuery: "",
+    };
+    expect(hostReviewerQuery(teamPending)).toBeNull();
+    expect(reviewerCandidateView({ ...teamPending, search: idle })).toMatchObject({
+      candidates: [],
+      searchPending: true,
+      searchError: null,
+      truncation: null,
+    });
+
+    const teamFound = { ...teamPending, debouncedQuery: "acme/core" };
+    expect(hostReviewerQuery(teamFound)).toBe("acme/core");
+    expect(
+      reviewerCandidateView({
+        ...teamFound,
+        search: {
+          data: { candidates: [reviewer("acme/core", { kind: "team" })], truncated: false },
+          isPending: false,
+          error: null,
+        },
+      }),
+    ).toMatchObject({
+      candidates: [reviewer("acme/core", { kind: "team" })],
+      searchPending: false,
+      searchError: null,
+      truncation: null,
+    });
+
+    for (const query of ["ada", "zed", "acme/requested", "ACME/Requested", "acme/..", "acme/a/b"]) {
+      const local = { loaded: completePage, searchable: true, query, debouncedQuery: query };
+      expect(hostReviewerQuery(local)).toBeNull();
+      expect(reviewerCandidateView({ ...local, search: idle }).searchPending).toBe(false);
+    }
+
+    const unsearchable = {
+      loaded: completePage,
+      searchable: false,
+      query: "acme/core",
+      debouncedQuery: "acme/core",
+    };
+    expect(hostReviewerQuery(unsearchable)).toBeNull();
+    expect(reviewerCandidateView({ ...unsearchable, search: idle }).searchPending).toBe(false);
+  });
 });

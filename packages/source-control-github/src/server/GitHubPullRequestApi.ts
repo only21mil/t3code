@@ -136,11 +136,9 @@ import {
   toPullRequestRows,
   toPullRequestSummary,
   toPullRequestWatchFingerprint,
-  decodeGitHubTeamJson,
   parseQualifiedTeamQuery,
   toReviewDismissalsPage,
   toReviewerCandidates,
-  toTeamReviewerCandidate,
   toReviewThreadCommentsPage,
   toLaterReviewThreadPage,
   toReviewThreadPage,
@@ -3598,21 +3596,33 @@ export const make = Effect.gen(function* () {
         ) {
           return listed;
         }
-        const team = yield* restRead({
-          cwd: input.cwd,
-          host: input.host,
-          operation,
-          path: `orgs/${encodeURIComponent(teamQuery.org)}/teams/${encodeURIComponent(teamQuery.slug)}`,
-          decode: decodeGitHubTeamJson,
-          allowReserve: true,
-        }).pipe(
-          Effect.catchTags({
-            GitHubApiNotFoundError: () => Effect.succeed(null),
-          }),
-        );
-        if (team === null) return listed;
+        const teamPermitted = yield* api
+          .rest({
+            host: input.host,
+            operation,
+            path: `orgs/${encodeURIComponent(teamQuery.org)}/teams/${encodeURIComponent(teamQuery.slug)}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}`,
+            discardSuccessBody: true,
+            allowReserve: true,
+          })
+          .pipe(
+            Effect.as(true),
+            Effect.catchTags({
+              GitHubApiNotFoundError: () => Effect.succeed(false),
+            }),
+          );
+        if (!teamPermitted) return listed;
         return {
-          candidates: [...listed.candidates, toTeamReviewerCandidate(team, teamQuery.org)],
+          candidates: [
+            ...listed.candidates,
+            {
+              id: teamQuery.slug,
+              kind: "team",
+              login: `${teamQuery.org}/${teamQuery.slug}`,
+              name: null,
+              avatarUrl: null,
+              isRequested: false,
+            },
+          ],
           truncated: listed.truncated,
         };
       },

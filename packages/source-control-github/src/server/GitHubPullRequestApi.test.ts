@@ -4490,7 +4490,7 @@ layer("GitHubPullRequestApi.layer", (it) => {
     }),
   );
 
-  it.effect("resolves an unrequested qualified org/team for the target repository owner", () =>
+  it.effect("resolves an unrequested qualified org/team with repository access", () =>
     Effect.gen(function* () {
       mockedExecute.mockImplementation((call) =>
         call.kind === "graphql"
@@ -4509,15 +4509,7 @@ layer("GitHubPullRequestApi.layer", (it) => {
                 }),
               ),
             )
-          : Effect.succeed(
-              output(
-                encodeJson({
-                  slug: "core",
-                  name: "Core",
-                  organization: { login: "acme", avatar_url: "https://avatars/acme" },
-                }),
-              ),
-            ),
+          : Effect.succeed(output("", false, false, {}, 204)),
       );
       const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
 
@@ -4530,14 +4522,18 @@ layer("GitHubPullRequestApi.layer", (it) => {
       });
 
       assert.strictEqual(mockedExecute.mock.calls.length, 2);
-      expect(callAt(1)).toMatchObject({ kind: "rest", path: "orgs/acme/teams/Core" });
+      expect(callAt(1)).toMatchObject({
+        kind: "rest",
+        path: "orgs/acme/teams/core/repos/acme/web",
+        discardSuccessBody: true,
+      });
       expect(list.candidates).toEqual([
         {
           id: "core",
           kind: "team",
           login: "acme/core",
-          name: "Core",
-          avatarUrl: "https://avatars/acme",
+          name: null,
+          avatarUrl: null,
           isRequested: false,
         },
       ]);
@@ -4653,7 +4649,7 @@ layer("GitHubPullRequestApi.layer", (it) => {
         query: "acme/missing",
       });
       assert.strictEqual(mockedExecute.mock.calls.length, 2);
-      expect(pathAt(1)).toBe("orgs/acme/teams/missing");
+      expect(pathAt(1)).toBe("orgs/acme/teams/missing/repos/acme/web");
       expect(missing.candidates).toEqual([]);
     }),
   );
@@ -4699,7 +4695,7 @@ layer("GitHubPullRequestApi.layer", (it) => {
         .pipe(Effect.flip);
 
       expect(failure._tag).toBe("GitHubApiResponseError");
-      expect(pathAt(1)).toBe("orgs/acme/teams/core");
+      expect(pathAt(1)).toBe("orgs/acme/teams/core/repos/acme/web");
     }),
   );
 

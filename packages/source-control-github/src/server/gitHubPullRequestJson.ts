@@ -37,7 +37,6 @@ import type {
   PullRequestState,
   PullRequestThreadComment,
 } from "@t3tools/contracts/pullRequest";
-import { TrimmedNonEmptyString } from "@t3tools/contracts/baseSchemas";
 import { quoteGitPatchPath } from "@t3tools/shared/gitPatchPath";
 import { decodeJsonResult } from "@t3tools/shared/schemaJson";
 import {
@@ -2061,41 +2060,20 @@ export function parseQualifiedTeamQuery(
   const parts = value.split("/");
   if (parts.length !== 2) return null;
   const [org, slug] = parts;
-  if (!org || !slug || slug === "." || slug === ".." || /\s/u.test(org) || /\s/u.test(slug)) {
+  if (
+    !org ||
+    !slug ||
+    org === "." ||
+    org === ".." ||
+    slug === "." ||
+    slug === ".." ||
+    /\s/u.test(org) ||
+    /\s/u.test(slug)
+  ) {
     return null;
   }
   if (org.toLowerCase() !== owner.toLowerCase()) return null;
-  return { org: owner, slug };
-}
-
-const RawGitHubTeamSchema = Schema.Struct({
-  slug: TrimmedNonEmptyString,
-  name: Schema.optional(Schema.NullOr(Schema.String)),
-  organization: Schema.optional(
-    Schema.NullOr(
-      Schema.Struct({
-        login: Schema.optional(Schema.NullOr(Schema.String)),
-        avatar_url: Schema.optional(Schema.NullOr(Schema.String)),
-      }),
-    ),
-  ),
-});
-
-export const decodeGitHubTeamJson = decodeJsonResult(RawGitHubTeamSchema);
-
-export function toTeamReviewerCandidate(
-  team: typeof RawGitHubTeamSchema.Type,
-  owner: string,
-): PullRequestReviewerCandidate {
-  const orgLogin = trimmed(team.organization?.login) ?? owner;
-  return {
-    id: team.slug,
-    kind: "team",
-    login: `${orgLogin}/${team.slug}`,
-    name: trimmed(team.name),
-    avatarUrl: trimmed(team.organization?.avatar_url),
-    isRequested: false,
-  };
+  return { org: owner, slug: slug.toLowerCase() };
 }
 
 const ReviewerRequestSchema = Schema.Struct({

@@ -1712,9 +1712,14 @@ const make = Effect.gen(function* () {
           }
         }
         if (input.requestReviewers !== undefined) {
-          const reviewers = yield* Effect.forEach(input.requestReviewers, (name) =>
-            reviewerNamed(ref, name),
-          );
+          const seen = new Set<string>();
+          const uniqueNames = input.requestReviewers.filter((name) => {
+            const key = name.toLowerCase();
+            if (seen.has(key)) return false;
+            seen.add(key);
+            return true;
+          });
+          const reviewers = yield* Effect.forEach(uniqueNames, (name) => reviewerNamed(ref, name));
           yield* pullRequests
             .requestReviewers({ ...ref, reviewers, requested: true })
             .pipe(Effect.mapError(forgeFailure));

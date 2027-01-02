@@ -112,12 +112,40 @@ export interface ReviewerSearchInput {
   readonly debouncedQuery: string;
 }
 
+function isUnloadedQualifiedTeamQuery(
+  query: string,
+  loaded: ReadonlyArray<PullRequestReviewerCandidate>,
+): boolean {
+  const parts = query.split("/");
+  if (parts.length !== 2) return false;
+  const [org, slug] = parts;
+  if (
+    !org ||
+    !slug ||
+    org === "." ||
+    org === ".." ||
+    slug === "." ||
+    slug === ".." ||
+    /\s/u.test(org) ||
+    /\s/u.test(slug)
+  ) {
+    return false;
+  }
+  const wanted = query.toLowerCase();
+  return !loaded.some(
+    (candidate) => candidate.kind === "team" && candidate.login.toLowerCase() === wanted,
+  );
+}
+
+function shouldSearchHost(input: ReviewerSearchInput, query: string): boolean {
+  if (!input.searchable || input.loaded === null || query.length === 0) return false;
+  return input.loaded.truncated || isUnloadedQualifiedTeamQuery(query, input.loaded.candidates);
+}
+
 /** What to ask the host for, or null when the loaded page already answers the query. */
 export function hostReviewerQuery(input: ReviewerSearchInput): string | null {
   const debounced = input.debouncedQuery.trim();
-  return input.searchable && input.loaded?.truncated === true && debounced.length > 0
-    ? debounced
-    : null;
+  return shouldSearchHost(input, debounced) ? debounced : null;
 }
 
 /**
@@ -154,7 +182,7 @@ export function reviewerCandidateView(
     searched ? (input.search.data?.candidates ?? []) : [],
     query,
   );
-  const searching = input.searchable && input.loaded?.truncated === true && query.length > 0;
+  const searching = shouldSearchHost(input, query);
   const searchError = searched ? input.search.error : null;
   const truncation: ReviewerTruncation | null =
     input.loaded?.truncated !== true

@@ -2386,32 +2386,36 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
     it.effect("updates labels, requests reviewers by login, and closes the PR", () =>
       Effect.gen(function* () {
         const calls: Array<unknown> = [];
+        const lookedUp: Array<string | undefined> = [];
         const harness = yield* makeHarness({
           thread: branchThread,
           pullRequests: {
             setLabels: (input) =>
               Effect.sync(() => void calls.push(["labels", input.labels, input.applied])),
             reviewerCandidates: (input) =>
-              Effect.succeed({
-                candidates: [
-                  {
-                    id: "MDQ6VXNlcjE=",
-                    kind: "user",
-                    login: input.query === "Octo" ? "octo" : "x",
-                    name: null,
-                    avatarUrl: null,
-                    isRequested: false,
-                  },
-                  {
-                    id: "core",
-                    kind: "team",
-                    login: "acme/core",
-                    name: null,
-                    avatarUrl: null,
-                    isRequested: false,
-                  },
-                ],
-                truncated: false,
+              Effect.sync(() => {
+                lookedUp.push(input.query);
+                return {
+                  candidates: [
+                    {
+                      id: "MDQ6VXNlcjE=",
+                      kind: "user",
+                      login: input.query === "Octo" ? "octo" : "x",
+                      name: null,
+                      avatarUrl: null,
+                      isRequested: false,
+                    },
+                    {
+                      id: "core",
+                      kind: "team",
+                      login: "acme/core",
+                      name: null,
+                      avatarUrl: null,
+                      isRequested: false,
+                    },
+                  ],
+                  truncated: false,
+                };
               }),
             requestReviewers: (input) =>
               Effect.sync(() => void calls.push(["reviewers", input.reviewers])),
@@ -2421,9 +2425,10 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
         yield* harness.call("pull_request_update", {
           addLabels: ["bug"],
           removeLabels: ["wip"],
-          requestReviewers: ["Octo", "acme/core"],
+          requestReviewers: ["Octo", "acme/core", "ACME/Core"],
           state: "closed",
         });
+        expect(lookedUp).toEqual(["Octo", "acme/core"]);
         expect(calls).toEqual([
           ["labels", ["bug"], true],
           ["labels", ["wip"], false],
