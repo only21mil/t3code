@@ -216,14 +216,33 @@ function refuseImmutableFlags(
   return "fallback-chmod";
 }
 
-function chmodFallback(fs: typeof NodeFS, target: string, stopOnForeign = false): boolean {
+function chmodFallback(
+  fs: typeof NodeFS,
+  target: string,
+  stopOnForeign = false,
+  parentDev?: number,
+): boolean {
   const stat = fs.lstatSync(target, { throwIfNoEntry: false });
   if (!stat || stat.isSymbolicLink()) return true;
   if (stopOnForeign && isForeignOwned(stat)) return false;
+  // Empty subvolumes (such as read-only Btrfs snapshots) reject chmod with EROFS; fall back to
+  // moveTree on root moves so they are removed with rmdir without chmod, as before.
+  if (
+    stat.isDirectory() &&
+    parentDev !== undefined &&
+    isSubvolumeOrMount(fs, stat, parentDev) &&
+    !holdsFiles(fs, target)
+  ) {
+    return !stopOnForeign;
+  }
   fs.chmodSync(target, stat.mode);
   if (stat.isDirectory()) {
+    const dev =
+      parentDev !== undefined && isSubvolumeOrMount(fs, stat, parentDev)
+        ? stat.dev
+        : (parentDev ?? stat.dev);
     for (const name of fs.readdirSync(target)) {
-      if (!chmodFallback(fs, NodePath.join(target, name), stopOnForeign)) return false;
+      if (!chmodFallback(fs, NodePath.join(target, name), stopOnForeign, dev)) return false;
     }
   }
   return true;
@@ -231,7 +250,7 @@ function chmodFallback(fs: typeof NodeFS, target: string, stopOnForeign = false)
 
 type UnlinkedLink = {
   readonly rel: string;
-  readonly target: string;
+  readonly target: string | Buffer;
   readonly type?: "junction" | "file";
 };
 
@@ -241,9 +260,13 @@ function unlinkSymlinkIfPresent(
 ): Omit<UnlinkedLink, "rel"> | undefined {
   try {
     if (!fs.lstatSync(link).isSymbolicLink()) return undefined;
-    const target = fs.readlinkSync(link);
+    const isWindows = process.getBuiltinModule("node:os").type() === "Windows_NT";
+    // Preserve raw target bytes on POSIX so non-UTF-8 symlink targets roll back intact.
+    const target = isWindows
+      ? fs.readlinkSync(link)
+      : fs.readlinkSync(link, { encoding: "buffer" });
     let type: "junction" | "file" | undefined;
-    if (process.getBuiltinModule("node:os").type() === "Windows_NT") {
+    if (isWindows) {
       try {
         type = fs.statSync(link).isDirectory() ? "junction" : "file";
       } catch {
@@ -283,18 +306,16 @@ function isWritableFd(fs: typeof NodeFS, pid: number, fd: string): boolean {
   }
 }
 
-type LiveProcessCheck = "none" | "writable-fd" | "cwd-only";
-
 /**
  * On Linux, checks `/proc` for another process holding an open writable descriptor or cwd inside
  * any of `roots`, excluding `ignoredPids` (the worker and its server caller).
  */
-function inspectLiveProcesses(
+function hasLiveProcess(
   fs: typeof NodeFS,
   roots: ReadonlyArray<string>,
   ignoredPids: ReadonlySet<number>,
-): LiveProcessCheck {
-  if (!fs.existsSync("/proc/self/mountinfo")) return "none";
+): boolean {
+  if (!fs.existsSync("/proc/self/mountinfo")) return false;
   const resolved = roots.flatMap((root) => {
     const trimmed = root.length > 1 && root.endsWith("/") ? root.slice(0, -1) : root;
     try {
@@ -308,20 +329,17 @@ function inspectLiveProcesses(
   try {
     entries = fs.readdirSync("/proc");
   } catch {
-    return "none";
+    return false;
   }
-  let sawCwdHolder = false;
   for (const entry of entries) {
     if (!/^\d+$/.test(entry)) continue;
     const pid = Number(entry);
     if (ignoredPids.has(pid)) continue;
-    if (!sawCwdHolder) {
-      try {
-        const cwd = fs.readlinkSync(`/proc/${pid}/cwd`);
-        if (resolved.some((root) => isInsidePath(cwd, root))) sawCwdHolder = true;
-      } catch {
-        // Process exited or belongs to another user.
-      }
+    try {
+      const cwd = fs.readlinkSync(`/proc/${pid}/cwd`);
+      if (resolved.some((root) => isInsidePath(cwd, root))) return true;
+    } catch {
+      // Process exited or belongs to another user.
     }
     let fds: string[];
     try {
@@ -333,14 +351,14 @@ function inspectLiveProcesses(
       try {
         const target = fs.readlinkSync(`/proc/${pid}/fd/${fd}`);
         if (resolved.some((root) => isInsidePath(target, root)) && isWritableFd(fs, pid, fd)) {
-          return "writable-fd";
+          return true;
         }
       } catch {
         // Descriptor closed or unreadable.
       }
     }
   }
-  return sawCwdHolder ? "cwd-only" : "none";
+  return false;
 }
 
 // Every Btrfs subvolume, such as a snapshot, has its own device number without being a mount.
@@ -551,23 +569,18 @@ export function removeWorktreeContents(
     }
     // Check `/proc` before writing the mark, locking HEAD, or renaming so killing the worker
     // during the scan leaves the checkout and `.git` untouched.
-    if (isRootMove) {
-      const liveCheck = inspectLiveProcesses(fs, [worktreePath], ignoredPids);
-      if (liveCheck === "writable-fd") throw ebusyError(worktreePath);
-      if (liveCheck === "cwd-only") {
-        // An idle shell, editor, or stopping terminal may hold cwd without writing. Settle
-        // briefly and refuse only if a writable descriptor appears or a directory mtime moves.
-        const sleepBuf = new Int32Array(new SharedArrayBuffer(4));
-        for (let attempt = 0; attempt < LIVE_WRITER_SETTLE_STEPS; attempt++) {
-          stopWithServer();
-          if (hasDirMtimeChanged(worktreePath)) throw ebusyError(worktreePath);
-          Atomics.wait(sleepBuf, 0, 0, LIVE_WRITER_POLL_MS);
-          const recheck = inspectLiveProcesses(fs, [worktreePath], ignoredPids);
-          if (recheck === "writable-fd") throw ebusyError(worktreePath);
-          if (recheck === "none") break;
-        }
+    if (isRootMove && hasLiveProcess(fs, [worktreePath], ignoredPids)) {
+      // An idle shell, editor, stopping terminal, or process with an open log or database may
+      // hold cwd or a writable descriptor without modifying directories. Settle briefly and
+      // refuse only if a directory mtime moves (or the path is recreated after rename).
+      const sleepBuf = new Int32Array(new SharedArrayBuffer(4));
+      for (let attempt = 0; attempt < LIVE_WRITER_SETTLE_STEPS; attempt++) {
+        stopWithServer();
         if (hasDirMtimeChanged(worktreePath)) throw ebusyError(worktreePath);
+        Atomics.wait(sleepBuf, 0, 0, LIVE_WRITER_POLL_MS);
+        if (!hasLiveProcess(fs, [worktreePath], ignoredPids)) break;
       }
+      if (hasDirMtimeChanged(worktreePath)) throw ebusyError(worktreePath);
     }
     stopWithServer();
     // Last, as inspecting a large worktree takes time.
