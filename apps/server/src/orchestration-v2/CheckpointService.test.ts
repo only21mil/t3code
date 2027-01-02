@@ -1049,7 +1049,8 @@ it.effect(
         yield* TestClock.adjust("10 seconds");
         yield* Fiber.join(captureA2);
 
-        // When a restore is rewriting the shared folder, thread B still waits for its lock.
+        // When a restore is rewriting the shared folder, thread B still waits for its lock even
+        // when its cached ordinal matches or when it would otherwise take the lock-free path.
         const restoreGate = {
           started: yield* Deferred.make<void>(),
           release: yield* Deferred.make<void>(),
@@ -1067,18 +1068,29 @@ it.effect(
           .restore({ targets: [{ scope: repoA!, checkpoint: target }], scopes: [repoA!] })
           .pipe(Effect.forkChild);
         yield* Deferred.await(restoreGate.started);
-        const probeDuringRestore = yield* Deferred.make<void>();
-        yield* Ref.set(restoreProbeStarted, probeDuringRestore);
-        const baselineDuringRestore = yield* checkpoints
+        const probeCached = yield* Deferred.make<void>();
+        yield* Ref.set(restoreProbeStarted, probeCached);
+        const baselineCachedDuringRestore = yield* checkpoints
+          .captureBaseline({ scope: rootB, ordinalWithinScope: 1, thread })
+          .pipe(Effect.forkChild);
+        yield* Deferred.await(probeCached);
+        const probeUncached = yield* Deferred.make<void>();
+        yield* Ref.set(restoreProbeStarted, probeUncached);
+        const baselineUncachedDuringRestore = yield* checkpoints
           .captureBaseline({ scope: rootB, ordinalWithinScope: 2, thread })
           .pipe(Effect.forkChild);
-        yield* Deferred.await(probeDuringRestore);
+        yield* Deferred.await(probeUncached);
         yield* TestClock.adjust("1 second");
-        assert.isUndefined(baselineDuringRestore.pollUnsafe());
-        assert.isFalse(yield* Ref.get(statusDuringRestore));
+        const cachedPollDuringRestore = baselineCachedDuringRestore.pollUnsafe();
+        const uncachedPollDuringRestore = baselineUncachedDuringRestore.pollUnsafe();
+        const statusFlagDuringRestore = yield* Ref.get(statusDuringRestore);
         yield* Deferred.succeed(restoreGate.release, undefined);
         yield* Fiber.join(restore);
-        yield* Fiber.join(baselineDuringRestore);
+        yield* Fiber.join(baselineCachedDuringRestore);
+        yield* Fiber.join(baselineUncachedDuringRestore);
+        assert.isUndefined(cachedPollDuringRestore);
+        assert.isUndefined(uncachedPollDuringRestore);
+        assert.isFalse(statusFlagDuringRestore);
         assert.isFalse(yield* Ref.get(statusDuringRestore));
       }).pipe(Effect.provide(layerTest));
     }),

@@ -770,14 +770,16 @@ export const layer: Layer.Layer<
       readonly excludePaths: ReadonlyArray<string> | undefined;
     }) {
       const { cwd, id } = input.scope;
-      if (repositoryStates.get(id)?.ordinal === input.ordinalWithinScope) return;
       const version = restoreVersions.get(cwd) ?? 0;
-      if ((version & 1) === 0 && (yield* workspaceLocks.activeKeys).includes(cwd)) {
-        const cleanHead = yield* checkpointStore.resolveCleanHead(cwd);
-        const seenAt = Math.floor((yield* Clock.currentTimeMillis) / 1000);
-        if (cleanHead !== null && (restoreVersions.get(cwd) ?? 0) === version) {
-          repositoryStates.set(id, { ordinal: input.ordinalWithinScope, cleanHead, seenAt });
-          return;
+      if ((version & 1) === 0) {
+        if (repositoryStates.get(id)?.ordinal === input.ordinalWithinScope) return;
+        if ((yield* workspaceLocks.activeKeys).includes(cwd)) {
+          const cleanHead = yield* checkpointStore.resolveCleanHead(cwd);
+          const seenAt = Math.floor((yield* Clock.currentTimeMillis) / 1000);
+          if (cleanHead !== null && (restoreVersions.get(cwd) ?? 0) === version) {
+            repositoryStates.set(id, { ordinal: input.ordinalWithinScope, cleanHead, seenAt });
+            return;
+          }
         }
       }
       return yield* withWorkspaceLock(
