@@ -594,6 +594,138 @@ it.effect("a shared branch lookup settles only threads that linked the PR before
   }),
 );
 
+it.effect("settles a synced closed pull request even when merge and inactivity are off", () =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(DateTime.toEpochMillis(now));
+    const closedAt = DateTime.formatIso(DateTime.subtract(now, { hours: 2 }));
+    const mergedAt = closedAt;
+    const syncedSnapshot = (state: "open" | "closed" | "merged") => ({
+      state,
+      title: `PR ${state}`,
+      headBranch: "feature",
+      baseBranch: "main",
+      isDraft: false,
+      updatedAt: closedAt,
+      syncedAt: closedAt,
+      ...(state === "closed" ? { closedAt } : {}),
+      ...(state === "merged" ? { mergedAt } : {}),
+    });
+    let branchLookups = 0;
+    let summaryLookups = 0;
+    const otherProjectId = ProjectId.make("project:settlement:other");
+    const dependencies = Layer.mergeAll(
+      PendingSettleScripts.layer,
+      pullRequestServiceTestLayer({
+        summary: () => {
+          summaryLookups += 1;
+          return Effect.die(new Error("Unexpected call to PullRequestService.summary"));
+        },
+      }),
+      gitManagerTestLayer({
+        branchPullRequest: () => {
+          branchLookups += 1;
+          return Effect.succeed(null);
+        },
+      }),
+    ).pipe(
+      Layer.provideMerge(
+        makeMcpTestBaseLayer({
+          settings: {
+            sidebarAutoSettleOnMerge: false,
+            sidebarAutoSettleAfterDays: null,
+          },
+        }),
+      ),
+    );
+    yield* Effect.gen(function* () {
+      const projects = yield* ProjectService.ProjectService;
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const fs = yield* FileSystem.FileSystem;
+      const workspaceRoot = yield* fs.makeTempDirectoryScoped();
+      yield* projects.create({
+        projectId: ProjectId.make("project:settlement"),
+        commandId: CommandId.make("settlement:closed-off:project"),
+        title: "Main",
+        workspaceRoot,
+      });
+      yield* projects.create({
+        projectId: otherProjectId,
+        commandId: CommandId.make("settlement:closed-off:other-project"),
+        title: "Other",
+        workspaceRoot: yield* fs.makeTempDirectoryScoped(),
+      });
+      const closed = yield* createThread("closed-off", {
+        pullRequests: [{ ...pullRequestLink(10), snapshot: syncedSnapshot("closed") }],
+      });
+      const merged = yield* createThread("merged-off", {
+        pullRequests: [{ ...pullRequestLink(11), snapshot: syncedSnapshot("merged") }],
+      });
+      const open = yield* createThread("open-off", {
+        pullRequests: [{ ...pullRequestLink(12), snapshot: syncedSnapshot("open") }],
+      });
+      const never = yield* createThread("never-closed-off", {
+        autoSettleDisabledAt: old,
+        pullRequests: [{ ...pullRequestLink(13), snapshot: syncedSnapshot("closed") }],
+      });
+      const unownedClosed = yield* createThread("unowned-closed-off", {
+        pullRequests: [
+          { ...pullRequestLink(14), source: "agent", snapshot: syncedSnapshot("closed") },
+        ],
+      });
+      const unlinked = yield* createThread("unlinked-off");
+      const legacyLinked = yield* createThread("legacy-linked-off", {
+        linkedPullRequest: {
+          projectId: ProjectId.make("project:settlement"),
+          repository: "owner/repository",
+          number: 99,
+          url: "https://github.com/owner/repository/pull/99",
+        },
+      });
+      const closedWithOpen = yield* createThread("closed-with-open-off", {
+        pullRequests: [
+          { ...pullRequestLink(15), snapshot: syncedSnapshot("closed") },
+          { ...pullRequestLink(16), snapshot: syncedSnapshot("open") },
+        ],
+      });
+      const service = yield* ThreadSettlementService.make;
+      yield* service.start();
+      yield* TestClock.adjust("1 minute");
+      yield* service.drain;
+
+      const ids = [
+        closed,
+        merged,
+        open,
+        never,
+        unownedClosed,
+        unlinked,
+        legacyLinked,
+        closedWithOpen,
+      ];
+      const settled = yield* Effect.filter(ids, (id) =>
+        store.getThread(id).pipe(Effect.map((thread) => thread.settledAt !== null)),
+      );
+      assert.deepEqual(settled, [closed]);
+      assert.equal(branchLookups, 0);
+      assert.equal(summaryLookups, 0);
+
+      // Enabling inactivity settlement on an unrelated project must not change the closed PR outcome.
+      const settings = yield* ServerSettings.ServerSettingsService;
+      yield* settings.updateSettings({
+        projectSettingsOverrides: {
+          [otherProjectId]: { sidebarAutoSettleAfterDays: 30 },
+        },
+      });
+      yield* TestClock.adjust("1 minute");
+      yield* service.drain;
+      const settledAfter = yield* Effect.filter(ids, (id) =>
+        store.getThread(id).pipe(Effect.map((thread) => thread.settledAt !== null)),
+      );
+      assert.deepEqual(settledAfter, [closed]);
+    }).pipe(Effect.provide(dependencies));
+  }),
+);
+
 it.effect("sql: lists only active threads with pull request links, oldest first", () =>
   Effect.gen(function* () {
     const store = yield* ProjectionStore.ProjectionStoreV2;

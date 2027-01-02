@@ -488,12 +488,24 @@ export const make = Effect.gen(function* () {
       if (nowMs - readAtMs >= QUIET_SYNC_INTERVAL_MS) quietOpenReadAt.delete(key);
     }
     // Merge events resweep all candidates because unlinked threads settle through branch lookup.
+    // Closed pull requests still settle when merge and inactivity settings are both off.
+    const settlesFromClosedPullRequest = (thread: ProjectionStore.ProjectionSettlementCandidate) =>
+      (thread.pullRequests?.length ?? 0) > 0 &&
+      resolveAutoSettlementAt({
+        thread,
+        pullRequest: null,
+        nowMs,
+        autoSettleAfterDays: null,
+        autoSettleOnMerge: false,
+      }) !== null;
     const candidates = threads.filter(
       (thread) =>
         // A captain is where the user finds its threads, however long it has nothing to say.
         thread.captain == null &&
-        (automaticSettlementEnabled || settlesWithoutTimer(thread)) &&
-        isAutoSettlementCandidate(thread, nowMs),
+        isAutoSettlementCandidate(thread, nowMs) &&
+        (automaticSettlementEnabled ||
+          settlesWithoutTimer(thread) ||
+          settlesFromClosedPullRequest(thread)),
     );
 
     // Runs per candidate thread, thousands per sweep on busy servers; the sweep owns the span.
