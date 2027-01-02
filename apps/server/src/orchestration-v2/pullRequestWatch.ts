@@ -390,7 +390,7 @@ export function evaluatePullRequestWatch(
     } else if (settled && owed.length > 0) {
       changes.push({ kind: "checks-passed", count: checks.length, required: false });
       owedChecks = [];
-    } else if (gateFailed) {
+    } else if (gateFailed || (owed.length > 0 && failed.length > 0)) {
       // A failed gate never sends the passed wake. A failure seen while other checks run, or a
       // rerun, owes one wake once all have finished; one first told after the others finished gets
       // it now. When every check failed, the failed wake lists all of CI. Only emptiness of the
@@ -401,13 +401,19 @@ export function evaluatePullRequestWatch(
         awaitingApproval.length > 0 ||
         checks.some((check) => check.status === "pending" || check.status === "action-required");
       if (running) {
-        if (owedBefore.length > 0 || rerun || newlyFailed.length > 0) owedChecks = failedChecks;
-      } else if (owedBefore.length > 0 || rerun || (toldFailed && failed.length < checks.length)) {
+        if (gateFailed && (owedBefore.length > 0 || rerun || newlyFailed.length > 0)) {
+          owedChecks = failedChecks;
+        }
+      } else if (
+        owedBefore.length > 0 ||
+        (gateFailed && (rerun || (toldFailed && failed.length < checks.length)))
+      ) {
         changes.push({
           kind: "checks-finished",
           passed: checks.filter((check) => check.status === "success").length,
           failing: failed,
         });
+        owedChecks = [];
       }
     }
     passed = passedNow;
@@ -574,7 +580,7 @@ export function pullRequestWatchWillWake(
   }
   const owed = (watch.owedChecks ?? []).length > 0;
   const failed = watch.failedChecks.length > 0;
-  return watch.passed || watch.passedChecks.length > 0 ? owed && !failed : owed || !failed;
+  return owed || (!failed && !watch.passed && watch.passedChecks.length === 0);
 }
 
 // GitHub renders these, so in a remark's prose they are presentation, not what the reviewer said.
