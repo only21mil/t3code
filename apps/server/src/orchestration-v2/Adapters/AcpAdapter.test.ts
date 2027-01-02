@@ -562,7 +562,7 @@ describe("acpToolCallDiffPatch", () => {
         { type: "diff", path: "/repo/a.ts", oldText: "a\nb\nc\n", newText: "a\nB\nc\n" },
         { type: "diff", path: "/repo/same.ts", oldText: "x\n", newText: "x\n" },
       ]),
-      'diff --git "a//repo/new.txt" "b//repo/new.txt"\nnew file mode 100644\n--- /dev/null\n+++ /repo/new.txt\n@@ -0,0 +1,1 @@\n+hello\n\ndiff --git "a//repo/a.ts" "b//repo/a.ts"\n--- /repo/a.ts\n+++ /repo/a.ts\n@@ -1,3 +1,3 @@\n a\n-b\n+B\n c\n',
+      "diff --git a//repo/new.txt b//repo/new.txt\nnew file mode 100644\n--- /dev/null\n+++ b//repo/new.txt\n@@ -0,0 +1,1 @@\n+hello\n\ndiff --git a//repo/a.ts b//repo/a.ts\n--- a//repo/a.ts\n+++ b//repo/a.ts\n@@ -1,3 +1,3 @@\n a\n-b\n+B\n c\n",
     );
     assert.equal(
       acpToolCallDiffPatch([
@@ -570,14 +570,71 @@ describe("acpToolCallDiffPatch", () => {
         patch("modify", "/repo/b.ts", "diff --git a/repo/b.ts b/repo/b.ts\n@@ -1 +1 @@\n-b\n+B\n"),
         { type: "diff", path: "/repo/c.ts", oldText: "c\n", newText: "C\n" },
       ]),
-      'diff --git a/repo/a.ts b/repo/a.ts\n@@ -1 +1 @@\n-a\n+A\n\ndiff --git a/repo/b.ts b/repo/b.ts\n@@ -1 +1 @@\n-b\n+B\n\ndiff --git "a//repo/c.ts" "b//repo/c.ts"\n--- /repo/c.ts\n+++ /repo/c.ts\n@@ -1,1 +1,1 @@\n-c\n+C\n',
+      "diff --git a/repo/a.ts b/repo/a.ts\n@@ -1 +1 @@\n-a\n+A\n\ndiff --git a/repo/b.ts b/repo/b.ts\n@@ -1 +1 @@\n-b\n+B\n\ndiff --git a//repo/c.ts b//repo/c.ts\n--- a//repo/c.ts\n+++ b//repo/c.ts\n@@ -1,1 +1,1 @@\n-c\n+C\n",
     );
     assert.equal(
       acpToolCallDiffPatch([
         { type: "diff", path: "/repo/new.txt", oldText: null, newText: "hello\n" },
         patch("modify", "/repo/a.ts", "@@ -1 +1 @@\n-a\n+A\n"),
       ]),
-      'diff --git "a//repo/new.txt" "b//repo/new.txt"\nnew file mode 100644\n--- /dev/null\n+++ /repo/new.txt\n@@ -0,0 +1,1 @@\n+hello\n\ndiff --git "a//repo/a.ts" "b//repo/a.ts"\n--- "a//repo/a.ts"\n+++ "b//repo/a.ts"\n@@ -1 +1 @@\n-a\n+A\n',
+      'diff --git a//repo/new.txt b//repo/new.txt\nnew file mode 100644\n--- /dev/null\n+++ b//repo/new.txt\n@@ -0,0 +1,1 @@\n+hello\n\ndiff --git "a//repo/a.ts" "b//repo/a.ts"\n--- "a//repo/a.ts"\n+++ "b//repo/a.ts"\n@@ -1 +1 @@\n-a\n+A\n',
+    );
+  });
+
+  it("quotes whitespace and control-character paths in generated file headers", () => {
+    for (const filePath of [" leading.ts", " ", "   ", "\u00a0leading.ts"]) {
+      assert.equal(
+        acpToolCallDiffPatch([{ type: "diff", path: filePath, oldText: "a\n", newText: "b\n" }]),
+        `--- "${filePath}"\n+++ "${filePath}"\n@@ -1,1 +1,1 @@\n-a\n+b\n`,
+      );
+    }
+    assert.equal(
+      acpToolCallDiffPatch([
+        { type: "diff", path: "tab\tfile.ts", oldText: "a\n", newText: "b\n" },
+      ]),
+      '--- "tab\\tfile.ts"\n+++ "tab\\tfile.ts"\n@@ -1,1 +1,1 @@\n-a\n+b\n',
+    );
+    assert.equal(
+      acpToolCallDiffPatch([{ type: "diff", path: "a/b.ts", oldText: "a\n", newText: "b\n" }]),
+      "--- a/b.ts\n+++ a/b.ts\n@@ -1,1 +1,1 @@\n-a\n+b\n",
+    );
+    assert.equal(
+      acpToolCallDiffPatch([
+        { type: "diff", path: " leading.ts", oldText: null, newText: "new\n" },
+        { type: "diff", path: "a/b.ts", oldText: "a\n", newText: "b\n" },
+        { type: "diff", path: "tab\tfile.ts", oldText: "a\n", newText: "b\n" },
+        { type: "diff", path: "ctrl\x01x.ts", oldText: "a\n", newText: "b\n" },
+      ]),
+      [
+        "diff --git a/ leading.ts b/ leading.ts",
+        "new file mode 100644",
+        "--- /dev/null",
+        "+++ b/ leading.ts",
+        "@@ -0,0 +1,1 @@",
+        "+new",
+        "",
+        "diff --git a/a/b.ts b/a/b.ts",
+        "--- a/a/b.ts",
+        "+++ b/a/b.ts",
+        "@@ -1,1 +1,1 @@",
+        "-a",
+        "+b",
+        "",
+        'diff --git "a/tab\\tfile.ts" "b/tab\\tfile.ts"',
+        '--- "a/tab\\tfile.ts"',
+        '+++ "b/tab\\tfile.ts"',
+        "@@ -1,1 +1,1 @@",
+        "-a",
+        "+b",
+        "",
+        'diff --git "a/ctrl\\001x.ts" "b/ctrl\\001x.ts"',
+        '--- "a/ctrl\\001x.ts"',
+        '+++ "b/ctrl\\001x.ts"',
+        "@@ -1,1 +1,1 @@",
+        "-a",
+        "+b",
+        "",
+      ].join("\n"),
     );
   });
 });

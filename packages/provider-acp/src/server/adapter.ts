@@ -48,6 +48,7 @@ import { neutralizeAssistantCitationSlashCommands } from "@t3tools/shared/assist
 import { imageMimeTypeFromBytes } from "@t3tools/shared/image";
 import { AgentScope, AgentScopeThreadId } from "@t3tools/shared/AgentScope";
 import { parseGrepOutput } from "@t3tools/shared/grepOutput";
+import { quoteGitPatchPath } from "@t3tools/shared/gitPatchPath";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { HTML_RENDER_TOOL_NAME } from "@t3tools/shared/htmlRender";
 import {
@@ -69,7 +70,7 @@ import {
   toolOutputImages,
 } from "@t3tools/shared/toolOutput";
 import { SpawnExecutableResolution } from "@t3tools/shared/shell";
-import { FILE_HEADERS_ONLY, formatPatch, structuredPatch } from "diff";
+import { FILE_HEADERS_ONLY, formatPatch, type StructuredPatch, structuredPatch } from "diff";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -1742,12 +1743,21 @@ function acpToolCallDiffUnpreviewable(content: unknown): boolean {
   );
 }
 
+type AcpDiffPatch =
+  | { text: string }
+  | { path: string; structured: StructuredPatch; isNew: boolean };
+
+function quoteAcpUnifiedPath(path: string): string {
+  const quoted = quoteGitPatchPath(path);
+  return quoted.startsWith('"') || (path.length > 0 && !/^\s/.test(path)) ? quoted : `"${quoted}"`;
+}
+
 export function acpToolCallDiffPatch(content: unknown): string | undefined {
   if (!Array.isArray(content) || acpToolCallDiffUnpreviewable(content)) {
     return undefined;
   }
   const diffs = acpToolCallDiffs(content);
-  const patches = diffs.flatMap((diff): ReadonlyArray<{ text: string; path?: string }> => {
+  const patches = diffs.flatMap((diff): ReadonlyArray<AcpDiffPatch> => {
     const patch = unknownRecord(diff.patch);
     if (typeof patch?.text === "string") {
       const change =
@@ -1793,26 +1803,27 @@ export function acpToolCallDiffPatch(content: unknown): string | undefined {
       { context: 3, maxEditLength },
     );
     if (structured === undefined || structured.hunks.length === 0) return [];
-    const text = formatPatch(structured, FILE_HEADERS_ONLY);
     // ACP v1 marks a new file only by omitting oldText; parsers need Git's mode line to show it.
-    return oldText === undefined
-      ? [
-          {
-            text: `diff --git ${JSON.stringify(`a/${diff.path}`)} ${JSON.stringify(`b/${diff.path}`)}\nnew file mode 100644\n${text}`,
-          },
-        ]
-      : [{ text, path: diff.path }];
+    return [{ path: diff.path, structured, isNew: oldText === undefined }];
   });
   // Diff parsers split at Git headers once one exists, so every section then needs its own.
-  const hasGitHeader = patches.some(({ text }) => /^diff --git /m.test(text));
+  const hasGitHeader = patches.some((e) => ("text" in e ? /^diff --git /m.test(e.text) : e.isNew));
   return patches.length === 0
     ? undefined
     : patches
-        .map(({ text, path }) =>
-          hasGitHeader && path !== undefined
-            ? `diff --git ${JSON.stringify(`a/${path}`)} ${JSON.stringify(`b/${path}`)}\n${text}`
-            : text,
-        )
+        .map((entry) => {
+          if ("text" in entry) return entry.text;
+          const a = hasGitHeader
+            ? quoteGitPatchPath(`a/${entry.path}`)
+            : quoteAcpUnifiedPath(entry.path);
+          const b = hasGitHeader ? quoteGitPatchPath(`b/${entry.path}`) : a;
+          const text = formatPatch(
+            { ...entry.structured, oldFileName: entry.isNew ? "/dev/null" : a, newFileName: b },
+            FILE_HEADERS_ONLY,
+          );
+          const mode = entry.isNew ? "new file mode 100644\n" : "";
+          return hasGitHeader ? `diff --git ${a} ${b}\n${mode}${text}` : text;
+        })
         .join("\n");
 }
 
